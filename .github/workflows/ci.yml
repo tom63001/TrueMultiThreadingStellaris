@@ -1,0 +1,70 @@
+name: Build & Test (Windows x64)
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Setup MSVC x64 developer environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Build stellaris_mt.dll, rip_profiler.exe & 12 unit test suites
+        shell: cmd
+        run: mt\build.bat
+
+      - name: Run standalone unit test suites (no stellaris.exe required)
+        shell: pwsh
+        working-directory: mt
+        run: |
+          $tests = @(
+            'test_hook',
+            'test_distmatrix',
+            'test_allocator',
+            'test_scheduler',
+            'test_ai',
+            'test_daily',
+            'test_s4_daily',
+            'test_s4_ai',
+            'test_s5_daily',
+            'test_s6_render'
+          )
+          foreach ($t in $tests) {
+            Write-Host "=== Running $t.exe ==="
+            & ".\build\$t.exe"
+            if ($LASTEXITCODE -ne 0) {
+              Write-Error "$t.exe failed with exit code $LASTEXITCODE"
+              exit $LASTEXITCODE
+            }
+          }
+
+      - name: Verify DLL PE imports & 17/17 version.dll proxy exports
+        shell: pwsh
+        run: |
+          python -m pip install --quiet pefile
+          python -c @"
+          import pefile, sys
+          pe = pefile.PE(r'mt\build\stellaris_mt.dll')
+          imports = [e.dll.decode() for e in pe.DIRECTORY_ENTRY_IMPORT]
+          allowed = {'KERNEL32.dll', 'USER32.dll', 'ADVAPI32.dll'}
+          print('Imports:', imports)
+          assert set(imports).issubset(allowed), f'Unexpected imports: {imports}'
+          exports = [e.name.decode() for e in pe.DIRECTORY_ENTRY_EXPORT.symbols if e.name]
+          print('Export count:', len(exports))
+          assert len(exports) == 17, f'Expected 17 version.dll proxy exports, got {len(exports)}'
+          print('PE verification PASS!')
+          "@

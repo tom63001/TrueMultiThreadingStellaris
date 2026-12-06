@@ -1,0 +1,161 @@
+# ==============================================================================
+# stellaris_mt.ini - Plug-and-Play Configuration for Stellaris v4.6.1 (25d2)
+# ==============================================================================
+# HOW TO USE:
+#   1. Copy `stellaris_mt.dll` next to `stellaris.exe` and rename it to `version.dll`.
+#   2. Copy this file next to `version.dll` and rename it to `stellaris_mt.ini`.
+#   3. Pick ONE hardware preset below (Single-CCD AMD X3D is active by default).
+#   4. Launch Stellaris normally from Steam or the Paradox Launcher.
+#
+# PRECEDENCE RULE:
+#   - Any `MTS_*` environment variable set before launching `stellaris.exe`
+#     ALWAYS overrides the corresponding key in `stellaris_mt.ini`.
+#   - Later duplicate keys in this file override earlier lines in this file.
+#   - Comments start with `#` or `;`, and `[section]` headers are ignored.
+#   - If `stellaris_mt.ini` is removed (and no `MTS_*` env vars are set),
+#     `version.dll` runs as a zero-overhead pass-through proxy.
+# ==============================================================================
+
+
+# ------------------------------------------------------------------------------
+# PRESET 1 (ACTIVE DEFAULT): Single-CCD AMD 3D V-Cache
+#   Ryzen 7 5800X3D / 5700X3D / 7800X3D / 9800X3D (8C / 16T, single 96 MB L3 CCD)
+# ------------------------------------------------------------------------------
+[core_stage3a]
+MTS_OPT_DISTMATRIX = 1     # 10x+ faster save load (parallel all-pairs galactic distance matrix)
+MTS_OPT_ALLOCATOR  = 1     # Microsoft mimalloc L3-preserving thread-local allocator
+MTS_OPT_WAKEFIX    = 1     # Eliminate Clausewitz worker wake storms & WaitGroup contention
+MTS_OPT_TASKSLAB   = 1     # Lock-free per-thread task slab allocator
+MTS_OPT_AFFINITY   = 1     # Keep sim threads on V-Cache CCD & cap BelowNormal background pool
+MTS_OPT_ZEN_SPIN   = 1     # Zen-tuned PAUSE cadence for task spin-wait loops
+MTS_OPT_TTAS       = 1     # Test-and-Test-and-Set patches for hot RW-spinlocks
+MTS_SMT_THREADS    = 12    # Verified 8C/16T X3D sweet spot (maximizes scaling, minimizes L3 thrash)
+
+[simulation_stage3b]
+MTS_OPT_AI         = 1     # UpdateAI: O(1) bypass-distance cache, LPT dispatch, diplo TLS fix (7.5x)
+MTS_OPT_DAILY      = 1     # DailyUpdate: sector BFS, parallel ship recalc, AVX2 mod scan, access cache
+MTS_OPT_MICRO      = 1     # MicroUpdate: parallel ShipMicroSerial, sin LUT, zero-copy ship batches, aura/map
+
+[simulation_stage4]
+MTS_OPT_S4_DAILY   = 1     # Stage 4 Daily: parallel any_relation, empty-bucket skip, sensor/vis, sector cache, AVX2 ship regen
+MTS_OPT_S4_MICRO   = 1     # Stage 4 Micro: 8T FleetMove + zero-write stationary, parallel Aura+Murmur3, O(1) counter-PRNG, Combat/Hangar
+MTS_OPT_S4_AI      = 1     # Stage 4 AI/Monthly/Triggers: sentinel spin-storm fix, resumable Dijkstra, fleet sort, NPlanetJobs, CTrigger AST
+
+[simulation_stage5]
+MTS_OPT_S5_DAILY   = 1     # Stage 5 Daily: empty DelayedEvents, dead-code removal, fused CalcRegenAll/CalcPower+HSA, FleetPar LPT+dedup, zero-RFO CModifier, Cloak/Pass2/Pass4 overhaul
+
+[render_stage6]
+MTS_OPT_S6_RENDER  = 1     # Stage 6+6.5 Render: 8T Per-Parent Mirror CollectRenderObjects, zero-alloc CullIcons, 8T HandleInput filter, O(N) GalIcons+viewport gate, cached GetDoubleClickTime, minimized skip, smooth zoom/system-entry
+# Smart Galaxy-Map fast-forward render pacing (default: unset = unthrottled native FPS):
+#   30 = cap idle stationary Galaxy-Map Fastest speed to 30 Hz; auto-restores full native 60-240 FPS in solar-system combat, pause, Slow/Normal, camera move, or any input!
+# MTS_RENDER_FAST_HZ = 30
+# Smooth interactive zoom/pan/system-entry frame budget (default: 1 when MTS_OPT_S6_RENDER=1; SP only, 0 overhead when idle):
+# MTS_RENDER_SMOOTH_INTERACT = 1
+
+[logging]
+# Writes startup status, CPU topology, and hook verification to the Stellaris folder.
+# Leave blank or comment out to disable logging completely.
+MTS_MT_LOG         = stellaris_mt.log
+
+
+# ------------------------------------------------------------------------------
+# PRESET 2 (UNCOMMENT TO USE): Dual-CCD AMD 3D V-Cache
+#   Ryzen 9 7950X3D / 9950X3D (16C / 32T: asymmetric 96 MB V-Cache CCD0 + 32 MB CCD1)
+#
+#   `MTS_OPT_AFFINITY=1` automatically detects the asymmetric L3 groups, pins the
+#   main thread + Normal ParallelFor workers onto the 3D V-Cache CCD (CCD0), and
+#   routes BelowNormal background tasks onto CCD1 to prevent Infinity Fabric thrash.
+#   Because later lines in this file override earlier lines, simply uncomment below.
+# ------------------------------------------------------------------------------
+# [preset_dual_ccd_x3d]
+# MTS_OPT_AFFINITY    = 1
+# MTS_STRICT_AFFINITY = 0   # Set to 1 if Windows scheduler still spills sim workers onto CCD1
+# MTS_OPT_ZEN_SPIN    = 1
+# MTS_SMT_THREADS     = 12  # Keeps Normal ParallelFor workers inside CCD0 (try 14 on 9950X3D)
+# MTS_BELOWNORMAL_MAX = 8   # Uses CCD1 cores for BelowNormal background jobs
+
+
+# ------------------------------------------------------------------------------
+# PRESET 3 (UNCOMMENT TO USE): Intel Hybrid / Non-AMD Multi-Core
+#   Core i9-13900KF / 14900KF / Core Ultra 9 285K (8P + 16E)
+#
+#   Disables AMD CCD affinity pinning and Zen-specific spin timings so Windows
+#   Thread Director schedules P-cores and E-cores cleanly, while keeping all
+#   algorithmic, allocator, scheduler, and parallelization speedups active.
+# ------------------------------------------------------------------------------
+# [preset_intel_hybrid]
+# MTS_OPT_AFFINITY    = 0
+# MTS_OPT_ZEN_SPIN    = 0
+# MTS_SMT_THREADS     = 16  # 8 P-cores x 2 HT = 16 (adjust 14..20 for your P+E core count)
+# MTS_BELOWNORMAL_MAX = 8
+
+
+# ==============================================================================
+# OPTIONAL / ADVANCED TUNING KNOBS
+# ==============================================================================
+[optional_tuning]
+# Mid-tick frame render pacing during Fastest speed (default: unset = vanilla render):
+#   15 = cap mid-tick renders to 15 Hz (~16-20% faster tick rate while keeping smooth camera/UI)
+#    0 = skip mid-tick renders entirely (maximum simulation speed on Fastest; full FPS when paused)
+# MTS_MIDTICK_RENDER_HZ = 15
+
+# mimalloc memory purge delay in milliseconds (default: 2000; higher = fewer OS page faults)
+# MTS_ALLOC_PURGE_DELAY = 2000
+
+# Override worker thread counts for individual parallel helper pools (default: auto from CPU)
+# MTS_DISTMATRIX_THREADS   = 12
+# MTS_OPT_DAILY_THREADS    = 8
+# MTS_MICRO_THREADS        = 8
+# MTS_OPT_S4_DAILY_THREADS = 8
+# MTS_S4_MICRO_THREADS     = 8
+# MTS_OPT_S5_DAILY_THREADS = 8
+
+# Individual sub-feature troubleshooting toggles (all default to 1 when parent MTS_OPT_*=1):
+# MTS_OPT_AI_BYPASSDIST      = 1
+# MTS_OPT_AI_LPT             = 1
+# MTS_OPT_AI_OPINIONTLS      = 1
+# MTS_OPT_DAILY_SECTOR       = 1
+# MTS_OPT_DAILY_SHIP         = 1
+# MTS_OPT_DAILY_MODAVX2      = 1
+# MTS_OPT_DAILY_ACCESS       = 1
+# MTS_OPT_DAILY_FOCUS        = 1
+# MTS_OPT_MICRO_SHIPSERIAL   = 1
+# MTS_OPT_MICRO_MOVE         = 1
+# MTS_OPT_MICRO_SHIPPAR      = 1
+# MTS_OPT_MICRO_MAP          = 1
+# MTS_OPT_MICRO_AURA         = 1
+# MTS_OPT_S4_DAILY_ANYREL    = 1
+# MTS_OPT_S4_DAILY_MODNODE   = 1
+# MTS_OPT_S4_DAILY_SENSOR    = 1
+# MTS_OPT_S4_DAILY_FLEET     = 1
+# MTS_OPT_S4_DAILY_SECTOR    = 1
+# MTS_OPT_S4_DAILY_SHIPREGEN = 1
+# MTS_OPT_S4_MICRO_FLEETMOVE = 1
+# MTS_OPT_S4_MICRO_AURA      = 1
+# MTS_OPT_S4_MICRO_SHIPPTR   = 1
+# MTS_OPT_S4_MICRO_SHIPPAR   = 1
+# MTS_OPT_S4_MICRO_COMBAT    = 1
+# MTS_OPT_S4_MICRO_HANGAR    = 1
+# MTS_OPT_S4_AI_SENTINEL     = 1
+# MTS_OPT_S4_AI_SAFEPATH     = 1
+# MTS_OPT_S4_AI_FLEETPATH    = 1
+# MTS_OPT_S4_AI_FLEETSORT    = 1
+# MTS_OPT_S4_AI_MONTHLY      = 1
+# MTS_OPT_S4_AI_TRIGGER      = 1
+# MTS_OPT_S5_DAILY_SERIAL    = 1
+# MTS_OPT_S5_DAILY_SHIPSTATS = 1
+# MTS_OPT_S5_DAILY_FLEETPAR  = 1
+# MTS_OPT_S5_DAILY_MODIFIER  = 1
+# MTS_OPT_S5_DAILY_SENSOR    = 1
+# MTS_OPT_S6_RENDER_GUI        = 1
+# MTS_OPT_S6_RENDER_GUITREE    = 1
+# MTS_OPT_S6_RENDER_CULLICONS  = 1
+# MTS_OPT_S6_RENDER_MAPICONS   = 1
+# MTS_OPT_S6_RENDER_GALICONS   = 1
+# MTS_OPT_S6_RENDER_INPUT      = 1
+# MTS_OPT_S6_RENDER_DBLCLICK   = 1
+# MTS_OPT_S6_RENDER_PACE       = 1
+# MTS_OPT_S6_RENDER_THREADS    = 8
+# MTS_RENDER_INPUT_GRACE_MS    = 500
+# MTS_SMOOTH_INTERACT_MS       = 400
+# MTS_SMOOTH_INTERACT_TICK_MS  = 50

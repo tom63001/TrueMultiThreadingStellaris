@@ -1,0 +1,56 @@
+# Build outputs & binaries
+mt/build/
+probe/build/
+/dist/
+*.obj
+*.o
+*.lib
+*.exp
+*.pdb
+*.ilk
+*.idb
+*.dll
+*.exe
+*.so
+*.dylib
+*.zip
+*.7z
+
+# Upstream mimalloc non-build directories (keep include/, src/, LICENSE, readme.md, CMakeLists.txt)
+mt/third_party/mimalloc/bin/
+mt/third_party/mimalloc/doc/
+mt/third_party/mimalloc/docs/
+mt/third_party/mimalloc/ide/
+mt/third_party/mimalloc/test/
+
+# Backup files
+*.orig.ovl
+*.bak
+
+# Local benchmark harness, video capture pipeline, saves & runtime logs (NEVER commit)
+/bench/
+/video/
+/run_overnight_ab_video.bat
+/run_overnight_ab_video.ps1
+*.sav
+*.log
+stellaris_mt.ini
+version.dll
+
+# External downloaded tools & media files
+/tools/
+*.mp4
+*.mkv
+
+# Python & IDE caches
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.idea/
+.vscode/
+.vs/
+*.user
+*.suo
+Thumbs.db
+.DS_Store

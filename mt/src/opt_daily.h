@@ -1,0 +1,310 @@
+#pragma once
+
+#include "mt_module.h"
+
+#include <cstddef>
+#include <cstdint>
+
+namespace mts {
+
+// ============================================================================
+// Stage 3B Module: DailyUpdate Optimization & Parallelization (MTS_OPT_DAILY)
+// ============================================================================
+// Audited against stellaris.exe Corona Borealis v4.6.1 (25d2), ImageBase 0x140000000.
+// Driven by live 200 Hz X-Ray stack-walk profile on mega_5000star_2700.sav:
+//   DailyUpdate (0x002f8e00) = 10.99 s / 30d (67.6% 100% serial 0W on main thread)
+//
+// Five surgical, 100% bit-exact optimizations (10 clean RVAs, 0 collisions with
+// existing 52 probe/Stage-3A sites, all pdata=True with clean 5B stolen prologues):
+//
+//   D1 [~20.5% DailyUpdate] Sector Hop-Distance O(1) Reject + Generation-Stamped BFS
+//      - 0x00a57070 (AllowUnassigned sector -1) & 0x00a566d0 (StrictSector)
+//      - Replaces O(V=4965) 159 KB stack _alloca/zeroing + unpruned A* with:
+//        5 ns O(1) global hop lower-bound reject ([0x02a709e8]) + O(visited) BFS.
+//
+//   D2 [23.10% DailyUpdate] Parallel CShip::RecalculateStats Batch
+//      - 0x0034a090 (enter ship-loop defer window, 1 caller @ 0x002fb70c)
+//      - 0x00dd1bf0 (CShip::RecalculateStats, defer safe non-repairing fleets @ 0x00db1575)
+//      - 0x003447b0 (parallel flush ONLY at _ReturnAddress == exe_base + 0x002fb835)
+//      - Runs orig 0x00dd1bf0(ship, false) across persistent CCD0-pinned CreateThread
+//        workers (PE TLS initialized via LdrpCallTlsInitializers) with _mm_prefetch.
+//
+//   D3 [~12.2% Main + 4.89% Worker] AVX2 Dual-ID Modifier Scan + Hull-Regen Early-Out
+//      - 0x00e427f0 (ShipModDualLookup): single-pass 8-wide AVX2 dual-ID search
+//      - 0x002d3f00 (ModifierValueLookup): 8-wide AVX2 search
+//      - 0x00dcc660 (ShipCanRegenHull): pure-read early-out on CShip hull fields
+//
+//   D4 [7.67% Main + 29.15% Worker] CCountry::UpdateSystemAccessCache Memoization
+//      - 0x00820130: caches 6x 0x007ec0b0(this, 0..5, owner, nullptr) per owner pointer
+//        (~50x fewer calls), O(1) bitsets for [country+0x2bd0] & [country+0xe0],
+//        and _mm_prefetch on 5,592B CGalacticObject.
+//
+//   D5 [8.13% DailyUpdate] Parallel Country Focus Card Trigger Eval + NativeOpinionCache
+//      - 0x00a77770 (CCountryFocusManager::DailyUpdate): parallel read-only trigger eval
+//        with per-worker NativeOpinionCache bound to exe PE TLS+0x10628; falls back to
+//        vanilla on main thread whenever any card finishes or dismiss list is non-empty.
+//
+// Env toggles:
+//   MTS_OPT_DAILY=1            (master switch, default 0 -> zero overhead when off)
+//   MTS_OPT_DAILY_SECTOR=1     (D1, default 1 when master on)
+//   MTS_OPT_DAILY_SHIP=1       (D2, default 1 when master on)
+//   MTS_OPT_DAILY_MODAVX2=1    (D3, default 1 when master on)
+//   MTS_OPT_DAILY_ACCESS=1     (D4, default 1 when master on)
+//   MTS_OPT_DAILY_FOCUS=1      (D5, default 1 when master on)
+//   MTS_OPT_DAILY_THREADS=N    (0 = auto: min(physical_cores, 8) / CCD0 cores)
+//   MTS_DAILY_VERIFY=1         (shadow-verify D1/D3/D4 against vanilla; default 0)
+// ============================================================================
+
+namespace daily_rva {
+
+// 10 Hook targets (0 collisions with existing 52 sites; all pdata=True, 5B clean prologues)
+inline constexpr uint32_t kSectorHopAllowUnassigned = 0x00a57070u;
+inline constexpr uint32_t kSectorHopStrictSector    = 0x00a566d0u;
+inline constexpr uint32_t kShipDailyPForPreHook     = 0x0034a090u;
+inline constexpr uint32_t kShipRecalcStats          = 0x00dd1bf0u;
+inline constexpr uint32_t kShipDailyPostLoopFlush   = 0x003447b0u;
+inline constexpr uint32_t kShipModDualLookup        = 0x00e427f0u;
+inline constexpr uint32_t kModifierValueLookup      = 0x002d3f00u;
+inline constexpr uint32_t kShipCanRegenHull         = 0x00dcc660u;
+inline constexpr uint32_t kCountrySystemAccessCache = 0x00820130u;
+inline constexpr uint32_t kCountryFocusDailyUpdate  = 0x00a77770u;
+
+// Audited exact return addresses for D2 ship-loop bracketing
+inline constexpr uint32_t kRetAddrShipDailyRecalc   = 0x00db1575u; // call 0x00dd1bf0 @ 0x00db1570
+inline constexpr uint32_t kRetAddrShipLoopEnd       = 0x002fb835u; // call 0x003447b0 @ 0x002fb830
+
+// Audited internal game helpers called directly by D3 / D4 / D5
+inline constexpr uint32_t kMapShipSizeModId         = 0x00e44be0u;
+inline constexpr uint32_t kReserveUint16Array       = 0x0083ada0u;
+inline constexpr uint32_t kCountryGetSysVis         = 0x007e42e0u;
+inline constexpr uint32_t kCountryGetCloakDetect    = 0x00bfb320u;
+inline constexpr uint32_t kFleetIsCloakedTo         = 0x00d983b0u;
+inline constexpr uint32_t kCountryIsHostileTo       = 0x00820c40u;
+inline constexpr uint32_t kCountryCheckAllyHelper   = 0x00820bb0u;
+inline constexpr uint32_t kCountryGetRelationType   = 0x007d17f0u;
+inline constexpr uint32_t kGalObjGetOwner           = 0x0096c6e0u;
+inline constexpr uint32_t kCountryGetIntelEntry     = 0x007e4860u;
+inline constexpr uint32_t kCountryHasAccessTo       = 0x007ec0b0u;
+inline constexpr uint32_t kScopeVecDestroy          = 0x002cf380u;
+inline constexpr uint32_t kScopeGetEmptyData        = 0x002cecb0u;
+inline constexpr uint32_t kScopeMapClear            = 0x002cebf0u;
+inline constexpr uint32_t kCrtFree                  = 0x021e2a9cu;
+
+// Audited globals
+inline constexpr uint32_t kGameStatePtr             = 0x0334c990u;
+inline constexpr uint32_t kGalObjPoolPtr            = 0x0334d190u;
+inline constexpr uint32_t kNullGalObjPtr            = 0x0334c978u;
+inline constexpr uint32_t kFleetPoolPtr             = 0x0334a9a0u;
+inline constexpr uint32_t kNullFleetPtr             = 0x0334af28u;
+inline constexpr uint32_t kShipPoolPtr              = 0x0334cfd0u;
+inline constexpr uint32_t kNullShipPtr              = 0x0334b5a8u;
+inline constexpr uint32_t kCountryPoolPtr           = 0x0334cfc8u;
+inline constexpr uint32_t kNullCountryPtr           = 0x0334af20u;
+inline constexpr uint32_t kStarbasePoolPtr          = 0x0334d138u;
+inline constexpr uint32_t kNullStarbasePtr          = 0x0334ad08u;
+inline constexpr uint32_t kFocusCardPoolPtr         = 0x0334cf60u;
+inline constexpr uint32_t kNullFocusCardPtr         = 0x0334c650u;
+inline constexpr uint32_t kModDefsTablePtr          = 0x02a35d20u;
+inline constexpr uint32_t kGlobalHopValuesPtr       = 0x02a709f0u;
+inline constexpr uint32_t kGlobalHopRowOffPtr       = 0x02a70a08u;
+inline constexpr uint32_t kGlobalHopRowOffSize      = 0x02a70a14u;
+inline constexpr uint32_t kGlobalFowFlag            = 0x0334dad4u;
+inline constexpr uint32_t kGlobalAiObserveFlag      = 0x02a361c3u;
+inline constexpr uint32_t kScriptProfilerFlag       = 0x0338e1e3u;
+inline constexpr uint32_t kGlobalOpinionCachePtr    = 0x0338ce00u;
+inline constexpr uint32_t kPeTlsIndex               = 0x03342420u;
+inline constexpr uint32_t kScopeVtable              = 0x02552978u;
+inline constexpr uint32_t kScopeVecVtable           = 0x0251e188u;
+inline constexpr uint32_t kScopeMapVtable           = 0x0251e168u;
+
+// Verified struct field offsets
+inline constexpr size_t   kPoolSlotsOff             = 0x18u;
+inline constexpr size_t   kPoolCapOff               = 0x20u;
+inline constexpr size_t   kPoolMaxIdOff             = 0x24u;
+
+inline constexpr size_t   kGalObjHandleOff          = 0x08u;
+inline constexpr size_t   kGalObjSectorOff          = 0x644u;
+inline constexpr size_t   kGalObjHyperlanesDataOff  = 0x650u;
+inline constexpr size_t   kGalObjHyperlanesCountOff = 0x65cu;
+inline constexpr size_t   kGalObjFleetsDataOff      = 0x1268u;
+inline constexpr size_t   kGalObjFleetsCountOff     = 0x1274u;
+inline constexpr size_t   kGalObjStarbaseHandleOff  = 0x12f8u;
+inline constexpr size_t   kGalObjOwnerHandleOff     = 0x1598u;
+inline constexpr size_t   kHyperlaneStride          = 0x20u;
+inline constexpr size_t   kHyperlaneTargetOff       = 0x08u;
+
+inline constexpr size_t   kShipCurHullOff           = 0xb00u;
+inline constexpr size_t   kShipFleetHandleOff       = 0xa58u;
+inline constexpr size_t   kShipHandleOff            = 0x18u;
+inline constexpr size_t   kShipMaxHullOff           = 0xfb8u;
+inline constexpr size_t   kShipHullRegenOff         = 0x1028u;
+inline constexpr size_t   kShipDirtyFlagOff         = 0x132au;
+
+inline constexpr size_t   kFleetHandleOff           = 0x30u;
+inline constexpr size_t   kFleetPowerOff            = 0x308u;
+inline constexpr size_t   kFleetShipCountOff        = 0x32cu;
+inline constexpr size_t   kFleetOwnerHandleOff      = 0x448u;
+inline constexpr size_t   kFleetFlagsOff            = 0x1268u;
+inline constexpr size_t   kFleetStateByteOff        = 0x1280u;
+inline constexpr size_t   kFleetCloakPtrOff         = 0x12b8u;
+inline constexpr size_t   kFleetDisabledCountOff    = 0x1340u;
+inline constexpr size_t   kFleetMiaCountOff         = 0x134cu;
+
+inline constexpr size_t   kCountryHandleOff         = 0x20u;
+inline constexpr size_t   kCountrySensorCountOff    = 0x6cu;
+inline constexpr size_t   kCountryRestrictDataOff   = 0xe0u;
+inline constexpr size_t   kCountryRestrictCountOff  = 0xecu;
+inline constexpr size_t   kCountrySysAccessArrOff   = 0x1f8u;
+inline constexpr size_t   kCountryCloakDetectOff    = 0x1768u;
+inline constexpr size_t   kCountryBlockedDataOff    = 0x2bd0u;
+inline constexpr size_t   kCountryBlockedCountOff   = 0x2bdcu;
+inline constexpr size_t   kCountryPlayerCountOff    = 0x35dcu;
+
+inline constexpr size_t   kModIdsPtrOff             = 0x10u;
+inline constexpr size_t   kModCountOff              = 0x1cu;
+inline constexpr size_t   kModValsPtrOff            = 0x38u;
+inline constexpr size_t   kModDefStride             = 0xb0u;
+inline constexpr size_t   kModDefFlagsOff           = 0xa8u;
+
+inline constexpr size_t   kFocusMgrCountryPtrOff    = 0x08u;
+inline constexpr size_t   kFocusMgrActiveDataOff    = 0x18u;
+inline constexpr size_t   kFocusMgrActiveCountOff   = 0x24u;
+inline constexpr size_t   kFocusMgrDismissCountOff  = 0x3cu;
+inline constexpr size_t   kFocusCardHandleOff       = 0x10u;
+inline constexpr size_t   kFocusCardTypePtrOff      = 0x18u;
+inline constexpr size_t   kFocusCardCompletedOff    = 0x20u;
+inline constexpr size_t   kFocusCardTypeTriggerOff  = 0x190u;
+
+inline constexpr size_t   kPeTlsOpinionInitOff      = 0x10620u;
+inline constexpr size_t   kPeTlsOpinionUseGlobOff   = 0x10624u;
+inline constexpr size_t   kPeTlsOpinionCachePtrOff  = 0x10628u;
+
+inline constexpr int64_t  kFixedPointOne            = 100000LL; // 0x186a0
+inline constexpr uint16_t kUnreachableHops          = 0xFFFFu;
+
+} // namespace daily_rva
+
+struct DailyHookSpec {
+    const char* name;
+    uint32_t    rva;
+    uint8_t     expected_sig[12];
+    size_t      sig_len;
+};
+
+struct DailyStatsSnapshot {
+    bool     enabled          = false;
+    bool     installed        = false;
+    uint32_t hooks_ok         = 0;
+    uint32_t hooks_failed     = 0;
+    uint32_t worker_threads   = 0;
+    bool     has_avx2         = false;
+    bool     verify_enabled   = false;
+
+    // D1: Sector Hop BFS
+    uint64_t sector_calls             = 0;
+    uint64_t sector_self_hits         = 0;
+    uint64_t sector_pred_rejects      = 0;
+    uint64_t sector_hop_lb_rejects    = 0;
+    uint64_t sector_bfs_runs          = 0;
+    uint64_t sector_bfs_nodes_visited = 0;
+
+    // D2: Parallel CShip::RecalculateStats
+    uint64_t ship_batches             = 0;
+    uint64_t ship_deferred            = 0;
+    uint64_t ship_inline_repairing    = 0;
+    uint64_t ship_parallel_us         = 0;
+
+    // D3: AVX2 Modifier Scans + Hull Regen Early-Out
+    uint64_t mod_dual_calls           = 0;
+    uint64_t mod_single_calls         = 0;
+    uint64_t hull_regen_calls         = 0;
+    uint64_t hull_regen_early_false   = 0;
+
+    // D4: CCountry::UpdateSystemAccessCache
+    uint64_t access_calls             = 0;
+    uint64_t access_owner_cache_hits  = 0;
+    uint64_t access_owner_cache_miss  = 0;
+
+    // D5: Parallel Country Focus Card Evaluation
+    uint64_t focus_calls              = 0;
+    uint64_t focus_parallel_fast      = 0;
+    uint64_t focus_fallback_finished  = 0;
+    uint64_t focus_cards_evaluated    = 0;
+
+    // Shadow verification (MTS_DAILY_VERIFY=1)
+    uint64_t verify_checks            = 0;
+    uint64_t verify_mismatches        = 0;
+};
+
+// ============================================================================
+// Pure Core Algorithms (exposed for standalone unit testing in test_daily.cpp)
+// ============================================================================
+
+// D1: Pure generation-stamped sector hop BFS operating on exact Stellaris
+// CEntityPool / CGalacticObject / triangular hop matrix layouts.
+struct SectorBfsEnv {
+    const uint8_t*  gal_pool;
+    const void*     null_gal;
+    const uint16_t* hop_values;
+    const uint32_t* hop_row_offsets;
+    int32_t         hop_row_offsets_size;
+};
+
+uint16_t sector_hop_bfs_core(
+    const SectorBfsEnv& env,
+    const void*         src,
+    const void*         dst,
+    uint16_t*           out_err,
+    uint32_t            country_id,
+    uint32_t            allowed_sector_id,
+    uint16_t            max_jumps,
+    bool                allow_unassigned,
+    uint64_t*           stat_self_hit     = nullptr,
+    uint64_t*           stat_pred_reject  = nullptr,
+    uint64_t*           stat_lb_reject    = nullptr,
+    uint64_t*           stat_bfs_run      = nullptr,
+    uint64_t*           stat_nodes_vis    = nullptr);
+
+// D3: Pure AVX2 / scalar modifier lookups matching 0x002d3f00 and 0x00e427f0 verbatim.
+bool daily_cpu_supports_avx2();
+
+int64_t mod_lookup_single_avx2(
+    const int32_t* ids,
+    const int64_t* vals_stride16_qwords,
+    int32_t        count,
+    int32_t        target_id,
+    const uint8_t* mod_defs_base,
+    bool           use_avx2);
+
+int64_t mod_lookup_dual_avx2(
+    const int32_t* ids,
+    const int64_t* vals_stride16_qwords,
+    int32_t        count,
+    int32_t        id1,
+    int32_t        id2,
+    const uint8_t* mod_defs_base,
+    bool           use_avx2);
+
+// D3: Pure early-out check matching 0x00dcc7ef..0x00dcc852.
+// Returns false iff hull regen is guaranteed impossible regardless of modifiers/system.
+inline bool ship_can_regen_hull_quick_check(int64_t regen_rate, int64_t max_hull, int64_t cur_hull) noexcept {
+    if (regen_rate == 0 || max_hull == 0) return false;
+    if (regen_rate > 0) return cur_hull < max_hull;
+    return cur_hull > daily_rva::kFixedPointOne;
+}
+
+// Pure worker-pool stress self-test (verifies exact-once execution across threads,
+// spin->CV sleep->wake transitions, and clean shutdown).
+bool run_daily_worker_pool_selftest(uint32_t num_threads, uint32_t num_batches, uint32_t items_per_batch);
+
+// ============================================================================
+// Standard MtModule Entry Points (invoked by dllmain.cpp)
+// ============================================================================
+OptModuleResult    init_opt_daily(const MtContext& ctx);
+void               shutdown_opt_daily(bool process_terminating);
+void               append_opt_daily_json(char* buf, size_t buf_cap, size_t* pos);
+
+const DailyHookSpec* get_stellaris_daily_hook_specs(size_t* out_count);
+DailyStatsSnapshot   get_opt_daily_stats();
+
+} // namespace mts

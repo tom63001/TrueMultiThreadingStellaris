@@ -1,0 +1,78 @@
+# Stellaris Multi-Thread Optimizer (`stellaris_mt.dll` / `version.dll`)
+
+Plug-and-play native C++20 runtime performance module for **Stellaris v4.6.1 "Corona Borealis" (checksum `25d2`)** on Windows x64.
+
+---
+
+## Quick Install (2 Files, Zero Launch Options)
+
+1. Locate your Stellaris installation directory (the folder containing `stellaris.exe`, e.g. `...\SteamLibrary\steamapps\common\Stellaris\`).
+2. Copy `stellaris_mt.dll` into that folder and rename it to **`version.dll`**.
+   - `stellaris_mt.dll` transparently forwards all 17 `System32\version.dll` exports and activates **only** when loaded by `stellaris.exe`.
+3. Copy **`stellaris_mt.ini.example`** into the same folder and rename it to **`stellaris_mt.ini`**.
+4. Open `stellaris_mt.ini` in any text editor and pick the preset matching your CPU:
+   - **Single-CCD AMD 3D V-Cache** (`5800X3D` / `5700X3D` / `7800X3D` / `9800X3D`) — active by default.
+   - **Dual-CCD AMD 3D V-Cache** (`7950X3D` / `9950X3D`) — uncomment `[preset_dual_ccd_x3d]`.
+   - **Intel Hybrid** (`13900KF` / `14900KF` / Core Ultra) — uncomment `[preset_intel_hybrid]`.
+5. Launch Stellaris normally. Check `stellaris_mt.log` in the Stellaris directory to confirm:
+   - `CONFIG: loaded N keys from ...\stellaris_mt.ini`
+   - Every enabled `OPT MODULE` reports `installed=1 hooks_failed=0`.
+
+### Uninstall
+
+Delete `version.dll` and `stellaris_mt.ini` (and optional `stellaris_mt.log`) from your Stellaris directory. Zero game files are modified on disk.
+
+---
+
+## Configuration Precedence & Safety
+
+- **Environment variables ALWAYS win over `stellaris_mt.ini`.** Any `MTS_*` variable already present in the process environment is never overwritten by `stellaris_mt.ini`.
+- **Zero-overhead pass-through default:** If `stellaris_mt.ini` is not present beside `version.dll` and no `MTS_*` environment variables are set, no hooks or patches are installed.
+- **Strict version guard:** Every hook and in-place patch verifies exact x64 machine-code signatures against Stellaris v4.6.1 (`25d2`) before patching. On a different game version, mismatched signatures safely refuse to patch instead of crashing.
+- **Bit-exactness verified:** Validated on Stellaris v4.6.1 with **100.000% SHA-256 bit-identical** `debug_dumpgamestate` parity on 30-day test saves (`674,562/674,562` lines, `0` diffs), **46.8M+ live shadow-verify checks with 0 mismatches** across all **153 verified hook/patch sites** (11 optimization modules: Stages 3A+3B+4+5+6+6.5, plus 1 IAT hook), full 20-year (`2200 -> 2220`, 72,018 ticks) crash-free stability, and exact entity parity on late-game 5,000-star Year-2700 galaxies.
+
+---
+
+## Verified Performance Highlights (5,000-Star Year-2700 Save, Ryzen 7 5800X3D, `MTS_SMT_THREADS=12`)
+
+| Configuration | Save Load | 1-Year Sim (`360d`) | Speedup vs Vanilla `tpt=1` |
+|---|---:|---:|---:|
+| Vanilla (`tpt=1`, default render) | 492.2 s | 547.11 s | 1.00× |
+| Vanilla (`tpt=10`, pure sim) | 520.5 s | 394.38 s | 1.39× |
+| **Stage 3A+3B+4 (`tpt=1`, `MTS_MIDTICK_RENDER_HZ=15`)** | **49.8 s (`9.9×`)** | **194.88 s** | **`2.81×`** |
+| **Stage 3A+3B+4 (`tpt=1`, `MTS_MIDTICK_RENDER_HZ=0`)** | **50.0 s (`9.8×`)** | **169.10 s** | **`3.24×`** |
+| **Stage 3A+3B+4 (`tpt=10`, pure sim)** | **50.4 s (`10.3×`)** | **140.25 s** | **`3.90×` (`2.81×` vs `tpt=10`)** |
+| **Stage 3A+3B+4+5 (`tpt=10`, pure sim)** | **52.4 s (`9.9×`)** | **120.65 s** | **`4.53×` (`3.27×` vs `tpt=10`)** |
+| **Stage 3A+3B+4+5+6 (`tpt=1`, live D3D11 + Smart Galaxy FF `30 Hz`)** | **~52 s (`9.5×`)** | **~126 s (`350.8 ms/d` 40d)** | **`~4.34×` (live playable D3D11!)** |
+| **Stage 3A+3B+4+5+6 (`tpt=1`, live D3D11 + Smart Galaxy FF `15 Hz`)** | **~50 s (`9.8×`)** | **~118 s (`328.4 ms/d` 40d)** | **`~4.63×` (live playable D3D11!)** |
+
+**Stage 6 + 6.5 Render Pipeline & Interactive Smoothness Highlights (`MTS_OPT_S6_RENDER=1`, `opt_s6_render`):**
+- **Pure Render Pipeline Speedup (unthrottled native FPS, 5,000-star Y2700 live D3D11)**: Total render cost reduced from `10.19 s -> 8.38 s` (**`-17.7%`** pure render speedup with ZERO throttling; `MidTickRender` `13.31 -> 10.7 ms/frame`, total 40d wall sim `18.87 s -> 17.56 s`) via:
+  - `S6R1v4` Adaptive Per-Parent Giant-Container Mirror (8-thread parallel visibility pre-scan over the 4,967-star container with **99.6% hit rate**, O(1) 1-cache-line direct-parent invalidation immune to HUD churn, zero hidden-grandchild expansion on mega galaxies, and devirtualized/hoisted emit),
+  - `S6R2` zero-alloc `CullIcons` (eliminates 4 MB/frame heap zero/free & skips GalacticObjMapIcons in 1 check),
+  - `S6R6` `CMapIconManager::UpdateGalacticObjIcons` + `UpdateIconArray` (**eliminates ~80 ms `O(N^2)` solar-system-entry freeze -> `~15 µs` `O(N)` compaction**, instant 2 ns return in solar-system view, and **67% off-screen viewport gating** with frame-1 refresh on re-entry),
+  - `S6R3b-v2` 8-thread parallel read-only pre-filter over `176k` widgets in `CGui::HandleInput` + `S6R4` cached `GetDoubleClickTime` (`99%` syscalls removed).
+- **Smooth Interactive Zoom & System-Entry (`MTS_RENDER_SMOOTH_INTERACT=1`, default ON with `MTS_OPT_S6_RENDER=1`)**: During active zoom, pan, mouse-wheel (`WM_MOUSEWHEEL`), or solar-system-entry bursts (single-player only, speed ≥ Fast, unpaused), `S6R7` (`CInGameIdler::UpdateTickSpeed`) guarantees ≥1 rendered frame and smooth tick pacing (~50 ms budget) so camera zoom/system-entry stays smooth without starving the render thread, while restoring full unthrottled fast-forward speed 400 ms after interaction ends (0 overhead when hands-free).
+- **Smart Galaxy-Map Fast-Forward Pacing (`MTS_RENDER_FAST_HZ=30` or `15`)**: Lock-step synchronizes `HandleInput` (cuts 176k-widget scans by **-90.1%** on 5,000-star Y2200), `CMapIconManager::Update`, `CInGameIdler::Render`, and 1 ms RDTSC zero-syscall `ShouldRenderMidTick` pre-gate (`S6R5c`). Cuts Y2700 live D3D11 total render time by **`-51.7%`** (`10.19 s -> 4.93 s`, Outer loop `-68.2%` to `0.72 s`), and accelerates 5,000-star Y2200 1-year (`tpt=1`, `30 Hz`) to **`21.98 s` (`61.06 ms/day` / `2.73 yr/min`, `2.12×` faster than Stage 6 v1's `129.49 ms/day`)**. Window-scoped 16 ms input detection eliminates background desktop false wakeups while instantly restoring full native 60–240 FPS on any focus/cursor/wheel/key/camera activity.
+- **Minimized Window Render Skip (zero-syscall SDL2 `SDL_WINDOW_MINIMIZED` + 16 ms cached `IsIconic`)**: On 5,000-star Y2200 (`180d`, `tpt=1`, minimized), slashes outer-loop render/GUI waste by **`-81.7%`** (`6.74 s -> 1.23 s`), accelerating total simulation by **`1.64×`** (`78.0 -> 47.6 ms/day`).
+
+**Per-Stage 1-Year Highlights (Stage 5, `tpt=10`, 5,000 stars, 53k+ ships, 36 wars):**
+- **Save Load (`RecalcGalacticDistanceMatrix`)**: `520.5 s -> 52.4 s` (**`9.9×`**)
+- **`UpdateAI` (`CAICountry`)**: `164.98 s -> 15.56 s` (**`10.61×`**)
+- **`AdvanceTick` (pure sim loop)**: `375.51 s -> 104.29 s` (**`3.60×`**)
+- **`DailyUpdate`**: `136.27 s -> 47.22 s` (`131.5 ms/day`, **`2.89×`**, `-26.3%` vs Stage 4)
+- **`MonthlyUpdate`**: `13.13 s -> 8.63 s` (**`1.52×`**)
+- **`WaitGroup::Wait` (main-thread barrier stalls)**: `97.98 s -> 22.69 s` (**`4.32×`**, `-34.7%` vs Stage 4)
+- **OS Page Faults**: `22.27M -> 1.75M` (**`12.7×` reduction**)
+- **5,000-Star Early-Game 20-Year Stress (`2200 -> 2220`, 7,200d / 72,018 ticks, `tpt=1`, `0 Hz`)**: `730.9 s` total sim (`394.7 s` pure `AdvanceTick` = `54.8 ms/day`, `DailyUpdate = 36.4 ms/day`, `0` crashes)
+- **Full 5,000-Star Galaxy Creation & Y2200→Y2700 Maturation (`generate-lategame`)**: `1,778.63 s (29.6 min) -> 344.76 s (5.75 min)` (**`5.16×` faster**, `-23.9 min` saved; `4× Recalc cached data` `669.5 s -> 6.17 s = 108.6×`, fresh Y2200 galaxy ready in `79.3 s` = `~17.5×`, `8.61×` less total CPU compute)
+
+*(Stage 5 1-year run completed under 3.15 background host cores; quiet-host 30-day Stage 5 pure-sim rate measured `292.8 ms/day` = `~105.4 s/yr` with `DailyUpdate = 122.1 ms/day`.)*
+
+---
+
+## Troubleshooting
+
+- **Nothing happened / no `stellaris_mt.log`:** Ensure the DLL is named `version.dll` (not `stellaris_mt.dll`) in the exact same folder as `stellaris.exe`, and `stellaris_mt.ini` (not `.ini.example`) is in that same folder with `MTS_MT_LOG = stellaris_mt.log`.
+- **Want faster Galaxy-Map fast-forwarding without losing combat FPS?** Uncomment `MTS_RENDER_FAST_HZ = 30` (or `15`) in `[render_stage6]` — solar-system view, pause, camera movement, and mouse/keyboard input automatically run at full native 60–240 FPS!
+- **Bisecting a mod conflict:** Set any individual module (`MTS_OPT_AI`, `MTS_OPT_DAILY`, `MTS_OPT_MICRO`, `MTS_OPT_S4_DAILY`, `MTS_OPT_S4_MICRO`, `MTS_OPT_S4_AI`, `MTS_OPT_S5_DAILY`, `MTS_OPT_S6_RENDER`, `MTS_OPT_ALLOCATOR`, `MTS_OPT_DISTMATRIX`, or any sub-toggle listed in `stellaris_mt.ini.example`) to `0` in `stellaris_mt.ini` and relaunch.
