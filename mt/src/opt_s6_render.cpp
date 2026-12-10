@@ -231,6 +231,8 @@ struct S6RenderRuntime {
     int64_t qpc_freq                = 10000000;
     int64_t pace_interval_qpc       = 0;
     int64_t icon_interval_qpc       = 0;
+    int64_t min_drain_interval_qpc  = 2500000; // 250 ms (4 Hz) minimized D3D11/Gfx drain floor
+    int64_t ff_drain_interval_qpc   = 5000000; // 500 ms (2 Hz) fast_hz==0 D3D11/Gfx drain floor
     int64_t smooth_window_qpc       = 0;
     int64_t smooth_sys_window_qpc   = 0;
     int64_t smooth_tick_interval    = 0;
@@ -285,6 +287,7 @@ struct S6RenderRuntime {
     S6PaceState            pace_state{};
     HWND                   main_hwnd              = nullptr;
     bool                   in_midtick_frame       = false;
+    bool                   in_outer_render        = false;
     POINT                  last_cursor_pos        = { -99999, -99999 };
     bool                   cursor_initialized     = false;
     uint64_t               last_input_poll_ms     = 0;
@@ -342,6 +345,7 @@ struct S6RenderRuntime {
     uint64_t midtick_ff_skipped      = 0;
     uint64_t outer_renders_seen      = 0;
     uint64_t outer_min_skipped       = 0;
+    uint64_t outer_min_drains        = 0;
     uint64_t outer_ff_skipped        = 0;
     uint64_t native_fps_restores     = 0;
     uint64_t smooth_ticks_deferred   = 0;
@@ -1890,25 +1894,44 @@ void __fastcall detour_app_update_one_frame(void* app, uint8_t b_outer_loop) {
 }
 
 // S6R5b: CInGameIdler::Render (0x00a363a0) — preserves CGameIdler::Render (0x003cff10) alt-tab recovery!
+// Never starves CInGameIdler::Render indefinitely: enforces a periodic D3D11/Gfx drain floor
+// (4 Hz minimized, 2 Hz when fast_hz==0) so GfxNewFrame & D3D11 flush queued updates and
+// prevent unbounded GPU/staging memory growth during long minimized or fast-forward runs.
 void __fastcall detour_ingame_idler_render(void* idler, uint8_t b_allow_throttle) {
     ++g_s6.outer_renders_seen;
     const int64_t now = s6_qpc_now();
     const S6PaceDecision dec = s6_eval_live_pace(now);
 
-    if (dec.is_minimized) {
-        ++g_s6.outer_min_skipped;
+    bool is_min_skip = false;
+    if (s6_should_skip_outer_render(
+            dec,
+            now,
+            g_s6.pace_state.last_rendered_qpc,
+            g_s6.fast_hz,
+            g_s6.pace_interval_qpc,
+            g_s6.min_drain_interval_qpc,
+            g_s6.ff_drain_interval_qpc,
+            &is_min_skip)) {
+        if (is_min_skip) {
+            ++g_s6.outer_min_skipped;
+        } else {
+            ++g_s6.outer_ff_skipped;
+        }
         return;
     }
 
-    if (g_s6.fast_hz >= 0 && dec.should_pace_ff) {
-        if (g_s6.fast_hz == 0 ||
-            (now - g_s6.pace_state.last_rendered_qpc) < g_s6.pace_interval_qpc) {
-            ++g_s6.outer_ff_skipped;
-            return;
-        }
+    if (dec.is_minimized) {
+        ++g_s6.outer_min_drains;
     }
 
-    g_s6.orig_ingame_render(idler, b_allow_throttle);
+    const bool prev_outer = g_s6.in_outer_render;
+    g_s6.in_outer_render  = true;
+    // Bypass CInGameIdler::Render's internal 0x00a44970 (S5A7) throttle on scheduled drain
+    // frames so neither S5A7's 1ms RDTSC gate nor S6's mid-tick pre-gate can abort the drain.
+    const uint8_t eff_throttle =
+        (dec.is_minimized || (g_s6.fast_hz == 0 && dec.should_pace_ff)) ? 0u : b_allow_throttle;
+    g_s6.orig_ingame_render(idler, eff_throttle);
+    g_s6.in_outer_render  = prev_outer;
     g_s6.pace_state.last_rendered_qpc = s6_qpc_now();
     ++g_s6.rendered_since_tick;
 }
@@ -2064,7 +2087,7 @@ static void s6_restore_dblclick_iat_hook() {
 // ============================================================================
 
 bool s6_should_allow_midtick_render() noexcept {
-    if (!g_s6.enabled || !g_s6.enable_render_pace) {
+    if (!g_s6.enabled || !g_s6.enable_render_pace || g_s6.in_outer_render) {
         return true;
     }
     // 0.5 ms RDTSC fast-path: ShouldRenderMidTick (0x002e76d0) is polled ~50,000x/day inside
@@ -2673,6 +2696,41 @@ S6PaceDecision s6_eval_pace_state(const S6PaceInput& in, S6PaceState& st) {
     return out;
 }
 
+bool s6_should_skip_outer_render(
+    const S6PaceDecision& dec,
+    int64_t               now_qpc,
+    int64_t               last_rendered_qpc,
+    int32_t               fast_hz,
+    int64_t               pace_interval_qpc,
+    int64_t               min_drain_interval_qpc,
+    int64_t               ff_drain_interval_qpc,
+    bool*                 out_is_min_skip) noexcept
+{
+    if (out_is_min_skip) *out_is_min_skip = false;
+
+    if (dec.is_minimized) {
+        if (last_rendered_qpc != 0 &&
+            min_drain_interval_qpc > 0 &&
+            (now_qpc - last_rendered_qpc) < min_drain_interval_qpc) {
+            if (out_is_min_skip) *out_is_min_skip = true;
+            return true;
+        }
+        return false;
+    }
+
+    if (fast_hz >= 0 && dec.should_pace_ff) {
+        const int64_t eff_interval =
+            (fast_hz == 0) ? ff_drain_interval_qpc : pace_interval_qpc;
+        if (last_rendered_qpc != 0 &&
+            eff_interval > 0 &&
+            (now_qpc - last_rendered_qpc) < eff_interval) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 bool s6_should_defer_tick_for_smooth_interact(const S6SmoothTickInput& in) noexcept {
     if (!in.is_single_player || !in.window_active) return false;
     if (in.game_paused != 0u || in.game_speed < 3 || in.in_midtick != 0u) return false;
@@ -2750,8 +2808,10 @@ OptModuleResult init_opt_s6_render(const MtContext& ctx) {
 
     LARGE_INTEGER freq{};
     QueryPerformanceFrequency(&freq);
-    g_s6.qpc_freq              = (freq.QuadPart > 0) ? freq.QuadPart : 10000000LL;
-    g_s6.pace_state.grace_qpc  = (g_s6.qpc_freq * g_s6.grace_ms) / 1000LL;
+    g_s6.qpc_freq               = (freq.QuadPart > 0) ? freq.QuadPart : 10000000LL;
+    g_s6.min_drain_interval_qpc = g_s6.qpc_freq / 4LL; // 250 ms (4 Hz) minimized GPU/D3D11 drain floor
+    g_s6.ff_drain_interval_qpc  = g_s6.qpc_freq / 2LL; // 500 ms (2 Hz) fast_hz==0 GPU/D3D11 drain floor
+    g_s6.pace_state.grace_qpc   = (g_s6.qpc_freq * g_s6.grace_ms) / 1000LL;
     g_s6.smooth_window_qpc     = (g_s6.qpc_freq * g_s6.smooth_ms) / 1000LL;
     g_s6.smooth_sys_window_qpc = (g_s6.qpc_freq * (g_s6.smooth_ms + 150)) / 1000LL;
     g_s6.smooth_tick_interval  = (g_s6.qpc_freq * g_s6.smooth_tick_ms) / 1000LL;
@@ -3086,6 +3146,7 @@ void append_opt_s6_render_json(char* buf, size_t buf_cap, size_t* pos) {
         "\"midtick_ff_skipped\": %llu, "
         "\"outer_renders_seen\": %llu, "
         "\"outer_min_skipped\": %llu, "
+        "\"outer_min_drains\": %llu, "
         "\"outer_ff_skipped\": %llu, "
         "\"native_fps_restores\": %llu, "
         "\"smooth_ticks_deferred\": %llu, "
@@ -3149,6 +3210,7 @@ void append_opt_s6_render_json(char* buf, size_t buf_cap, size_t* pos) {
         static_cast<unsigned long long>(g_s6.midtick_ff_skipped),
         static_cast<unsigned long long>(g_s6.outer_renders_seen),
         static_cast<unsigned long long>(g_s6.outer_min_skipped),
+        static_cast<unsigned long long>(g_s6.outer_min_drains),
         static_cast<unsigned long long>(g_s6.outer_ff_skipped),
         static_cast<unsigned long long>(g_s6.native_fps_restores),
         static_cast<unsigned long long>(g_s6.smooth_ticks_deferred),

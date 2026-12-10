@@ -449,6 +449,21 @@ struct S6PaceDecision {
 
 S6PaceDecision s6_eval_pace_state(const S6PaceInput& in, S6PaceState& st);
 
+// Returns true iff S6R5b (CInGameIdler::Render) should skip this outer frame.
+// Enforces a mandatory GPU/D3D11 command-queue drain floor (min_drain_interval_qpc for
+// minimized windows, ff_drain_interval_qpc when fast_hz == 0) so CInGameIdler::Update
+// never accumulates an unbounded D3D11/Gfx deferred-release & staging backlog (~180 MB/s
+// on 5,000-star galaxies when CInGameIdler::Render is starved indefinitely).
+bool s6_should_skip_outer_render(
+    const S6PaceDecision& dec,
+    int64_t               now_qpc,
+    int64_t               last_rendered_qpc,
+    int32_t               fast_hz,
+    int64_t               pace_interval_qpc,
+    int64_t               min_drain_interval_qpc,
+    int64_t               ff_drain_interval_qpc,
+    bool*                 out_is_min_skip = nullptr) noexcept;
+
 // S6R7 pure smooth-interact tick deferral evaluator (exposed for unit testing)
 struct S6SmoothTickInput {
     int64_t  now_qpc              = 0;

@@ -1060,6 +1060,30 @@ static void test_s6r5_pace_state_machine() {
     in.window_active = true;
     d = mts::s6_eval_pace_state(in, st);
     CHECK(!d.is_minimized && d.force_immediate && !d.should_pace_ff, "S6R5 forces immediate native frame on alt-tab restore");
+
+    // 10. S6R5b GPU/D3D11 periodic drain floor prevents unbounded memory growth when minimized or fast_hz==0
+    mts::S6PaceDecision min_dec{};
+    min_dec.is_minimized = true;
+    bool is_min_skip = false;
+    CHECK(!mts::s6_should_skip_outer_render(min_dec, 1000, 0, -1, 0, 250, 500, &is_min_skip) && !is_min_skip,
+          "S6R5b allows initial drain frame when minimized with last_rendered_qpc==0");
+    CHECK(mts::s6_should_skip_outer_render(min_dec, 1100, 1000, -1, 0, 250, 500, &is_min_skip) && is_min_skip,
+          "S6R5b skips redundant minimized renders within 250ms drain window");
+    CHECK(!mts::s6_should_skip_outer_render(min_dec, 1250, 1000, -1, 0, 250, 500, &is_min_skip) && !is_min_skip,
+          "S6R5b forces periodic minimized drain frame at >=250ms to flush D3D11/Gfx queues");
+
+    mts::S6PaceDecision ff_dec{};
+    ff_dec.should_pace_ff = true;
+    CHECK(mts::s6_should_skip_outer_render(ff_dec, 1300, 1000, 0, 0, 250, 500, &is_min_skip) && !is_min_skip,
+          "S6R5b skips fast_hz==0 frames within 500ms drain window");
+    CHECK(!mts::s6_should_skip_outer_render(ff_dec, 1500, 1000, 0, 0, 250, 500, &is_min_skip),
+          "S6R5b forces periodic drain frame at >=500ms even when fast_hz==0");
+    CHECK(mts::s6_should_skip_outer_render(ff_dec, 1080, 1000, 10, 100, 250, 500, &is_min_skip),
+          "S6R5b honors fast_hz=10 pacing interval (<100ms skips)");
+    CHECK(!mts::s6_should_skip_outer_render(ff_dec, 1100, 1000, 10, 100, 250, 500, &is_min_skip),
+          "S6R5b honors fast_hz=10 pacing interval (>=100ms renders)");
+    CHECK(!mts::s6_should_skip_outer_render(ff_dec, 1001, 1000, -1, 0, 250, 500, &is_min_skip),
+          "S6R5b never skips visible frames when fast_hz==-1");
 }
 
 // ============================================================================
