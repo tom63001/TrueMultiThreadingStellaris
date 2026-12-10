@@ -1,6 +1,6 @@
 # Stellaris Multi-Thread Optimizer (`stellaris_mt.dll` / `version.dll`)
 
-Plug-and-play native C++20 runtime performance module for **Stellaris v4.6.1 "Corona Borealis" (checksum `25d2`)** on Windows x64.
+Plug-and-play native C++20 runtime performance module for **Stellaris v4.6.2 "Corona Borealis" (checksum `9281`)** on Windows x64.
 
 ---
 
@@ -28,7 +28,7 @@ Delete `version.dll` and `stellaris_mt.ini` (and optional `stellaris_mt.log`) fr
 
 - **Environment variables ALWAYS win over `stellaris_mt.ini`.** Any `MTS_*` variable already present in the process environment is never overwritten by `stellaris_mt.ini`.
 - **Zero-overhead pass-through default:** If `stellaris_mt.ini` is not present beside `version.dll` and no `MTS_*` environment variables are set, no hooks or patches are installed.
-- **Strict version guard:** Every hook and in-place patch verifies exact x64 machine-code signatures against Stellaris v4.6.1 (`25d2`) before patching. On a different game version, mismatched signatures safely refuse to patch instead of crashing.
+- **Strict version guard:** Every hook and in-place patch verifies exact x64 machine-code signatures against Stellaris v4.6.2 (`9281`) before patching. On a different game version, mismatched signatures safely refuse to patch instead of crashing.
 - **Bit-exactness verified:** Validated on Stellaris v4.6.1 with **100.000% SHA-256 bit-identical** `debug_dumpgamestate` parity on 30-day test saves (`674,562/674,562` lines, `0` diffs), **46.8M+ live shadow-verify checks with 0 mismatches** across all **153 verified hook/patch sites** (11 optimization modules: Stages 3A+3B+4+5+6+6.5, plus 1 IAT hook), full 20-year (`2200 -> 2220`, 72,018 ticks) crash-free stability, and exact entity parity on late-game 5,000-star Year-2700 galaxies.
 
 ---

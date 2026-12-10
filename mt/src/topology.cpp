@@ -182,10 +182,10 @@ StellarisPoolInfo query_stellaris_pool(uintptr_t exe_base) {
         return out;
     }
 
-    const volatile uint8_t* enable_ptr = reinterpret_cast<const volatile uint8_t*>(exe_base + 0x02a35708ULL);
+    const volatile uint8_t* enable_ptr = reinterpret_cast<const volatile uint8_t*>(exe_base + 0x02a42708ULL);
     out.enable_task_threads = (*enable_ptr != 0);
 
-    const volatile uintptr_t* pool_slot = reinterpret_cast<const volatile uintptr_t*>(exe_base + 0x0383c4b0ULL);
+    const volatile uintptr_t* pool_slot = reinterpret_cast<const volatile uintptr_t*>(exe_base + 0x0384a800ULL);
     uintptr_t pool = *pool_slot;
     if (pool > 0x10000ULL) {
         out.pool_initialized         = true;

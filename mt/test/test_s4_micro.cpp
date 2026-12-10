@@ -75,8 +75,8 @@ void test_crandom_exact() {
     //   0x01c359c3 (52B): sub ecx, eax ... btr edi, 0x1f (ends at 0x01c359f7)
     uint8_t part1[7]  = {};
     uint8_t part2[52] = {};
-    const bool ok1 = read_pe_rva_bytes(kStellarisExe, 0x01c359abu, part1, sizeof(part1));
-    const bool ok2 = read_pe_rva_bytes(kStellarisExe, 0x01c359c3u, part2, sizeof(part2));
+    const bool ok1 = read_pe_rva_bytes(kStellarisExe, 0x01c3e33bu, part1, sizeof(part1));
+    const bool ok2 = read_pe_rva_bytes(kStellarisExe, 0x01c3e353u, part2, sizeof(part2));
     check(ok1 && ok2, "Loaded real stellaris.exe CRandom hash kernel bytes");
 
     if (ok1 && ok2) {
@@ -136,8 +136,8 @@ void test_murmur3_exact() {
     if (!exec_mem) return;
 
     // 0x01cfd910..0x01cfdb36 (0x226 bytes): 100% PIC, 0 external refs (0x01cfdab0 calls 0x01cfd910 via rel32!)
-    constexpr uint32_t kStartRva = 0x01cfd910u;
-    constexpr uint32_t kHashRva  = 0x01cfdab0u;
+    constexpr uint32_t kStartRva = 0x01d066b0u;
+    constexpr uint32_t kHashRva  = 0x01d06850u;
     constexpr size_t   kLen      = 0x226u;
     const bool loaded = read_pe_rva_bytes(kStellarisExe, kStartRva, exec_mem, kLen);
     check(loaded, "Loaded real stellaris.exe Murmur3 bytes 0x01cfd910..0x01cfdb36");
@@ -189,7 +189,7 @@ void test_sin_lut_and_math() {
     uint8_t* exec_mem = static_cast<uint8_t*>(VirtualAlloc(nullptr, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
     check(exec_mem != nullptr, "VirtualAlloc RWX for real Sin_QuarterTurn");
     if (exec_mem) {
-        const bool loaded = read_pe_rva_bytes(kStellarisExe, 0x01d03ec0u, exec_mem, 0x32bu);
+        const bool loaded = read_pe_rva_bytes(kStellarisExe, 0x01d0cbf0u, exec_mem, 0x32bu);
         check(loaded, "Loaded real stellaris.exe 0x01d03ec0..0x01d041eb");
         if (loaded) {
             FlushInstructionCache(GetCurrentProcess(), exec_mem, 0x32bu);

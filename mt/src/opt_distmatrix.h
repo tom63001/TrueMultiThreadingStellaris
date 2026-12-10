@@ -46,26 +46,26 @@ namespace mts {
 namespace distmatrix_rva {
 
 // Hook target
-inline constexpr uint32_t kRecalcGalacticDistanceMatrix = 0x00b4af80u;
+inline constexpr uint32_t kRecalcGalacticDistanceMatrix = 0x00b4fc70u;
 
 // Audited internal Stellaris helpers invoked directly for 100% allocator & post-pass parity
-inline constexpr uint32_t kInitTriangularRowOffsets     = 0x00b4b820u;
-inline constexpr uint32_t kResizeFillInt64Array         = 0x00311760u;
-inline constexpr uint32_t kResizeFillUint16Array        = 0x0082d690u;
-inline constexpr uint32_t kReserveInt64Array            = 0x0028d380u;
-inline constexpr uint32_t kComputeNearestBypassDist     = 0x00b4b370u;
+inline constexpr uint32_t kInitTriangularRowOffsets     = 0x00b50510u;
+inline constexpr uint32_t kResizeFillInt64Array         = 0x00312540u;
+inline constexpr uint32_t kResizeFillUint16Array        = 0x00831130u;
+inline constexpr uint32_t kReserveInt64Array            = 0x0028e030u;
+inline constexpr uint32_t kComputeNearestBypassDist     = 0x00b50060u;
 
 // Audited single-pair A* (solely called by 0x00b4af80 via 0x00b4b8b0 -> 0x00b4baf0 / 0x00b4d4e0)
-inline constexpr uint32_t kSinglePairAStar              = 0x00b4bdd0u;
+inline constexpr uint32_t kSinglePairAStar              = 0x00b50ac0u;
 
 // Audited globals
-inline constexpr uint32_t kGalacticObjectPoolPtr        = 0x0334d190u;
-inline constexpr uint32_t kNullGalacticObjectPtr        = 0x0334c978u;
-inline constexpr uint32_t kGameStatePtr                 = 0x0334c990u;
-inline constexpr uint32_t kGlobalNearestBypassArr       = 0x02a709a0u;
-inline constexpr uint32_t kGlobalDistMatrix             = 0x02a709b8u;
-inline constexpr uint32_t kGlobalHopMatrix              = 0x02a709e8u;
-inline constexpr uint32_t kPreallocPtrArrayVtable       = 0x0252b538u;
+inline constexpr uint32_t kGalacticObjectPoolPtr        = 0x0335a398u;
+inline constexpr uint32_t kNullGalacticObjectPtr        = 0x03359b80u;
+inline constexpr uint32_t kGameStatePtr                 = 0x03359b98u;
+inline constexpr uint32_t kGlobalNearestBypassArr       = 0x02a7da80u;
+inline constexpr uint32_t kGlobalDistMatrix             = 0x02a7da98u;
+inline constexpr uint32_t kGlobalHopMatrix              = 0x02a7dac8u;
+inline constexpr uint32_t kPreallocPtrArrayVtable       = 0x02536868u;
 
 // Verified struct field offsets
 inline constexpr size_t   kPoolSlotsOffset              = 0x18u;

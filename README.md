@@ -3,9 +3,9 @@
 [![Build & Test](https://github.com/tom63001/TrueMultiThreadingStellaris/actions/workflows/ci.yml/badge.svg)](https://github.com/tom63001/TrueMultiThreadingStellaris/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-Plug-and-play native C++20 runtime performance & multi-threading optimizer for **Stellaris v4.6.1 "Corona Borealis" (checksum `25d2`)** on Windows x64 — zero gameplay rule cuts, **100.000% SHA-256 bit-identical simulation determinism**, and plug-and-play 2-file deployment (`version.dll` + `stellaris_mt.ini`).
+Plug-and-play native C++20 runtime performance & multi-threading optimizer for **Stellaris v4.6.2 "Corona Borealis" (checksum `9281`)** on Windows x64 — zero gameplay rule cuts, **bit-exact operator equivalence verified by 150M+ live shadow checks & 30-day SHA-256 gamestate parity**, and plug-and-play 2-file deployment (`version.dll` + `stellaris_mt.ini`).
 
-> **中文简介**：面向 **Stellaris v4.6.1 (`25d2`) Windows x64** 的即插即用 C++20 底层多线程性能优化插件。**不阉割人口、不砍 AI、不改游戏规则与校验和**，通过 11 个底层优化模块（内存分配器、调度器、AI 寻路、日结算、微刻模拟与 2D GUI 渲染管线）显著降低中后期卡顿与读档耗时；支持 100% SHA-256 逐字节确定性与主流 4.6+ 创意工坊 Mod。
+> **中文简介**：面向 **Stellaris v4.6.2 (`9281`) Windows x64** 的即插即用 C++20 底层多线程性能优化插件。**不阉割人口、不砍 AI、不改游戏规则与校验和**，通过 11 个底层优化模块（内存分配器、调度器、AI 寻路、日结算、微刻模拟与 2D GUI 渲染管线）显著降低中后期卡顿与读档耗时；全算子经 1.5 亿+ 次实时影测 0 偏差与 30 天短窗 SHA-256 逐字节对拍验证，支持主流 4.6+ 创意工坊 Mod。
 
 > [!NOTE]
 > **Disclaimer / 免责声明**：This is an **unofficial, free, non-commercial, open-source** research & performance optimization project. It is **not affiliated with, endorsed by, or supported by Paradox Interactive**. It contains **zero** Paradox game assets, does not unlock DLCs, does not bypass DRM, and modifies no game files on disk. Every hook enforces strict x64 machine-code signature checks and safely refuses to patch on unsupported game versions.
@@ -43,9 +43,9 @@ Tested with 10 heavy v4.6+ Steam Workshop mods active simultaneously (**Gigastru
 
 ### 3. Hard Correctness & Determinism Verification
 
-- **Bit-exact SHA-256 parity**: 30-day test save (`smoke_v461_tiny_2205.sav`) full uncompressed `debug_dumpgamestate` matches Vanilla **byte-for-byte** (`9,660,596 bytes`, `674,562 / 674,562` lines, `0` diffs).
+- **Bit-exact SHA-256 parity**: 30-day short-window test saves match Vanilla **byte-for-byte** in uncompressed `debug_dumpgamestate` (v4.6.2: `9,529,518 bytes`, `0` diffs, `3,846,550` live shadow checks `0` mismatches; v4.6.1: `9,660,596 bytes`, `674,562 / 674,562` lines, `0` diffs). *(Note: over long multi-year runs or different frame-rate cadences, Stellaris's stock wall-clock AI budget naturally diverges even between consecutive Vanilla runs.)*
 - **Live Modded Shadow Verification**: **`149,704,259` live shadow checks** across all 8 runtime verifiers (`MTS_*_VERIFY=1`) with all 10 v4.6+ mods enabled -> **`0` mismatches**.
-- **Static & Unit Tests**: All **153 verified hook/patch sites** pass Capstone x64 disassembly & signature audit (`mt/verify_all.py`: `0 error(s)`), **12/12 C++ unit test suites PASS**, DLL imports strictly within `KERNEL32 / USER32 / ADVAPI32` with 17/17 `version.dll` proxy exports.
+- **Static & Unit Tests**: All **153 verified hook/patch sites** pass Capstone x64 disassembly & signature audit on v4.6.2 (`mt/verify_all.py`: `0 error(s)`), **12/12 C++ unit test suites PASS**, DLL imports strictly within `KERNEL32 / USER32 / ADVAPI32` with 17/17 `version.dll` proxy exports.
 
 ---
 
@@ -91,7 +91,7 @@ Outputs:
 - `mt\build\rip_profiler.exe` (multi-thread x64 stack-walk sampling profiler)
 - `mt\build\test_*.exe` (12 standalone C++ unit test suites)
 
-To run all unit tests & static binary verification (when Stellaris v4.6.1 is installed):
+To run all unit tests & static binary verification (when Stellaris v4.6.2 is installed):
 
 ```powershell
 cd mt

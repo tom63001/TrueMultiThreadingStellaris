@@ -77,59 +77,59 @@ namespace mts {
 namespace s4_ai_rva {
 
 // 12 Hook targets + 1 verified mid-function code patch (13 sites total, 0 collisions)
-inline constexpr uint32_t kWorkerPopOrWait         = 0x01cfc500u; // S4A1 detour
-inline constexpr uint32_t kAiFindSafePath          = 0x00cb6680u; // S4A2a detour
-inline constexpr uint32_t kBypassCanCountryUse     = 0x006ef480u; // S4A2b detour
-inline constexpr uint32_t kFleetFindPathStd        = 0x00f7cb60u; // S4A3a detour
-inline constexpr uint32_t kFleetFindPathAlt        = 0x00f7d620u; // S4A3b detour
-inline constexpr uint32_t kAiFleetStableSort       = 0x00d38a70u; // S4A4a detour
-inline constexpr uint32_t kAiFleetInsertSort       = 0x00d38970u; // S4A4b detour
-inline constexpr uint32_t kPlanetGetAvailJobSlots  = 0x00efcc90u; // S4A5a detour
-inline constexpr uint32_t kNPlanetJobsAvailPass    = 0x00c3e020u; // S4A5b detour
-inline constexpr uint32_t kSumCountryLoopPatch     = 0x017cb4f0u; // S4A5c 29B patch inside 0x017ca630
-inline constexpr uint32_t kTriggerEvaluate         = 0x003dbbc0u; // S4A6a detour
-inline constexpr uint32_t kAndTriggerEvalImpl      = 0x003dda40u; // S4A6b detour
-inline constexpr uint32_t kOrTriggerEvalImpl       = 0x01af3a20u; // S4A6c detour
+inline constexpr uint32_t kWorkerPopOrWait         = 0x01d052a0u; // S4A1 detour
+inline constexpr uint32_t kAiFindSafePath          = 0x00cbd3f0u; // S4A2a detour
+inline constexpr uint32_t kBypassCanCountryUse     = 0x006f11c0u; // S4A2b detour
+inline constexpr uint32_t kFleetFindPathStd        = 0x00f83cf0u; // S4A3a detour
+inline constexpr uint32_t kFleetFindPathAlt        = 0x00f847b0u; // S4A3b detour
+inline constexpr uint32_t kAiFleetStableSort       = 0x00d40030u; // S4A4a detour
+inline constexpr uint32_t kAiFleetInsertSort       = 0x00d3ff30u; // S4A4b detour
+inline constexpr uint32_t kPlanetGetAvailJobSlots  = 0x00f03f80u; // S4A5a detour
+inline constexpr uint32_t kNPlanetJobsAvailPass    = 0x00c44b70u; // S4A5b detour
+inline constexpr uint32_t kSumCountryLoopPatch     = 0x017d25c0u; // S4A5c 29B patch inside 0x017ca630
+inline constexpr uint32_t kTriggerEvaluate         = 0x003dc8a0u; // S4A6a detour
+inline constexpr uint32_t kAndTriggerEvalImpl      = 0x003de720u; // S4A6b detour
+inline constexpr uint32_t kOrTriggerEvalImpl       = 0x01afbe50u; // S4A6c detour
 
 // Audited internal Stellaris helpers (called directly, NEVER hooked)
-inline constexpr uint32_t kPrivRingPop             = 0x01cfd2c0u;
-inline constexpr uint32_t kSharedRingPop           = 0x0016dc10u;
-inline constexpr uint32_t kWakeWorkers             = 0x01cfd500u;
-inline constexpr uint32_t kSleepSlotWait           = 0x01cfd440u;
-inline constexpr uint32_t kTimerSampleNow          = 0x00172920u;
-inline constexpr uint32_t kTimerAccumDestroy       = 0x01cfb5a0u;
+inline constexpr uint32_t kPrivRingPop             = 0x01d06060u;
+inline constexpr uint32_t kSharedRingPop           = 0x0016de90u;
+inline constexpr uint32_t kWakeWorkers             = 0x01d062a0u;
+inline constexpr uint32_t kSleepSlotWait           = 0x01d061e0u;
+inline constexpr uint32_t kTimerSampleNow          = 0x00172ba0u;
+inline constexpr uint32_t kTimerAccumDestroy       = 0x01d04340u;
 
-inline constexpr uint32_t kCountryCanEnterSys      = 0x008208f0u;
-inline constexpr uint32_t kAiSafePathPassPred      = 0x00cb3ef0u;
-inline constexpr uint32_t kAiSafePathEdgeCost      = 0x00cb3f60u;
-inline constexpr uint32_t kPdxPtrArrayInsert       = 0x00297c80u;
+inline constexpr uint32_t kCountryCanEnterSys      = 0x00824380u;
+inline constexpr uint32_t kAiSafePathPassPred      = 0x00cbac60u;
+inline constexpr uint32_t kAiSafePathEdgeCost      = 0x00cbacd0u;
+inline constexpr uint32_t kPdxPtrArrayInsert       = 0x00298930u;
 
-inline constexpr uint32_t kFleetHyperlaneAllowed   = 0x00f7a7d0u;
-inline constexpr uint32_t kFleetPassPredStd        = 0x00f831e0u;
-inline constexpr uint32_t kFleetPassPredAlt        = 0x00f83290u;
-inline constexpr uint32_t kFleetEdgeCost           = 0x00f83090u;
-inline constexpr uint32_t kFleetPathEmitList       = 0x00f825b0u;
-inline constexpr uint32_t kCountryHazardCheck      = 0x008207e0u;
+inline constexpr uint32_t kFleetHyperlaneAllowed   = 0x00f81960u;
+inline constexpr uint32_t kFleetPassPredStd        = 0x00f8a370u;
+inline constexpr uint32_t kFleetPassPredAlt        = 0x00f8a420u;
+inline constexpr uint32_t kFleetEdgeCost           = 0x00f8a220u;
+inline constexpr uint32_t kFleetPathEmitList       = 0x00f89740u;
+inline constexpr uint32_t kCountryHazardCheck      = 0x00824270u;
 
-inline constexpr uint32_t kCalcSystemDistance      = 0x007670a0u;
+inline constexpr uint32_t kCalcSystemDistance      = 0x00769020u;
 
-inline constexpr uint32_t kTriggerCheckScope       = 0x003dc300u;
-inline constexpr uint32_t kScriptedTriggerEvalImpl = 0x01af9bf0u;
+inline constexpr uint32_t kTriggerCheckScope       = 0x003dcfe0u;
+inline constexpr uint32_t kScriptedTriggerEvalImpl = 0x01b02060u;
 
 // Audited Stellaris globals
-inline constexpr uint32_t kGameStatePtr            = 0x0334c990u;
-inline constexpr uint32_t kGalObjPoolPtr           = 0x0334d190u;
-inline constexpr uint32_t kNullGalObjPtr           = 0x0334c978u;
-inline constexpr uint32_t kBypassPoolPtr           = 0x0334d028u;
-inline constexpr uint32_t kNullBypassPtr           = 0x0334be48u;
-inline constexpr uint32_t kStarbasePoolPtr         = 0x0334d138u;
-inline constexpr uint32_t kNullStarbasePtr         = 0x0334ad08u;
-inline constexpr uint32_t kModDefsTablePtr         = 0x02a35d20u;
-inline constexpr uint32_t kInParallelUpdateAiFlag  = 0x02a289b8u;
-inline constexpr uint32_t kGlobalAiOpinionCache    = 0x0338ce00u;
-inline constexpr uint32_t kAiGenCounter            = 0x0338d31cu;
-inline constexpr uint32_t kFleetStarbaseCostGlobal = 0x03389c60u;
-inline constexpr uint32_t kScriptProfilerFlag      = 0x0338e1e3u;
+inline constexpr uint32_t kGameStatePtr            = 0x03359b98u;
+inline constexpr uint32_t kGalObjPoolPtr           = 0x0335a398u;
+inline constexpr uint32_t kNullGalObjPtr           = 0x03359b80u;
+inline constexpr uint32_t kBypassPoolPtr           = 0x0335a228u;
+inline constexpr uint32_t kNullBypassPtr           = 0x03359050u;
+inline constexpr uint32_t kStarbasePoolPtr         = 0x0335a338u;
+inline constexpr uint32_t kNullStarbasePtr         = 0x03357f10u;
+inline constexpr uint32_t kModDefsTablePtr         = 0x02a42d50u;
+inline constexpr uint32_t kInParallelUpdateAiFlag  = 0x02a359c0u;
+inline constexpr uint32_t kGlobalAiOpinionCache    = 0x0339a030u;
+inline constexpr uint32_t kAiGenCounter            = 0x0339a53cu;
+inline constexpr uint32_t kFleetStarbaseCostGlobal = 0x03396e88u;
+inline constexpr uint32_t kScriptProfilerFlag      = 0x0339b42bu;
 
 // Audited struct offsets
 inline constexpr size_t   kGameStateDateTicksOff   = 0x00c0u;

@@ -75,120 +75,120 @@ namespace s5_daily_rva {
 
 // 27 Detour targets + 1 mid-function code patch (28 sites total, 0 collisions w/ 110 prior sites)
 // S5A: Serial Fast-Skips & Dead Code
-inline constexpr uint32_t kDelayedEventsDaily         = 0x00b9ac90u; // S5A1 detour
-inline constexpr uint32_t kDeadCodeShipArr            = 0x00d7e220u; // S5A2 detour
-inline constexpr uint32_t kDeadCodeGetLeaderPatch     = 0x00d77cf9u; // S5A3 2B patch (eb 5a -> 0x00d77d55)
-inline constexpr uint32_t kFleetSetShipsCloakVis      = 0x00d9f3a0u; // S5A4 detour
-inline constexpr uint32_t kCloakDetectCompUpdate      = 0x00fb34d0u; // S5A5 detour
-inline constexpr uint32_t kShipDailyRegen             = 0x00db36a0u; // S5A6 detour
-inline constexpr uint32_t kShouldRenderMidTickQpc     = 0x00a3fb80u; // S5A7 detour
+inline constexpr uint32_t kDelayedEventsDaily         = 0x00ba0990u; // S5A1 detour
+inline constexpr uint32_t kDeadCodeShipArr            = 0x00d85830u; // S5A2 detour
+inline constexpr uint32_t kDeadCodeGetLeaderPatch     = 0x00d7f309u; // S5A3 2B patch (eb 5a -> 0x00d77d55)
+inline constexpr uint32_t kFleetSetShipsCloakVis      = 0x00da69c0u; // S5A4 detour
+inline constexpr uint32_t kCloakDetectCompUpdate      = 0x00fba670u; // S5A5 detour
+inline constexpr uint32_t kShipDailyRegen             = 0x00dbacb0u; // S5A6 detour
+inline constexpr uint32_t kShouldRenderMidTickQpc     = 0x00a44970u; // S5A7 detour
 
 // S5B: Fused Ship Regen & Power/MaxHP
-inline constexpr uint32_t kShipCalcRegenAll           = 0x00dd1a70u; // S5B1 detour
-inline constexpr uint32_t kShipCalcPower              = 0x00baeba0u; // S5B2 detour
-inline constexpr uint32_t kShipDesignCalcMaxHull      = 0x00bb63a0u; // S5B3 detour
-inline constexpr uint32_t kShipDesignCalcMaxShield    = 0x00bb6c20u; // S5B4 detour
-inline constexpr uint32_t kShipDesignCalcMaxArmor     = 0x00bb7610u; // S5B5 detour
+inline constexpr uint32_t kShipCalcRegenAll           = 0x00dd8ee0u; // S5B1 detour
+inline constexpr uint32_t kShipCalcPower              = 0x00bb4aa0u; // S5B2 detour
+inline constexpr uint32_t kShipDesignCalcMaxHull      = 0x00bbc2a0u; // S5B3 detour
+inline constexpr uint32_t kShipDesignCalcMaxShield    = 0x00bbcb20u; // S5B4 detour
+inline constexpr uint32_t kShipDesignCalcMaxArmor     = 0x00bbd510u; // S5B5 detour
 
 // S5C: Fleet Parallel LPT + Duplicate Recalc Dedup
-inline constexpr uint32_t kModNodeMgrUpdate           = 0x0033c5a0u; // S5C1 detour
-inline constexpr uint32_t kFleetDailyParWrapper       = 0x0034a300u; // S5C2 detour
-inline constexpr uint32_t kFleetUpdateShipStats       = 0x00d83ee0u; // S5C3 detour
+inline constexpr uint32_t kModNodeMgrUpdate           = 0x0033d380u; // S5C1 detour
+inline constexpr uint32_t kFleetDailyParWrapper       = 0x0034b2b0u; // S5C2 detour
+inline constexpr uint32_t kFleetUpdateShipStats       = 0x00d8b4f0u; // S5C3 detour
 
 // S5D: Zero-RFO CModifier + Leaf MarkDirty
-inline constexpr uint32_t kModAddModifier             = 0x002c93b0u; // S5D1 detour
-inline constexpr uint32_t kModAddEntryUnscaled        = 0x002c8f30u; // S5D2 detour
-inline constexpr uint32_t kModAddEntryScaled          = 0x002c9170u; // S5D3 detour
-inline constexpr uint32_t kModCopyScaled              = 0x002d72a0u; // S5D4 detour
-inline constexpr uint32_t kModCloneChildren           = 0x002d7a10u; // S5D5 detour
-inline constexpr uint32_t kModNodeMarkDirtyEntry      = 0x002d3380u; // S5D6 detour
+inline constexpr uint32_t kModAddModifier             = 0x002ca070u; // S5D1 detour
+inline constexpr uint32_t kModAddEntryUnscaled        = 0x002c9bf0u; // S5D2 detour
+inline constexpr uint32_t kModAddEntryScaled          = 0x002c9e30u; // S5D3 detour
+inline constexpr uint32_t kModCopyScaled              = 0x002d7f60u; // S5D4 detour
+inline constexpr uint32_t kModCloneChildren           = 0x002d86d0u; // S5D5 detour
+inline constexpr uint32_t kModNodeMarkDirtyEntry      = 0x002d4040u; // S5D6 detour
 
 // S5E: Sensor / Cloak / Access Galaxy-Once Overhaul
-inline constexpr uint32_t kPass1Wrapper               = 0x00348d00u; // S5E1a detour
-inline constexpr uint32_t kCloakDetectUpdate          = 0x00bfaa30u; // S5E1b detour
-inline constexpr uint32_t kCloakDetectInitOwn         = 0x00bfb480u; // S5E1c detour
-inline constexpr uint32_t kCloakDetectUpdateOwnBFS    = 0x00bfbc90u; // S5E1d detour
-inline constexpr uint32_t kPass2Dispatch              = 0x00361c80u; // S5E2a detour
-inline constexpr uint32_t kCountryUpdateVisibleFleets = 0x007e3180u; // S5E2b detour
-inline constexpr uint32_t kPass4Dispatch              = 0x00361e50u; // S5E3 detour
+inline constexpr uint32_t kPass1Wrapper               = 0x00349cb0u; // S5E1a detour
+inline constexpr uint32_t kCloakDetectUpdate          = 0x00c01580u; // S5E1b detour
+inline constexpr uint32_t kCloakDetectInitOwn         = 0x00c01fd0u; // S5E1c detour
+inline constexpr uint32_t kCloakDetectUpdateOwnBFS    = 0x00c027e0u; // S5E1d detour
+inline constexpr uint32_t kPass2Dispatch              = 0x00362c30u; // S5E2a detour
+inline constexpr uint32_t kCountryUpdateVisibleFleets = 0x007e5d90u; // S5E2b detour
+inline constexpr uint32_t kPass4Dispatch              = 0x00362e00u; // S5E3 detour
 
 // Audited internal Stellaris helpers (called directly, NEVER hooked by S5)
-inline constexpr uint32_t kLoggerSingletonGetter      = 0x01d02bb0u;
-inline constexpr uint32_t kTlsSlotGetter              = 0x01d01d90u;
-inline constexpr uint32_t kCrtFree                    = 0x021e2a9cu;
-inline constexpr uint32_t kShipRecalcStats            = 0x00dd1bf0u; // hooked by D2
-inline constexpr uint32_t kShipRecalcCalcPowerRet     = 0x00dd1c3cu; // return addr in 0x00dd1bf0 after call 0x00baeba0
-inline constexpr uint32_t kFleetDailyUpdateParallel   = 0x00d77830u;
-inline constexpr uint32_t kShipDesignGetSize          = 0x003af400u;
-inline constexpr uint32_t kFleetGetHomeDist           = 0x00d7e330u;
-inline constexpr uint32_t kShipCalcDps                = 0x00bb96b0u;
-inline constexpr uint32_t kShipSizePowerFlag          = 0x00e89100u;
-inline constexpr uint32_t kShipCombinePower           = 0x00bade10u;
-inline constexpr uint32_t kMapShipSizeModId           = 0x00e44be0u;
-inline constexpr uint32_t kShipRegenCombineHelper     = 0x00dcce10u;
-inline constexpr uint32_t kModReserveIds              = 0x0028cb40u;
-inline constexpr uint32_t kModReserveVals             = 0x00294ba0u;
-inline constexpr uint32_t kModReserveChildren         = 0x002d7670u;
-inline constexpr uint32_t kModInsertChild             = 0x002d7830u;
-inline constexpr uint32_t kModNodeMarkDirty           = 0x002d2070u;
-inline constexpr uint32_t kModNodeRegisterDirty       = 0x002d3300u;
-inline constexpr uint32_t kCountryGetSensorAllies     = 0x007e3ea0u;
-inline constexpr uint32_t kCloakEffInsertOrGet        = 0x00bfd2f0u;
-inline constexpr uint32_t kSysBlocksSensors           = 0x00641650u; // hooked by S4D3b
-inline constexpr uint32_t kRevealSysInsert            = 0x008419a0u;
-inline constexpr uint32_t kPdxArrayU32Insert          = 0x003580c0u;
-inline constexpr uint32_t kCountryRelFlags            = 0x007a46c0u;
-inline constexpr uint32_t kCountryCanSeeFleetSys      = 0x007e4780u;
-inline constexpr uint32_t kFleetGetSystemHandle       = 0x00f94030u;
-inline constexpr uint32_t kCountryGetCloakDetect      = 0x00bfb320u;
-inline constexpr uint32_t kFleetIsCloakedWithDetect   = 0x00d98360u;
-inline constexpr uint32_t kFleetIsCloakedForCountry   = 0x00d983b0u;
-inline constexpr uint32_t kCountryReserveU16          = 0x0083ada0u;
-inline constexpr uint32_t kCountryGetSysVis           = 0x007e42e0u;
-inline constexpr uint32_t kCountryIsHostileTo         = 0x00820c40u;
-inline constexpr uint32_t kCountryIsAllyOf            = 0x00820bb0u;
-inline constexpr uint32_t kCountryGetRelationType     = 0x007d17f0u;
-inline constexpr uint32_t kCountryGetSysIntel         = 0x007e4860u;
-inline constexpr uint32_t kCountryHasAccessTo         = 0x007ec0b0u;
-inline constexpr uint32_t kCountrySysAccess           = 0x00820130u; // hooked by D4
-inline constexpr uint32_t kCountryBypassAccess        = 0x0081ff90u;
+inline constexpr uint32_t kLoggerSingletonGetter      = 0x01d0b8e0u;
+inline constexpr uint32_t kTlsSlotGetter              = 0x01d0aac0u;
+inline constexpr uint32_t kCrtFree                    = 0x021ecddcu;
+inline constexpr uint32_t kShipRecalcStats            = 0x00dd9060u; // hooked by D2
+inline constexpr uint32_t kShipRecalcCalcPowerRet     = 0x00dd90acu; // return addr in 0x00dd1bf0 after call 0x00baeba0
+inline constexpr uint32_t kFleetDailyUpdateParallel   = 0x00d7ee40u;
+inline constexpr uint32_t kShipDesignGetSize          = 0x003b02f0u;
+inline constexpr uint32_t kFleetGetHomeDist           = 0x00d85940u;
+inline constexpr uint32_t kShipCalcDps                = 0x00bbf5b0u;
+inline constexpr uint32_t kShipSizePowerFlag          = 0x00e903a0u;
+inline constexpr uint32_t kShipCombinePower           = 0x00bb3d10u;
+inline constexpr uint32_t kMapShipSizeModId           = 0x00e4be70u;
+inline constexpr uint32_t kShipRegenCombineHelper     = 0x00dd4430u;
+inline constexpr uint32_t kModReserveIds              = 0x0028d7f0u;
+inline constexpr uint32_t kModReserveVals             = 0x00295850u;
+inline constexpr uint32_t kModReserveChildren         = 0x002d8330u;
+inline constexpr uint32_t kModInsertChild             = 0x002d84f0u;
+inline constexpr uint32_t kModNodeMarkDirty           = 0x002d2d30u;
+inline constexpr uint32_t kModNodeRegisterDirty       = 0x002d3fc0u;
+inline constexpr uint32_t kCountryGetSensorAllies     = 0x007e6ab0u;
+inline constexpr uint32_t kCloakEffInsertOrGet        = 0x00c03e40u;
+inline constexpr uint32_t kSysBlocksSensors           = 0x00642ad0u; // hooked by S4D3b
+inline constexpr uint32_t kRevealSysInsert            = 0x00845550u;
+inline constexpr uint32_t kPdxArrayU32Insert          = 0x00359070u;
+inline constexpr uint32_t kCountryRelFlags            = 0x007a7250u;
+inline constexpr uint32_t kCountryCanSeeFleetSys      = 0x007e7390u;
+inline constexpr uint32_t kFleetGetSystemHandle       = 0x00f9b1c0u;
+inline constexpr uint32_t kCountryGetCloakDetect      = 0x00c01e70u;
+inline constexpr uint32_t kFleetIsCloakedWithDetect   = 0x00d9f980u;
+inline constexpr uint32_t kFleetIsCloakedForCountry   = 0x00d9f9d0u;
+inline constexpr uint32_t kCountryReserveU16          = 0x0083e950u;
+inline constexpr uint32_t kCountryGetSysVis           = 0x007e6ef0u;
+inline constexpr uint32_t kCountryIsHostileTo         = 0x008246d0u;
+inline constexpr uint32_t kCountryIsAllyOf            = 0x00824640u;
+inline constexpr uint32_t kCountryGetRelationType     = 0x007d4400u;
+inline constexpr uint32_t kCountryGetSysIntel         = 0x007e7470u;
+inline constexpr uint32_t kCountryHasAccessTo         = 0x007ef7c0u;
+inline constexpr uint32_t kCountrySysAccess           = 0x00823bc0u; // hooked by D4
+inline constexpr uint32_t kCountryBypassAccess        = 0x00823a20u;
 
 // Audited globals
-inline constexpr uint32_t kGameStatePtr               = 0x0334c990u;
-inline constexpr uint32_t kGameRuleManagerPtr         = 0x0334a800u;
-inline constexpr uint32_t kGalObjPoolPtr              = 0x0334d190u;
-inline constexpr uint32_t kNullGalObjPtr              = 0x0334c978u;
-inline constexpr uint32_t kCountryPoolPtr             = 0x0334cfc8u;
-inline constexpr uint32_t kNullCountryPtr             = 0x0334af20u;
-inline constexpr uint32_t kFleetPoolPtr               = 0x0334a9a0u;
-inline constexpr uint32_t kNullFleetPtr               = 0x0334af28u;
-inline constexpr uint32_t kShipPoolPtr                = 0x0334cfd0u;
-inline constexpr uint32_t kNullShipPtr                = 0x0334b5a8u;
-inline constexpr uint32_t kStarbasePoolPtr            = 0x0334d138u;
-inline constexpr uint32_t kNullStarbasePtr            = 0x0334ad08u;
-inline constexpr uint32_t kModDefsTablePtr            = 0x02a35d20u;
-inline constexpr uint32_t kModNodeManagerPtr          = 0x0334c970u; // verified via 0x002d33c3+7+0x30795a6 = 0x0334c970
-inline constexpr uint32_t kParallelForGuardFlag       = 0x02a35688u; // 0x0034a333+7+0x26eb34e
-inline constexpr uint32_t kTaskNumThreads             = 0x02a28844u; // actually g_TicksPerTurn (0x017615b5); kept as alias
-inline constexpr uint32_t kPdxTaskPoolPtr             = 0x0383c4b0u; // CPdxTaskPool* (worker count at +0x6c8, verified 0x003555d9)
+inline constexpr uint32_t kGameStatePtr               = 0x03359b98u;
+inline constexpr uint32_t kGameRuleManagerPtr         = 0x03357a00u;
+inline constexpr uint32_t kGalObjPoolPtr              = 0x0335a398u;
+inline constexpr uint32_t kNullGalObjPtr              = 0x03359b80u;
+inline constexpr uint32_t kCountryPoolPtr             = 0x0335a1e8u;
+inline constexpr uint32_t kNullCountryPtr             = 0x03358118u;
+inline constexpr uint32_t kFleetPoolPtr               = 0x03357ba0u;
+inline constexpr uint32_t kNullFleetPtr               = 0x03358130u;
+inline constexpr uint32_t kShipPoolPtr                = 0x0335a1c8u;
+inline constexpr uint32_t kNullShipPtr                = 0x033587a8u;
+inline constexpr uint32_t kStarbasePoolPtr            = 0x0335a338u;
+inline constexpr uint32_t kNullStarbasePtr            = 0x03357f10u;
+inline constexpr uint32_t kModDefsTablePtr            = 0x02a42d50u;
+inline constexpr uint32_t kModNodeManagerPtr          = 0x03359b78u; // verified via 0x002d33c3+7+0x30795a6 = 0x0334c970
+inline constexpr uint32_t kParallelForGuardFlag       = 0x02a42688u; // 0x0034a333+7+0x26eb34e
+inline constexpr uint32_t kTaskNumThreads             = 0x02a35844u; // actually g_TicksPerTurn (0x017615b5); kept as alias
+inline constexpr uint32_t kPdxTaskPoolPtr             = 0x0384a800u; // CPdxTaskPool* (worker count at +0x6c8, verified 0x003555d9)
 inline constexpr uint32_t kPdxTaskPoolWorkersOff      = 0x6c8u;      // int32_t worker threads (>0 => parallel enabled)
-inline constexpr uint32_t kLoggerSingletonObj         = 0x02acf0f0u; // 0x01d02bd0+7+0xdcc519
-inline constexpr uint32_t kEmptyStrObj                = 0x02a287b0u; // 0x002d7a53+7+0x2750d56
-inline constexpr uint32_t kGlobalFowOffFlag           = 0x02a361ccu; // non-zero disables fog of war
-inline constexpr uint32_t kGlobalFowModeInt           = 0x0334dad4u; // == 1 in Pass4
-inline constexpr uint32_t kGlobalAiObserveFlag        = 0x02a361c3u;
-inline constexpr uint32_t kShipRegenClampMinGlobal    = 0x0338b9b8u;
-inline constexpr uint32_t kShipHullRegenOocMult       = 0x03389750u;
-inline constexpr uint32_t kShipShieldRegenOocMult     = 0x03389760u;
-inline constexpr uint32_t kShipArmorRegenOocMult      = 0x03389768u;
-inline constexpr uint32_t kShipHullTier0Global        = 0x03389610u;
-inline constexpr uint32_t kShipHullTier1Global        = 0x033895f8u;
-inline constexpr uint32_t kShipHullTier2Global        = 0x033895f0u;
-inline constexpr uint32_t kShipHullTier3Global        = 0x03389600u;
-inline constexpr uint32_t kRoleHullModTable           = 0x02a37cd4u;
-inline constexpr uint32_t kRoleArmorModTable          = 0x02a37d10u;
-inline constexpr uint32_t kRoleShieldModTable         = 0x02a37d4cu;
-inline constexpr uint32_t kCloakAlliesArrVtable       = 0x02578148u; // 0x00bfaa9c+7+0x197d6a5
+inline constexpr uint32_t kLoggerSingletonObj         = 0x02adc1d0u; // 0x01d02bd0+7+0xdcc519
+inline constexpr uint32_t kEmptyStrObj                = 0x02a357b0u; // 0x002d7a53+7+0x2750d56
+inline constexpr uint32_t kGlobalFowOffFlag           = 0x02a431fcu; // non-zero disables fog of war
+inline constexpr uint32_t kGlobalFowModeInt           = 0x0335acdcu; // == 1 in Pass4
+inline constexpr uint32_t kGlobalAiObserveFlag        = 0x02a431f3u;
+inline constexpr uint32_t kShipRegenClampMinGlobal    = 0x03398bf0u;
+inline constexpr uint32_t kShipHullRegenOocMult       = 0x03396970u;
+inline constexpr uint32_t kShipShieldRegenOocMult     = 0x03396988u;
+inline constexpr uint32_t kShipArmorRegenOocMult      = 0x03396990u;
+inline constexpr uint32_t kShipHullTier0Global        = 0x03396830u;
+inline constexpr uint32_t kShipHullTier1Global        = 0x03396818u;
+inline constexpr uint32_t kShipHullTier2Global        = 0x03396820u;
+inline constexpr uint32_t kShipHullTier3Global        = 0x03396810u;
+inline constexpr uint32_t kRoleHullModTable           = 0x02a44d04u;
+inline constexpr uint32_t kRoleArmorModTable          = 0x02a44d40u;
+inline constexpr uint32_t kRoleShieldModTable         = 0x02a44d7cu;
+inline constexpr uint32_t kCloakAlliesArrVtable       = 0x025835b0u; // 0x00bfaa9c+7+0x197d6a5
 
 // Audited struct offsets
 inline constexpr size_t   kPoolSlotsOff               = 0x18u;
@@ -210,15 +210,15 @@ inline constexpr size_t   kCountrySysAccessArrOff     = 0x1f8u;
 inline constexpr size_t   kCountryCloakDetectOff      = 0x1768u;
 inline constexpr size_t   kCountryRevealSetOff        = 0x1f50u;
 inline constexpr size_t   kCountryVisFleetsOff        = 0x1f70u;
-inline constexpr size_t   kCountryBlockedDataOff      = 0x2bd0u;
-inline constexpr size_t   kCountryBlockedCountOff     = 0x2bdcu;
-inline constexpr size_t   kCountryTypePtrOff          = 0x2ee8u;
-inline constexpr size_t   kCountryRelDataOff          = 0x3018u;
-inline constexpr size_t   kCountryRelCountOff         = 0x3024u;
-inline constexpr size_t   kCountryPlayerCountOff      = 0x35dcu;
-inline constexpr size_t   kCountryNewlyVisFleetsOff   = 0x3748u;
-inline constexpr size_t   kCountryExtraVis1DataOff    = 0x3a28u;
-inline constexpr size_t   kCountryExtraVis1CountOff   = 0x3a34u;
+inline constexpr size_t   kCountryBlockedDataOff      = 0x2c10u;
+inline constexpr size_t   kCountryBlockedCountOff     = 0x2c1cu;
+inline constexpr size_t   kCountryTypePtrOff          = 0x2f28u;
+inline constexpr size_t   kCountryRelDataOff          = 0x3058u;
+inline constexpr size_t   kCountryRelCountOff         = 0x3064u;
+inline constexpr size_t   kCountryPlayerCountOff      = 0x361cu;
+inline constexpr size_t   kCountryNewlyVisFleetsOff   = 0x3788u;
+inline constexpr size_t   kCountryExtraVis1DataOff    = 0x3a68u;
+inline constexpr size_t   kCountryExtraVis1CountOff   = 0x3a74u;
 
 inline constexpr size_t   kFleetHandleOff             = 0x30u;
 inline constexpr size_t   kFleetModDirtyFlagsOff      = 0x2a0u;

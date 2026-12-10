@@ -61,54 +61,54 @@ namespace mts {
 namespace s6_render_rva {
 
 // Hooked / patched function RVAs (all verified 0 collisions with Stages 3A-5)
-constexpr uint32_t kCollectRenderObjects  = 0x01dc2d40u; // S6R1
-constexpr uint32_t kGuiObjDtor            = 0x01ddfa60u; // S6R1t1
-constexpr uint32_t kGuiObjUnlink          = 0x01ddfb40u; // S6R1t2 (7B clean prefix -> 5B E9)
-constexpr uint32_t kGuiObjAttachBack      = 0x01ddfbc0u; // S6R1t3
-constexpr uint32_t kGuiObjAttachFront     = 0x01ddfc20u; // S6R1t4
-constexpr uint32_t kGuiObjInsertAfter     = 0x01ddfc70u; // S6R1t5
-constexpr uint32_t kMapIconCullIcons      = 0x017742b0u; // S6R2a
-constexpr uint32_t kMapIconMgrUpdate      = 0x017739b0u; // S6R2b
-constexpr uint32_t kGuiHandleInput        = 0x01dc63c0u; // S6R3a
-constexpr uint32_t kGuiHandleInputLoop    = 0x01dc6a2eu; // S6R3b (14B verified patch -> near stub)
-constexpr uint32_t kGuiHandleInputResume  = 0x01dc6a9du; // S6R3b resume target
-constexpr uint32_t kIatGetDoubleClickTime = 0x023f2fb8u; // S6R4 IAT slot
-constexpr uint32_t kAppUpdateOneFrame     = 0x01c05f50u; // S6R5a
-constexpr uint32_t kInGameIdlerRender     = 0x00a363a0u; // S6R5b
-constexpr uint32_t kUpdateGalObjIcons     = 0x01776a70u; // S6R6a
-constexpr uint32_t kUpdateGalIconArray    = 0x01778b40u; // S6R6b
-constexpr uint32_t kUpdateTickSpeed       = 0x00a3fc10u; // S6R7
+constexpr uint32_t kCollectRenderObjects  = 0x01dcbca0u; // S6R1
+constexpr uint32_t kGuiObjDtor            = 0x01de8a30u; // S6R1t1
+constexpr uint32_t kGuiObjUnlink          = 0x01de8b10u; // S6R1t2 (7B clean prefix -> 5B E9)
+constexpr uint32_t kGuiObjAttachBack      = 0x01de8b90u; // S6R1t3
+constexpr uint32_t kGuiObjAttachFront     = 0x01de8bf0u; // S6R1t4
+constexpr uint32_t kGuiObjInsertAfter     = 0x01de8c40u; // S6R1t5
+constexpr uint32_t kMapIconCullIcons      = 0x0177b450u; // S6R2a
+constexpr uint32_t kMapIconMgrUpdate      = 0x0177ab50u; // S6R2b
+constexpr uint32_t kGuiHandleInput        = 0x01dcf320u; // S6R3a
+constexpr uint32_t kGuiHandleInputLoop    = 0x01dcf98eu; // S6R3b (14B verified patch -> near stub)
+constexpr uint32_t kGuiHandleInputResume  = 0x01dcf9fdu; // S6R3b resume target
+constexpr uint32_t kIatGetDoubleClickTime = 0x023fdfb8u; // S6R4 IAT slot
+constexpr uint32_t kAppUpdateOneFrame     = 0x01c0e8c0u; // S6R5a
+constexpr uint32_t kInGameIdlerRender     = 0x00a3b140u; // S6R5b
+constexpr uint32_t kUpdateGalObjIcons     = 0x0177dc10u; // S6R6a
+constexpr uint32_t kUpdateGalIconArray    = 0x0177fce0u; // S6R6b
+constexpr uint32_t kUpdateTickSpeed       = 0x00a44a00u; // S6R7
 
 // Engine helper & devirtualized vtable target RVAs (not hooked)
-constexpr uint32_t kGuiObjIsVisible       = 0x00fcc600u; // movzx eax, [rcx+0xb9]; ret (20/20 vtables)
-constexpr uint32_t kGuiObjChildrenVis     = 0x00fcc4d0u; // movzx eax, [rcx+0x108]; ret (19/20 vtables)
-constexpr uint32_t kGuiRetTrue            = 0x001c8a60u; // mov al, 1; ret
-constexpr uint32_t kGuiRetFalse           = 0x0016e230u; // xor al, al; ret
-constexpr uint32_t kGuiRetZero32          = 0x0016e110u; // xor eax, eax; ret (20/20 vfn+0x48)
-constexpr uint32_t kGuiRetVoid            = 0x00172420u; // ret (22/49 vfn+0x38)
-constexpr uint32_t kGuiShouldRenderPtr    = 0x01e492a0u; // cmp qword [rcx+0x178], 0; setne al; ret
-constexpr uint32_t kCArrayPushBack        = 0x00296d90u; // CArray<void*>::PushBack
-constexpr uint32_t kCArrayInsertAt        = 0x00297ad0u; // CArray<void*>::InsertAt(arr, idx, &elem)
-constexpr uint32_t kGuiVisibleCounter     = 0x0338e2c8u; // uint32_t debug visible widget count
-constexpr uint32_t kGuiHitConstA          = 0x0335a080u; // arg3 to vfn[+0x90]
-constexpr uint32_t kGuiHitConstB          = 0x0335a0c0u; // 12B template & arg5 to vfn[+0x90]
+constexpr uint32_t kGuiObjIsVisible       = 0x00fd36d0u; // movzx eax, [rcx+0xb9]; ret (20/20 vtables)
+constexpr uint32_t kGuiObjChildrenVis     = 0x00fd35a0u; // movzx eax, [rcx+0x108]; ret (19/20 vtables)
+constexpr uint32_t kGuiRetTrue            = 0x001cbe70u; // mov al, 1; ret
+constexpr uint32_t kGuiRetFalse           = 0x0016e4b0u; // xor al, al; ret
+constexpr uint32_t kGuiRetZero32          = 0x0016e390u; // xor eax, eax; ret (20/20 vfn+0x48)
+constexpr uint32_t kGuiRetVoid            = 0x001726a0u; // ret (22/49 vfn+0x38)
+constexpr uint32_t kGuiShouldRenderPtr    = 0x01e52270u; // cmp qword [rcx+0x178], 0; setne al; ret
+constexpr uint32_t kCArrayPushBack        = 0x00297a40u; // CArray<void*>::PushBack
+constexpr uint32_t kCArrayInsertAt        = 0x00298780u; // CArray<void*>::InsertAt(arr, idx, &elem)
+constexpr uint32_t kGuiVisibleCounter     = 0x0339b518u; // uint32_t debug visible widget count
+constexpr uint32_t kGuiHitConstA          = 0x03367290u; // arg3 to vfn[+0x90]
+constexpr uint32_t kGuiHitConstB          = 0x033672d0u; // 12B template & arg5 to vfn[+0x90]
 
-constexpr uint32_t kCullIconsDebugFlag    = 0x0338cdf1u; // uint8_t debug wireframe draw flag
-constexpr uint32_t kCullIconsApply        = 0x01772de0u; // void __fastcall(SIconCluster*)
-constexpr uint32_t kMapIconShouldCull     = 0x0179a1d0u; // movzx eax, [rcx+0x10]; ret
-constexpr uint32_t kGalObjGetCullGroup    = 0x002c6fc0u; // mov eax, 5; ret
-constexpr uint32_t kGalObjMapIconVtable   = 0x02661ce0u; // CGalacticObjectMapIcon vtable
-constexpr uint32_t kIsPosOnScreenGrid     = 0x01777a90u; // uint8_t __fastcall(CMapIconManager*, const float* pos3)
-constexpr uint32_t kGalIconParallelFor    = 0x0177b0e0u; // SPdxParallelFor for CGalacticObjectMapIcon::vfn+0x10
-constexpr uint32_t kPdxTaskPoolPtr        = 0x0383c4b0u; // CPdxTaskPool* (worker count at +0x6c8)
+constexpr uint32_t kCullIconsDebugFlag    = 0x0339a029u; // uint8_t debug wireframe draw flag
+constexpr uint32_t kCullIconsApply        = 0x01779f80u; // void __fastcall(SIconCluster*)
+constexpr uint32_t kMapIconShouldCull     = 0x017a1370u; // movzx eax, [rcx+0x10]; ret
+constexpr uint32_t kGalObjGetCullGroup    = 0x002c7c80u; // mov eax, 5; ret
+constexpr uint32_t kGalObjMapIconVtable   = 0x0266c5a0u; // CGalacticObjectMapIcon vtable
+constexpr uint32_t kIsPosOnScreenGrid     = 0x0177ec30u; // uint8_t __fastcall(CMapIconManager*, const float* pos3)
+constexpr uint32_t kGalIconParallelFor    = 0x01782280u; // SPdxParallelFor for CGalacticObjectMapIcon::vfn+0x10
+constexpr uint32_t kPdxTaskPoolPtr        = 0x0384a800u; // CPdxTaskPool* (worker count at +0x6c8)
 
 // Global engine state pointers / flags
-constexpr uint32_t kGameStatePtr          = 0x0334c990u; // CGameState* (+0x24 int32 num_players)
-constexpr uint32_t kGraphicsPtr           = 0x0338de10u; // CGraphics* (+0x90 uint8_t is_window_active)
-constexpr uint32_t kInGameIdlerPtr        = 0x0334d1d0u; // CInGameIdler*
-constexpr uint32_t kInMidTickRenderFlag   = 0x02a28848u; // uint8_t saved/set 1 in MidTickRender (0x002e77d0)
-constexpr uint32_t kInMidTickRenderFlag2  = 0x02a289b8u; // uint8_t saved/set 1 in MidTickRender (0x002e77f4)
-constexpr uint32_t kSdlVideoDevicePtr     = 0x02b14428u; // SDL_VideoDevice* (verified via 0x01f8ddf0)
+constexpr uint32_t kGameStatePtr          = 0x03359b98u; // CGameState* (+0x24 int32 num_players)
+constexpr uint32_t kGraphicsPtr           = 0x0339b050u; // CGraphics* (+0x90 uint8_t is_window_active)
+constexpr uint32_t kInGameIdlerPtr        = 0x0335a3d8u; // CInGameIdler*
+constexpr uint32_t kInMidTickRenderFlag   = 0x02a35848u; // uint8_t saved/set 1 in MidTickRender (0x002e77d0)
+constexpr uint32_t kInMidTickRenderFlag2  = 0x02a359c0u; // uint8_t saved/set 1 in MidTickRender (0x002e77f4)
+constexpr uint32_t kSdlVideoDevicePtr     = 0x02b21568u; // SDL_VideoDevice* (verified via 0x01f8ddf0)
 constexpr uint32_t kSdlDevWindowsOff      = 0x308u;      // SDL_Window* head (verified 0x01f64c43)
 constexpr uint32_t kSdlWinFlagsOff        = 0x40u;       // uint32_t SDL_WindowFlags (0x40 = SDL_WINDOW_MINIMIZED)
 constexpr uint32_t kSdlWinDriverDataOff   = 0xd8u;       // SDL_WindowData* (verified 0x01f64c50)

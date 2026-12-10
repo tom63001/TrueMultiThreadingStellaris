@@ -198,10 +198,10 @@ void test_hook_specs_and_disabled() {
 
     // Confirm zero collisions with all 23 probe hooks
     const uint32_t probe_rvas[] = {
-        0x002ed5d0u, 0x002eea90u, 0x00300820u, 0x002f8e00u, 0x002fd760u, 0x002ff0a0u,
-        0x00c311e0u, 0x00ed78e0u, 0x017d0660u, 0x002d1a20u, 0x00c93650u, 0x007c3620u,
-        0x00e905c0u, 0x00db5700u, 0x008e7e20u, 0x00db1310u, 0x007bf460u, 0x00543ad0u,
-        0x01cf9f80u, 0x002e7760u, 0x00f7c030u, 0x00f7f8c0u, 0x0035b740u
+        0x002ee290u, 0x002ef750u, 0x003015a0u, 0x002f9ac0u, 0x002fe420u, 0x002ffd60u,
+        0x00c37d30u, 0x00edec10u, 0x017d78a0u, 0x002d26e0u, 0x00c9a3a0u, 0x007c6230u,
+        0x00e97860u, 0x00dbcd00u, 0x008ebb90u, 0x00db8920u, 0x007c2070u, 0x00544ff0u,
+        0x01d02d20u, 0x002e8420u, 0x00f831c0u, 0x00f86a50u, 0x0035c6f0u
     };
     for (uint32_t p : probe_rvas) {
         CHECK(seen.find(p) == seen.end(), "zero collision with probe hook table");

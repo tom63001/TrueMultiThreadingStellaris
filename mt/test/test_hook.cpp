@@ -427,9 +427,9 @@ int main() {
 
         CHECK(mts::probe_core_init(cfg2b), "Perf-window test: probe_core_init");
         mts::HookStatus s1 = mts::HookStatus::InvalidArg, s2 = mts::HookStatus::InvalidArg, s3 = mts::HookStatus::InvalidArg;
-        int id_adv  = mts::probe_register_and_install_hook("AdvanceTick",    0x002ed5d0, reinterpret_cast<uintptr_t>(&fn_stage2b_advance_tick),  mts::kHookFlagAdvanceTick, nullptr, 0, &s1);
-        int id_work = mts::probe_register_and_install_hook("OuterStage",     0x002eea90, reinterpret_cast<uintptr_t>(&fn_stage2b_inner_work),    mts::kHookFlagNone,        nullptr, 0, &s2);
-        int id_skip = mts::probe_register_and_install_hook("ShipDailyRegen", 0x00db1310, reinterpret_cast<uintptr_t>(&fn_stage2b_skipped_inner), mts::kHookFlagInner,       nullptr, 0, &s3);
+        int id_adv  = mts::probe_register_and_install_hook("AdvanceTick",    0x002ee290, reinterpret_cast<uintptr_t>(&fn_stage2b_advance_tick),  mts::kHookFlagAdvanceTick, nullptr, 0, &s1);
+        int id_work = mts::probe_register_and_install_hook("OuterStage",     0x002ef750, reinterpret_cast<uintptr_t>(&fn_stage2b_inner_work),    mts::kHookFlagNone,        nullptr, 0, &s2);
+        int id_skip = mts::probe_register_and_install_hook("ShipDailyRegen", 0x00db8920, reinterpret_cast<uintptr_t>(&fn_stage2b_skipped_inner), mts::kHookFlagInner,       nullptr, 0, &s3);
         CHECK(s1 == mts::HookStatus::Ok && s2 == mts::HookStatus::Ok && s3 == mts::HookStatus::SkippedInner,
               "Perf-window test: ShipDailyRegen cleanly skipped as inner hook");
 

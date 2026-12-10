@@ -1490,7 +1490,7 @@ void s4m1_f4_worker(uint32_t tid, uint32_t nthreads, void* user_ctx) {
                             alignas(8) uint8_t pred[0x40] = {};
                             *reinterpret_cast<uintptr_t*>(pred + 0x00) = g_s4m.exe_base + s4_micro_rva::kPredVtable3391;
                             *reinterpret_cast<void**>(pred + 0x38)     = pred;
-                            c2 = (g_s4m.fn_fleet_chk_c2(fleet, 0x3391u, pred) != 0);
+                            c2 = (g_s4m.fn_fleet_chk_c2(fleet, 0x3392u, pred) != 0);
                         }
                         use_combat = (!c1 && !c2);
                     }
@@ -2131,7 +2131,7 @@ void __fastcall detour_ship_aura_mgr() {
         const uint32_t old_dbg2 = *reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(tracker) + 0x38);
         *reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(tracker) + 0x38) = old_dbg2 | 2u;
 
-        void* const tpool = *reinterpret_cast<void* const*>(b + 0x0383c4b0u);
+        void* const tpool = *reinterpret_cast<void* const*>(b + 0x0384a800u);
         const int32_t nw  = tpool ? (*reinterpret_cast<const int32_t*>(static_cast<const uint8_t*>(tpool) + 0x6c8) + 1) : 1;
         int32_t chunk     = (ndirty / nw) / 3;
         if (chunk < 1) chunk = 1;
@@ -2874,7 +2874,7 @@ OptModuleResult init_opt_s4_micro(const MtContext& ctx) {
     g_s4m.fn_combat_ser_body   = reinterpret_cast<CombatSerialBodyFn>(b + s4_micro_rva::kCombatSerialBody);
     g_s4m.fn_aura_buf_resize   = reinterpret_cast<AuraBufResizeFn>(b + s4_micro_rva::kAuraBufResize);
     g_s4m.fn_ship_aura_p2      = reinterpret_cast<ShipAuraPhase2Fn>(b + s4_micro_rva::kShipAuraPhase2Body);
-    g_s4m.fn_aura_p2_dispatch  = reinterpret_cast<AuraP2DispatchFn>(b + 0x00eaebd0u);
+    g_s4m.fn_aura_p2_dispatch  = reinterpret_cast<AuraP2DispatchFn>(b + 0x00eb5e70u);
     g_s4m.fn_pdx_u32_insert    = reinterpret_cast<PdxArrU32InsertFn>(b + s4_micro_rva::kPdxArrayU32Insert);
     g_s4m.fn_pdx_ptr_push      = reinterpret_cast<PdxArrPtrPushFn>(b + s4_micro_rva::kPdxArrayPtrGrowPush);
     g_s4m.fn_ship_get_owner    = reinterpret_cast<ShipGetOwnerFn>(b + s4_micro_rva::kShipGetOwner);

@@ -15,70 +15,70 @@ namespace micro_rva {
 
 // --- 9 Reserved Hook / Patch Targets ---
 // M1: Parallel + Prefetched ShipMicroSerial loop inside CGameState::MicroUpdate
-inline constexpr uint32_t kMicroShipSerialPatch      = 0x002ef40cu; // 15B mid-fn patch -> resumes at 0x002ef4f7
-inline constexpr uint32_t kMicroShipSerialResume     = 0x002ef4f7u;
+inline constexpr uint32_t kMicroShipSerialPatch      = 0x002f00ccu; // 15B mid-fn patch -> resumes at 0x002ef4f7
+inline constexpr uint32_t kMicroShipSerialResume     = 0x002f01b7u;
 
 // M2: CFixedPoint::Sin_QuarterTurn LUT + hardware sqrtsd MoveTowardsFormationPosition + CopyBack
-inline constexpr uint32_t kSinQuarterTurn            = 0x01d03ec0u; // 5B detour, pdata=True
-inline constexpr uint32_t kMoveTowardsFormationPos   = 0x00db9140u; // 5B detour, pdata=True (1 caller: 0x00db9b4f)
-inline constexpr uint32_t kFleetMoveShipCopyBack     = 0x00f4e900u; // 5B detour, pdata=True
+inline constexpr uint32_t kSinQuarterTurn            = 0x01d0cbf0u; // 5B detour, pdata=True
+inline constexpr uint32_t kMoveTowardsFormationPos   = 0x00dc0740u; // 5B detour, pdata=True (1 caller: 0x00db9b4f)
+inline constexpr uint32_t kFleetMoveShipCopyBack     = 0x00f55a90u; // 5B detour, pdata=True
 
 // M3: Zero-Copy + In-Combat Pre-Filter UpdateShipParallel_Range
-inline constexpr uint32_t kUpdateShipParallelRange   = 0x002ee140u; // 5B detour, pdata=True
+inline constexpr uint32_t kUpdateShipParallelRange   = 0x002eee00u; // 5B detour, pdata=True
 
 // M4: Sparse g_FleetCombatBuffMap (Phase 4) + Zero-Copy Missile/StrikeCraft Loop (Phase 9)
-inline constexpr uint32_t kMicroPhase4Patch          = 0x002eef13u; // 24B mid-fn patch -> resumes at 0x002ef1ea
-inline constexpr uint32_t kMicroPhase4Resume         = 0x002ef1eau;
-inline constexpr uint32_t kMicroPhase9Patch          = 0x002ef50au; // 17B mid-fn patch -> resumes at 0x002efa37
-inline constexpr uint32_t kMicroPhase9Resume         = 0x002efa37u;
+inline constexpr uint32_t kMicroPhase4Patch          = 0x002efbd3u; // 24B mid-fn patch -> resumes at 0x002ef1ea
+inline constexpr uint32_t kMicroPhase4Resume         = 0x002efeaau;
+inline constexpr uint32_t kMicroPhase9Patch          = 0x002f01cau; // 17B mid-fn patch -> resumes at 0x002efa37
+inline constexpr uint32_t kMicroPhase9Resume         = 0x002f06f7u;
 
 // M5: Fast FleetMove_SerialPost + Fast ShipAura_Phase1_Body
-inline constexpr uint32_t kFleetMoveSerialPost       = 0x00f51000u; // 5B detour, pdata=True
-inline constexpr uint32_t kShipAuraPhase1Body        = 0x00ead670u; // 5B detour, pdata=True
+inline constexpr uint32_t kFleetMoveSerialPost       = 0x00f58190u; // 5B detour, pdata=True
+inline constexpr uint32_t kShipAuraPhase1Body        = 0x00eb4910u; // 5B detour, pdata=True
 
 // --- Audited Internal Stellaris Helpers (called directly, NEVER hooked) ---
-inline constexpr uint32_t kShipMicroSerial           = 0x00db5700u; // CShip::MicroUpdateSerial(CShip*)
-inline constexpr uint32_t kShipMicroParallelBody     = 0x00db53a0u; // CShip::MicroUpdateParallel(CShip*, uint32_t rng, const SCombatTargetCache*)
-inline constexpr uint32_t kHangarMicroUpdate         = 0x0072e280u; // CHangar::MicroUpdate(CHangar*, const SHangarCtx*)
-inline constexpr uint32_t kBuildCombatTargetCache    = 0x00bb01b0u; // BuildCombatTargetCache(SCombatTargetCache* out, CFleet*)
-inline constexpr uint32_t kFleetMicroCombatOrders    = 0x00d774e0u; // CFleet::MicroUpdateCombatAndOrders(CFleet*, const SCombatTargetCache*)
-inline constexpr uint32_t kCombatMapInsert           = 0x00363850u; // g_FleetCombatBuffMap::Insert(dummy, out, hash, key*, val*)
-inline constexpr uint32_t kCombatCacheMoveAssign     = 0x0034ea00u; // SCombatTargetCache::operator=(SCombatTargetCache&&)
-inline constexpr uint32_t kCombatCacheDtor           = 0x002ee690u; // SCombatTargetCache::~SCombatTargetCache()
-inline constexpr uint32_t kStrikeCraftMicroUpdate    = 0x0091d070u; // CStrikeCraftManager::MicroUpdate(mgr*)
-inline constexpr uint32_t kMissileMicroUpdateSerial  = 0x008e7e20u; // CMissileManager::MicroUpdateSerial(mgr*, const SCombatTargetCache*)
-inline constexpr uint32_t kGetDebugTracker           = 0x01d02bb0u; // CPdxDebugTracker::Get()
-inline constexpr uint32_t kGetDebugThreadSlot        = 0x01d01d90u; // CPdxDebugTracker::GetThreadSlot(tracker*)
-inline constexpr uint32_t kCoordGetGalacticObject    = 0x003e1060u; // CCoordinate::GetGalacticObject(coord*)
-inline constexpr uint32_t kCoordUpdateZ              = 0x003e14b0u; // CCoordinate::UpdateZ(coord*)
-inline constexpr uint32_t kFixedAtan2                = 0x01d06cc0u; // CFixedPoint::Atan2(out*, y*, x*)
-inline constexpr uint32_t kFleetIsInactive           = 0x00d90aa0u; // CFleet::IsInactiveOrDead(CFleet*)
-inline constexpr uint32_t kFleetHasArrivedOrbit      = 0x00f4c5c0u; // CFleetMove::HasArrivedAtOrbit(CFleetMove*)
-inline constexpr uint32_t kDefaultMoveTempCtor       = 0x00f4dcb0u; // SMoveTemp::SMoveTemp(void*)
-inline constexpr uint32_t kAssignMoveTemp            = 0x00f511f0u; // SMoveTemp::operator=(dst*, src*)
-inline constexpr uint32_t kPdxArrayU32Insert         = 0x003581f0u; // CPdxArray<uint32_t>::Insert(arr*, idx, val*)
-inline constexpr uint32_t kShipGetOwner              = 0x00dbcc60u; // CShip::GetOwner(CShip*)
-inline constexpr uint32_t kCountryIsHostileTo        = 0x007d1850u; // CCountry::IsHostileTo(c1*, c2*)
-inline constexpr uint32_t kCountryIsAlliedOrFriendly = 0x007e7110u; // CCountry::IsFriendlyTo(c1*, c2*, bool)
+inline constexpr uint32_t kShipMicroSerial           = 0x00dbcd00u; // CShip::MicroUpdateSerial(CShip*)
+inline constexpr uint32_t kShipMicroParallelBody     = 0x00dbc9a0u; // CShip::MicroUpdateParallel(CShip*, uint32_t rng, const SCombatTargetCache*)
+inline constexpr uint32_t kHangarMicroUpdate         = 0x0072ffd0u; // CHangar::MicroUpdate(CHangar*, const SHangarCtx*)
+inline constexpr uint32_t kBuildCombatTargetCache    = 0x00bb60b0u; // BuildCombatTargetCache(SCombatTargetCache* out, CFleet*)
+inline constexpr uint32_t kFleetMicroCombatOrders    = 0x00d7eaf0u; // CFleet::MicroUpdateCombatAndOrders(CFleet*, const SCombatTargetCache*)
+inline constexpr uint32_t kCombatMapInsert           = 0x00364800u; // g_FleetCombatBuffMap::Insert(dummy, out, hash, key*, val*)
+inline constexpr uint32_t kCombatCacheMoveAssign     = 0x0034f9b0u; // SCombatTargetCache::operator=(SCombatTargetCache&&)
+inline constexpr uint32_t kCombatCacheDtor           = 0x002ef350u; // SCombatTargetCache::~SCombatTargetCache()
+inline constexpr uint32_t kStrikeCraftMicroUpdate    = 0x00921120u; // CStrikeCraftManager::MicroUpdate(mgr*)
+inline constexpr uint32_t kMissileMicroUpdateSerial  = 0x008ebb90u; // CMissileManager::MicroUpdateSerial(mgr*, const SCombatTargetCache*)
+inline constexpr uint32_t kGetDebugTracker           = 0x01d0b8e0u; // CPdxDebugTracker::Get()
+inline constexpr uint32_t kGetDebugThreadSlot        = 0x01d0aac0u; // CPdxDebugTracker::GetThreadSlot(tracker*)
+inline constexpr uint32_t kCoordGetGalacticObject    = 0x003e1d40u; // CCoordinate::GetGalacticObject(coord*)
+inline constexpr uint32_t kCoordUpdateZ              = 0x003e2190u; // CCoordinate::UpdateZ(coord*)
+inline constexpr uint32_t kFixedAtan2                = 0x01d0fd00u; // CFixedPoint::Atan2(out*, y*, x*)
+inline constexpr uint32_t kFleetIsInactive           = 0x00d980c0u; // CFleet::IsInactiveOrDead(CFleet*)
+inline constexpr uint32_t kFleetHasArrivedOrbit      = 0x00f53750u; // CFleetMove::HasArrivedAtOrbit(CFleetMove*)
+inline constexpr uint32_t kDefaultMoveTempCtor       = 0x00f54e40u; // SMoveTemp::SMoveTemp(void*)
+inline constexpr uint32_t kAssignMoveTemp            = 0x00f58380u; // SMoveTemp::operator=(dst*, src*)
+inline constexpr uint32_t kPdxArrayU32Insert         = 0x003591a0u; // CPdxArray<uint32_t>::Insert(arr*, idx, val*)
+inline constexpr uint32_t kShipGetOwner              = 0x00dc4260u; // CShip::GetOwner(CShip*)
+inline constexpr uint32_t kCountryIsHostileTo        = 0x007d4460u; // CCountry::IsHostileTo(c1*, c2*)
+inline constexpr uint32_t kCountryIsAlliedOrFriendly = 0x007e9d20u; // CCountry::IsFriendlyTo(c1*, c2*, bool)
 
 // --- Audited Globals & Vtables ---
-inline constexpr uint32_t kFleetPoolPtr              = 0x0334a9a0u; // CEntityPool<CFleet>*
-inline constexpr uint32_t kNullFleetPtr              = 0x0334af28u; // CFleet* null sentinel
-inline constexpr uint32_t kShipPoolPtr               = 0x0334cfd0u; // CEntityPool<CShip>*
-inline constexpr uint32_t kNullShipPtr               = 0x0334b5a8u; // CShip* null sentinel
-inline constexpr uint32_t kCountryPoolPtr            = 0x0334cfc8u; // CEntityPool<CCountry>*
-inline constexpr uint32_t kNullCountryPtr            = 0x0334af20u; // CCountry* null sentinel
-inline constexpr uint32_t kGalObjPoolPtr             = 0x0334d190u; // CEntityPool<CGalacticObject>*
-inline constexpr uint32_t kNullGalObjPtr             = 0x0334c978u; // CGalacticObject* null sentinel
-inline constexpr uint32_t kStaticFleetHandleArr      = 0x02a28828u; // CPdxArray<uint32_t> (+0x08 data @ 0x02a28830, +0x14 size @ 0x02a2883c)
-inline constexpr uint32_t kStaticShipPtrArr          = 0x02a287f8u; // CPdxArray<CShip*>   (+0x08 data @ 0x02a28800, +0x14 size @ 0x02a2880c)
-inline constexpr uint32_t kFleetCombatBuffMap        = 0x03738e90u; // Robin-Hood hash map (+0x08 buckets @ 0x03738e98, +0x10 count @ 0x03738ea0, +0x14 mask @ 0x03738ea4, +0x18 max_psl @ 0x03738ea8)
-inline constexpr uint32_t kFixedTwoPiGlobal          = 0x0335a058u; // int64_t 2*pi fixed point
-inline constexpr uint32_t kTurnRateDivisorGlobal     = 0x0338abe8u; // int64_t turn smooth divisor
-inline constexpr uint32_t kInstantSnapFlagGlobal     = 0x02a361d7u; // uint8_t instant ship snap debug flag
-inline constexpr uint32_t kVtablePdxArrayU32         = 0x024dd310u; // CPdxArray<uint32_t> vtable
-inline constexpr uint32_t kVtablePdxArrayTarget1     = 0x0252cbe8u; // CPdxArray<STargetInfo64> vtable
-inline constexpr uint32_t kVtablePdxArrayTarget2     = 0x0252cbc8u; // CPdxArray<STargetAttr64> vtable
+inline constexpr uint32_t kFleetPoolPtr              = 0x03357ba0u; // CEntityPool<CFleet>*
+inline constexpr uint32_t kNullFleetPtr              = 0x03358130u; // CFleet* null sentinel
+inline constexpr uint32_t kShipPoolPtr               = 0x0335a1c8u; // CEntityPool<CShip>*
+inline constexpr uint32_t kNullShipPtr               = 0x033587a8u; // CShip* null sentinel
+inline constexpr uint32_t kCountryPoolPtr            = 0x0335a1e8u; // CEntityPool<CCountry>*
+inline constexpr uint32_t kNullCountryPtr            = 0x03358118u; // CCountry* null sentinel
+inline constexpr uint32_t kGalObjPoolPtr             = 0x0335a398u; // CEntityPool<CGalacticObject>*
+inline constexpr uint32_t kNullGalObjPtr             = 0x03359b80u; // CGalacticObject* null sentinel
+inline constexpr uint32_t kStaticFleetHandleArr      = 0x02a35828u; // CPdxArray<uint32_t> (+0x08 data @ 0x02a28830, +0x14 size @ 0x02a2883c)
+inline constexpr uint32_t kStaticShipPtrArr          = 0x02a357f8u; // CPdxArray<CShip*>   (+0x08 data @ 0x02a28800, +0x14 size @ 0x02a2880c)
+inline constexpr uint32_t kFleetCombatBuffMap        = 0x03747140u; // Robin-Hood hash map (+0x08 buckets @ 0x03738e98, +0x10 count @ 0x03738ea0, +0x14 mask @ 0x03738ea4, +0x18 max_psl @ 0x03738ea8)
+inline constexpr uint32_t kFixedTwoPiGlobal          = 0x03367260u; // int64_t 2*pi fixed point
+inline constexpr uint32_t kTurnRateDivisorGlobal     = 0x03397e08u; // int64_t turn smooth divisor
+inline constexpr uint32_t kInstantSnapFlagGlobal     = 0x02a43207u; // uint8_t instant ship snap debug flag
+inline constexpr uint32_t kVtablePdxArrayU32         = 0x024e8370u; // CPdxArray<uint32_t> vtable
+inline constexpr uint32_t kVtablePdxArrayTarget1     = 0x02537f10u; // CPdxArray<STargetInfo64> vtable
+inline constexpr uint32_t kVtablePdxArrayTarget2     = 0x02537ef0u; // CPdxArray<STargetAttr64> vtable
 
 } // namespace micro_rva
 

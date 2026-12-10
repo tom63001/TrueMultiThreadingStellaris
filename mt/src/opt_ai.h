@@ -37,27 +37,27 @@ namespace mts {
 namespace ai_rva {
 
 // 7 Verified Hook Targets (all pdata=True, 5B stolen, 0 short branches, 0 collisions)
-inline constexpr uint32_t kGetBypassDistWeighted = 0x00838d70u; // CCountry::GetSystemDistanceWeightedWithBypasses
-inline constexpr uint32_t kGetBypassDistHops     = 0x00839060u; // CCountry::GetSystemDistanceHopsWithBypasses
-inline constexpr uint32_t kGetBypassDistAlwaysBp = 0x00839640u; // CCountry::GetSystemDistanceAlwaysBypassHops (47% Monthly!)
-inline constexpr uint32_t kComputeNearestBypass  = 0x00b4b370u; // Topology epoch invalidation hook (end of 0x00b4af80)
-inline constexpr uint32_t kAiParallelDispatchTptN = 0x00c938b0u; // CAICountry::UpdateParallel ParallelFor (tpt != 1)
-inline constexpr uint32_t kAiParallelDispatchTpt1 = 0x00c93990u; // CAICountry::UpdateParallel ParallelFor (tpt == 1)
-inline constexpr uint32_t kDiploParallelChunk     = 0x00c99800u; // DiplomacyActionParallelChunk (TLS 0x10624 propagation)
+inline constexpr uint32_t kGetBypassDistWeighted = 0x0083c920u; // CCountry::GetSystemDistanceWeightedWithBypasses
+inline constexpr uint32_t kGetBypassDistHops     = 0x0083cc10u; // CCountry::GetSystemDistanceHopsWithBypasses
+inline constexpr uint32_t kGetBypassDistAlwaysBp = 0x0083d1f0u; // CCountry::GetSystemDistanceAlwaysBypassHops (47% Monthly!)
+inline constexpr uint32_t kComputeNearestBypass  = 0x00b50060u; // Topology epoch invalidation hook (end of 0x00b4af80)
+inline constexpr uint32_t kAiParallelDispatchTptN = 0x00c9a600u; // CAICountry::UpdateParallel ParallelFor (tpt != 1)
+inline constexpr uint32_t kAiParallelDispatchTpt1 = 0x00c9a6e0u; // CAICountry::UpdateParallel ParallelFor (tpt == 1)
+inline constexpr uint32_t kDiploParallelChunk     = 0x00ca0570u; // DiplomacyActionParallelChunk (TLS 0x10624 propagation)
 
 // Verified Stellaris globals
-inline constexpr uint32_t kGalacticObjectPoolPtr = 0x0334d190u; // CEntityPool<CGalacticObject>*
-inline constexpr uint32_t kNullGalacticObjectPtr = 0x0334c978u; // CGalacticObject* null sentinel
-inline constexpr uint32_t kBypassPoolPtr         = 0x0334d028u; // CEntityPool<CBypass>*
-inline constexpr uint32_t kNullBypassPtr         = 0x0334be48u; // CBypass* null sentinel
-inline constexpr uint32_t kCountryPoolPtr        = 0x0334cfc8u; // CEntityPool<CCountry>*
-inline constexpr uint32_t kNullCountryPtr        = 0x0334af20u; // CCountry* null sentinel
-inline constexpr uint32_t kGameStatePtr          = 0x0334c990u; // CGameState*
-inline constexpr uint32_t kGlobalDistMatrix      = 0x02a709b8u; // CTriangularMatrix<int64_t>
-inline constexpr uint32_t kHyperlaneBaseCostPtr  = 0x03389728u; // int64_t base jump cost
-inline constexpr uint32_t kHyperlaneBaseSpeedPtr = 0x03389710u; // int64_t base speed divisor
-inline constexpr uint32_t kGlobalAiOpinionCache  = 0x0338ce00u; // SAiOpinionCache* (non-null during UpdateAI)
-inline constexpr uint32_t kExeTlsIndex           = 0x03342420u; // PE .tls index
+inline constexpr uint32_t kGalacticObjectPoolPtr = 0x0335a398u; // CEntityPool<CGalacticObject>*
+inline constexpr uint32_t kNullGalacticObjectPtr = 0x03359b80u; // CGalacticObject* null sentinel
+inline constexpr uint32_t kBypassPoolPtr         = 0x0335a228u; // CEntityPool<CBypass>*
+inline constexpr uint32_t kNullBypassPtr         = 0x03359050u; // CBypass* null sentinel
+inline constexpr uint32_t kCountryPoolPtr        = 0x0335a1e8u; // CEntityPool<CCountry>*
+inline constexpr uint32_t kNullCountryPtr        = 0x03358118u; // CCountry* null sentinel
+inline constexpr uint32_t kGameStatePtr          = 0x03359b98u; // CGameState*
+inline constexpr uint32_t kGlobalDistMatrix      = 0x02a7da98u; // CTriangularMatrix<int64_t>
+inline constexpr uint32_t kHyperlaneBaseCostPtr  = 0x03396940u; // int64_t base jump cost
+inline constexpr uint32_t kHyperlaneBaseSpeedPtr = 0x03396938u; // int64_t base speed divisor
+inline constexpr uint32_t kGlobalAiOpinionCache  = 0x0339a030u; // SAiOpinionCache* (non-null during UpdateAI)
+inline constexpr uint32_t kExeTlsIndex           = 0x0334f560u; // PE .tls index
 
 // Verified PE .tls offsets (from 0x00a7a4b0, 0x00d51508, 0x00c9ef51)
 inline constexpr uint32_t kTlsOpinionInitFlag    = 0x10620u;    // uint32_t bit 0 = initialized
@@ -95,11 +95,11 @@ inline constexpr size_t   kGameStateAllBpCntOff  = 0x584u;      // int32_t
 // Verified CCountry & CAICountry offsets (from 0x00c7b1be, 0x00cc3671, 0x00c7b32d, 0x00d131b1, 0x00838d9c)
 inline constexpr size_t   kAiCountryHandleOffset = 0x3a0u;      // uint32_t country handle in CAICountry
 inline constexpr size_t   kCountryHandleOffset   = 0x20u;       // uint32_t handle in CCountry
-inline constexpr size_t   kCountryColoniesCntOff = 0x2b4cu;     // int32_t owned planets count (CPdxArray at +0x2b38)
-inline constexpr size_t   kCountryWarsCntOffset  = 0x303cu;     // int32_t active wars count
-inline constexpr size_t   kCountryFleetsCntOff   = 0x312cu;     // int32_t owned fleets count (CPdxArray at +0x3118)
-inline constexpr size_t   kCountryUsableBpData   = 0x3938u;     // uint32_t* sorted usable bypass handles (CPdxArray at +0x3930)
-inline constexpr size_t   kCountryUsableBpCnt    = 0x3944u;     // int32_t
+inline constexpr size_t   kCountryColoniesCntOff = 0x2b8cu;     // int32_t owned planets count (CPdxArray at +0x2b38)
+inline constexpr size_t   kCountryWarsCntOffset  = 0x307cu;     // int32_t active wars count
+inline constexpr size_t   kCountryFleetsCntOff   = 0x316cu;     // int32_t owned fleets count (CPdxArray at +0x3118)
+inline constexpr size_t   kCountryUsableBpData   = 0x3978u;     // uint32_t* sorted usable bypass handles (CPdxArray at +0x3930)
+inline constexpr size_t   kCountryUsableBpCnt    = 0x3984u;     // int32_t
 
 // Verified sentinels
 inline constexpr int64_t  kUnreachableDist       = -100000LL;   // 0xfffffffffffe7960

@@ -86,15 +86,15 @@ void test_sin_lut() {
     check(real_trig != nullptr, "VirtualAlloc RWX for real stellaris.exe trig cross-check");
     if (real_trig) {
         const char* kExe = "D:\\SteamLibrary\\steamapps\\common\\Stellaris\\stellaris.exe";
-        const bool loaded = read_pe_rva_bytes(kExe, 0x01d03ec0u, real_trig, 0x32bu);
+        const bool loaded = read_pe_rva_bytes(kExe, 0x01d0cbf0u, real_trig, 0x32bu);
         check(loaded, "Loaded real stellaris.exe bytes 0x01d03ec0..0x01d041eb");
         if (loaded) {
             FlushInstructionCache(GetCurrentProcess(), real_trig, 0x32bu);
             using TrigFn = int64_t* (__fastcall*)(int64_t*, const int64_t*);
             using SinCosFn = int64_t* (__fastcall*)(const int64_t*, int64_t*);
             auto real_qsin = reinterpret_cast<TrigFn>(real_trig + 0x000);
-            auto real_sin  = reinterpret_cast<SinCosFn>(real_trig + (0x01d04090u - 0x01d03ec0u));
-            auto real_cos  = reinterpret_cast<SinCosFn>(real_trig + (0x01d04140u - 0x01d03ec0u));
+            auto real_sin  = reinterpret_cast<SinCosFn>(real_trig + (0x01d0cdc0u - 0x01d0cbf0u));
+            auto real_cos  = reinterpret_cast<SinCosFn>(real_trig + (0x01d0ce70u - 0x01d0cbf0u));
 
             int real_q_mm = 0;
             for (size_t i = 0; i < mts::kSinLutSize; ++i) {
@@ -241,14 +241,14 @@ void test_fixed_math_and_angle_step() {
     if (real_math) {
         const char* kExe = "D:\\SteamLibrary\\steamapps\\common\\Stellaris\\stellaris.exe";
         // 0x003e1540..0x003e1882 covers both vec_mul (0x003e1540) and vec_div (0x003e16b0), 0x342 bytes, 0 calls, 0 RIP refs!
-        const bool ok = read_pe_rva_bytes(kExe, 0x003e1540u, real_math, 0x342u);
+        const bool ok = read_pe_rva_bytes(kExe, 0x003e2220u, real_math, 0x342u);
         check(ok, "Loaded real stellaris.exe 0x003e1540..0x003e1882");
         if (ok) {
             FlushInstructionCache(GetCurrentProcess(), real_math, 0x342u);
             using VecMulFn = int64_t* (__fastcall*)(const int64_t* v, int64_t* out, const int64_t* s);
             using VecDivFn = void     (__fastcall*)(int64_t* v_inout, const int64_t* d);
             auto real_vmul = reinterpret_cast<VecMulFn>(real_math + 0x000);
-            auto real_vdiv = reinterpret_cast<VecDivFn>(real_math + (0x003e16b0u - 0x003e1540u));
+            auto real_vdiv = reinterpret_cast<VecDivFn>(real_math + (0x003e2390u - 0x003e2220u));
 
             int mul_mm = 0;
             int div_mm = 0;

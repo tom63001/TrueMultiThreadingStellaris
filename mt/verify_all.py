@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Static & binary verification for stellaris_mt.dll against Stellaris v4.6.1 (25d2).
+Static & binary verification for stellaris_mt.dll against Stellaris v4.6.2 (9281).
 Verifies:
   1. All 23 probe hook RVAs, 12-byte signatures, 5-inner/18-outer partition, and CGameState/TLS/pool constants.
   2. Every RVA + expected signature / patch byte pattern declared across opt_distmatrix, opt_allocator, opt_scheduler.
@@ -158,7 +158,7 @@ def main() -> int:
 
     # Core engine invariants
     tls_rva = pe.DIRECTORY_ENTRY_TLS.struct.AddressOfIndex - ib
-    if tls_rva == 0x03342420:
+    if tls_rva == 0x0334f560:
         print(f"  [PASS] PE TLS AddressOfIndex RVA == 0x{tls_rva:08x}")
     else:
         print(f"  [FAIL] PE TLS AddressOfIndex RVA mismatch: 0x{tls_rva:08x}")
@@ -229,7 +229,7 @@ def main() -> int:
                 opt_rva_owners[rva] = (mod_name, name)
 
             # Check collision against probe hook table (allowed ONLY for SubmitBatchTask 0x0035b740, which dllmain guards!)
-            if rva in probe_rva_map and rva != 0x0035b740:
+            if rva in probe_rva_map and rva != 0x0035c6f0:
                 print(f"  [WARN] Opt site {mod_name}:{name} @ 0x{rva:08x} overlaps probe hook {probe_rva_map[rva]} (probe will auto-skip via mts_is_target_detoured)")
 
             actual = pe.get_data(rva, 32)

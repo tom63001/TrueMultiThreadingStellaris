@@ -12,7 +12,7 @@ namespace mts {
 namespace {
 
 // Verified Stellaris v4.6.1 (25d2) PE TLS & CGameState / CEntityPool offsets
-constexpr uintptr_t kExeTlsIndexRva      = 0x03342420ULL;
+constexpr uintptr_t kExeTlsIndexRva      = 0x0334f560ULL;
 constexpr uintptr_t kTlsSThreadInfoInit  = 0x10630ULL;
 constexpr uintptr_t kTlsSThreadInfoMain  = 0x10648ULL;
 constexpr uintptr_t kTlsWorkerInit       = 0x10650ULL;
@@ -28,7 +28,7 @@ constexpr uintptr_t kGameStatePopGroups  = 0x43cULL;
 constexpr uintptr_t kGameStateCombats    = 0x514ULL;
 constexpr uintptr_t kGameStatePerfActive = 0x95cULL;
 
-constexpr uintptr_t kPlanetPoolGlobalRva = 0x0334d180ULL;
+constexpr uintptr_t kPlanetPoolGlobalRva = 0x0335a388ULL;
 constexpr int32_t   kDateEpochTicks      = 0x029c55c0;
 
 struct HookEntry {

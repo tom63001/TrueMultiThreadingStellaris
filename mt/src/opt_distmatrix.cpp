@@ -33,7 +33,7 @@ namespace {
 constexpr DistMatrixHookSpec kDistMatrixHookSpecs[] = {
     {
         "RecalcGalacticDistanceMatrix",
-        0x00b4af80u,
+        0x00b4fc70u,
         {0x48, 0x89, 0x4C, 0x24, 0x08, 0x55, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56},
         12
     },

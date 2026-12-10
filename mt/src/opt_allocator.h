@@ -40,15 +40,15 @@ namespace mts {
 //       --> _aligned_free   (RVA 0x021ffc68)
 namespace allocator_rva {
 
-inline constexpr uint32_t kAcrtHeapGlobal   = 0x03343110u;
-inline constexpr uint32_t kFreeBaseEntry    = 0x0221699cu; // 5B prefix: 48 85 c9 74 37
-inline constexpr uint32_t kFreeBaseNonNull  = 0x022169a1u; // Hook target (+5 past null check)
-inline constexpr uint32_t kMallocBase       = 0x02216abcu;
-inline constexpr uint32_t kCallocBase       = 0x022169dcu;
-inline constexpr uint32_t kReallocBase      = 0x02219450u;
-inline constexpr uint32_t kMsizeBase        = 0x0220d1f0u;
-inline constexpr uint32_t kAlignedMalloc    = 0x021ffc84u;
-inline constexpr uint32_t kAlignedFree      = 0x021ffc68u;
+inline constexpr uint32_t kAcrtHeapGlobal   = 0x03350250u;
+inline constexpr uint32_t kFreeBaseEntry    = 0x02220cdcu; // 5B prefix: 48 85 c9 74 37
+inline constexpr uint32_t kFreeBaseNonNull  = 0x02220ce1u; // Hook target (+5 past null check)
+inline constexpr uint32_t kMallocBase       = 0x02220dfcu;
+inline constexpr uint32_t kCallocBase       = 0x02220d1cu;
+inline constexpr uint32_t kReallocBase      = 0x02223790u;
+inline constexpr uint32_t kMsizeBase        = 0x02217530u;
+inline constexpr uint32_t kAlignedMalloc    = 0x02209fc4u;
+inline constexpr uint32_t kAlignedFree      = 0x02209fa8u;
 
 } // namespace allocator_rva
 
