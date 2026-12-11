@@ -3,20 +3,34 @@
 [![Build & Test](https://github.com/tom63001/TrueMultiThreadingStellaris/actions/workflows/ci.yml/badge.svg)](https://github.com/tom63001/TrueMultiThreadingStellaris/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
+**English** | [简体中文](README.zh-CN.md)
+
 Plug-and-play native C++20 runtime performance & multi-threading optimizer for **Stellaris v4.6.2 "Corona Borealis" (checksum `9281`)** on Windows x64 — zero gameplay rule cuts, **bit-exact operator equivalence verified by 150M+ live shadow checks & 30-day SHA-256 gamestate parity**, and plug-and-play 2-file deployment (`version.dll` + `stellaris_mt.ini`).
 
-> **中文简介**：面向 **Stellaris v4.6.2 (`9281`) Windows x64** 的即插即用 C++20 底层多线程性能优化插件。**不阉割人口、不砍 AI、不改游戏规则与校验和**，通过 11 个底层优化模块（内存分配器、调度器、AI 寻路、日结算、微刻模拟与 2D GUI 渲染管线）显著降低中后期卡顿与读档耗时；全算子经 1.5 亿+ 次实时影测 0 偏差与 30 天短窗 SHA-256 逐字节对拍验证，支持主流 4.6+ 创意工坊 Mod。
-
 > [!NOTE]
-> **Disclaimer / 免责声明**：This is an **unofficial, free, non-commercial, open-source** research & performance optimization project. It is **not affiliated with, endorsed by, or supported by Paradox Interactive**. It contains **zero** Paradox game assets, does not unlock DLCs, does not bypass DRM, and modifies no game files on disk. Every hook enforces strict x64 machine-code signature checks and safely refuses to patch on unsupported game versions.
+> **Disclaimer**: This is an **unofficial, free, non-commercial, open-source** research & performance optimization project. It is **not affiliated with, endorsed by, or supported by Paradox Interactive**. It contains **zero** Paradox game assets, does not unlock DLCs, does not bypass DRM, and modifies no game files on disk. Every hook enforces strict x64 machine-code signature checks and safely refuses to patch on unsupported game versions.
 
 ---
 
 ## Verified A/B Benchmark Highlights
 
-Measured on **AMD Ryzen 7 5800X3D (8C/16T, 96 MB 3D V-Cache)** + **RTX 4080**, Stellaris v4.6.1 (`25d2`), `-rng_seed=42`:
+Measured on **AMD Ryzen 7 5800X3D (8C/16T, 96 MB 3D V-Cache)** + **RTX 4080**:
 
-### 1. Late-Game 5,000-Star Galaxy (Year 2700, 53,678 ships, 7,282 fleets, 36 active wars)
+### 1. Live 5,000-Star Galaxy A/B — Stellaris v4.6.2 (`9281`, Year 2300)
+
+Native Stellaris **v4.6.2 (`9281`)**, 5,000-star galaxy (`4,971` star systems, `53,296` planets, `35` starting empires / `177` countries, `596` colonies, `15,090` fleets, `21,494` ships, `95` megastructures), naturally evolved `2200 -> 2300`, tested `2300.01.01 -> 2301.01.02` (`360d`) with `ticks_per_turn=1` and real visible D3D11 rendering (`1260×1080`):
+
+| Metric (`2300.01.01 -> 2301.01.02`, `360d`, `tpt=1`) | Vanilla v4.6.2 | Full MT (Stage 3A–6.5, Smart 30Hz) | Speedup |
+|---|---:|---:|---:|
+| **Save Load** | `483.42 s` (`8m 03s`) | **`41.61 s`** | **`11.62×` faster** |
+| **1-Year Live Sim (`360d`, `tpt=1`)** | `371.70 s` (`6m 11.7s`) | **`111.68 s` (`1m 51.7s`)** | **`3.33×` faster** |
+| **Average Sim Speed** | `1,032.5 ms/day` | **`310.2 ms/day`** | **`3.33×` throughput** |
+
+- **Long-Run Stability (v4.6.2)**: Continuous 80-year 5,000-star galaxy evolution (`2220 -> 2300`, `65 min`, `5.05B` `mimalloc` allocations) completed with **`0` crashes** and flat physical memory (**`PeakWS = 5,268 MB`**), including the Stage 6 `S6R5b` periodic D3D11/Gfx drain-floor fix.
+
+### 2. Late-Game 5,000-Star Galaxy — Stellaris v4.6.1 (`25d2`, Year 2700)
+
+Stellaris **v4.6.1 (`25d2`)**, `-rng_seed=42`, 5,000-star late-game galaxy (Year 2700, `53,678` ships, `7,282` fleets, `36` active wars):
 
 | Configuration | Save Load | 1-Year Sim (`360d`) | Speedup vs Vanilla `tpt=1` |
 |---|---:|---:|---:|
@@ -28,9 +42,9 @@ Measured on **AMD Ryzen 7 5800X3D (8C/16T, 96 MB 3D V-Cache)** + **RTX 4080**, S
 
 - **Sub-phase speedups (5,000-star Y2700)**: Save-load distance matrix **`~10×`**, `UpdateAI` **`10.61×`**, `WaitGroup::Wait` **`4.32×`**, `DailyUpdate` **`2.89×`**, OS page faults **`-12.7×`**, unthrottled pure 2D/UI render **`-17.7%`** (`10.19 s -> 8.38 s`), Smart 30Hz render **`-51.7%`** (`10.19 s -> 4.93 s`).
 
-### 2. Real-World 100-Year Modded Playthrough (`2200 -> 2300`, 1080p Visible Window, `tpt=1`)
+### 3. Real-World 100-Year Modded Playthrough — Stellaris v4.6.1 (`25d2`, 10 Mods)
 
-Tested with 10 heavy v4.6+ Steam Workshop mods active simultaneously (**Gigastructural Engineering 4.6**, **NSC3**, **UI Overhaul Dynamic**, **Dark Blue UI Remake + Patch**, **Core Framework of Kasako**, **Better Performance & Utilities**, **31 Tradition + 32 AP Slots**, **Universal Game Rules Patch**, **Beautiful Universe v2.0**; `medium` 600-star galaxy, 12 empires):
+Stellaris **v4.6.1 (`25d2`)**, `-rng_seed=42`, `2200 -> 2300`, 1080p visible window, `tpt=1`, with 10 heavy v4.6+ Steam Workshop mods active simultaneously (**Gigastructural Engineering 4.6**, **NSC3**, **UI Overhaul Dynamic**, **Dark Blue UI Remake + Patch**, **Core Framework of Kasako**, **Better Performance & Utilities**, **31 Tradition + 32 AP Slots**, **Universal Game Rules Patch**, **Beautiful Universe v2.0**; `medium` 600-star galaxy, 12 empires):
 
 | Metric (`2200.01.01 -> 2300.01.02`, 36,000 days) | Vanilla + 10 Mods | Full MT (Stage 3A–6.5, 30Hz) + 10 Mods | Improvement |
 |---|---:|---:|---:|
@@ -41,7 +55,7 @@ Tested with 10 heavy v4.6+ Steam Workshop mods active simultaneously (**Gigastru
 | **OS Page Faults** | `4,542,792` | **`2,579,394`** | **`-43.2%`** |
 | **Stability & Errors** | `0` crashes (`12,267` mod log lines) | **`0` crashes** (1.83B allocs, 11.2B triggers) | **100% crash-free** |
 
-### 3. Hard Correctness & Determinism Verification
+### 4. Hard Correctness & Determinism Verification
 
 - **Bit-exact SHA-256 parity**: 30-day short-window test saves match Vanilla **byte-for-byte** in uncompressed `debug_dumpgamestate` (v4.6.2: `9,529,518 bytes`, `0` diffs, `3,846,550` live shadow checks `0` mismatches; v4.6.1: `9,660,596 bytes`, `674,562 / 674,562` lines, `0` diffs). *(Note: over long multi-year runs or different frame-rate cadences, Stellaris's stock wall-clock AI budget naturally diverges even between consecutive Vanilla runs.)*
 - **Live Modded Shadow Verification**: **`149,704,259` live shadow checks** across all 8 runtime verifiers (`MTS_*_VERIFY=1`) with all 10 v4.6+ mods enabled -> **`0` mismatches**.
@@ -49,7 +63,7 @@ Tested with 10 heavy v4.6+ Steam Workshop mods active simultaneously (**Gigastru
 
 ---
 
-## Quick Install / 快速安装（源码编译，2 个文件免启动项）
+## Quick Install (Build From Source, 2 Files, Zero Launch Options)
 
 1. Build from source using Visual Studio 2022 (`mt\build.bat`, see [Build From Source](#build-from-source-windows-x64) below) to produce `mt\build\stellaris_mt.dll`.
 2. Copy `mt\build\stellaris_mt.dll` into your Stellaris installation folder (next to `stellaris.exe`, e.g. `...\SteamLibrary\steamapps\common\Stellaris\`) and rename it to **`version.dll`**.
@@ -60,7 +74,7 @@ Tested with 10 heavy v4.6+ Steam Workshop mods active simultaneously (**Gigastru
    - *(Optional)* Uncomment `MTS_RENDER_FAST_HZ = 30` in `[render_stage6]` for faster idle Galaxy-Map fast-forwarding while automatically restoring full native 60–240 FPS on any zoom, pan, click, wheel scroll, pause, or solar-system view.
 4. Launch Stellaris normally from Steam or the Paradox Launcher. Check `stellaris_mt.log` beside `stellaris.exe` to confirm every enabled module shows `installed=1 hooks_failed=0`.
 
-**Uninstall / 卸载**：Simply delete `version.dll`, `stellaris_mt.ini`, and `stellaris_mt.log`. Zero game files are modified.
+**Uninstall**: Simply delete `version.dll`, `stellaris_mt.ini`, and `stellaris_mt.log`. Zero game files are modified.
 
 *(See [mt/dist/README.md](mt/dist/README.md) and [mt/dist/stellaris_mt.ini.example](mt/dist/stellaris_mt.ini.example) for all 42 fine-grained module toggles and troubleshooting options.)*
 
@@ -70,11 +84,11 @@ Tested with 10 heavy v4.6+ Steam Workshop mods active simultaneously (**Gigastru
 
 | Stage | Modules | Key Optimizations |
 |---|---|---|
-| **Stage 3A — Core Runtime** | `opt_distmatrix`, `opt_allocator`, `opt_scheduler` | 16T parallel CSR Dijkstra galactic distance matrix (`10×` save load); Microsoft `mimalloc` thread-local allocator (`250×` multi-thread alloc throughput, `-2.2 GB` RAM); Clausewitz `WakeFix` + lock-free `TaskSlab` + 5 in-place TTAS spinlock patches + Zen PAUSE tuning + X3D V-Cache CCD pinning & BelowNormal worker capping. |
+| **Stage 3A — Core Runtime** | `opt_distmatrix`, `opt_allocator`, `opt_scheduler` | 16T parallel CSR Dijkstra galactic distance matrix (`10×+` save load); Microsoft `mimalloc` thread-local allocator (`250×` multi-thread alloc throughput, `-2.2 GB` RAM); Clausewitz `WakeFix` + lock-free `TaskSlab` + 5 in-place TTAS spinlock patches + Zen PAUSE tuning + X3D V-Cache CCD pinning & BelowNormal worker capping. |
 | **Stage 3B — Simulation Overhaul** | `opt_ai`, `opt_daily`, `opt_micro` | `GalaxyPortalGraph` O(1) bypass/wormhole/gateway distance table + LPT country dispatch + diplo TLS fix; sector BFS & parallel ship recalc + AVX2 modifier scan + system access cache + parallel `CountryFocus`; parallel `ShipMicroSerial` + exact 157,081-entry `Sin` LUT + zero-copy ship batches. |
 | **Stage 4 — Deep Parallelism** | `opt_s4_daily`, `opt_s4_micro`, `opt_s4_ai` | Parallel `any_relation`, empty-bucket modifier skip, sensor/visibility & sector caches, AVX2 ship regen; 8T CCD0 `FleetMove` (zero-write stationary skip), parallel `Aura` + Murmur3 diff, O(1) counter-PRNG, Combat/Hangar fast paths; worker sentinel spin-storm fix, resumable Dijkstra + bypass cache (`8192` slots), fleet sort dedup, `NPlanetJobs` hash cache, iterative `CTrigger` AST evaluator. |
 | **Stage 5 — Daily Fusion & Zero-RFO** | `opt_s5_daily` | Empty `DelayedEvents` O(1) skip & dead-code removal; fused 3-in-1 `CalcRegenAll` & `CalcPower` + HSA carry-over cache (`16384`-slot TLS LUT for heavy modpacks); `FleetPar` LPT + `ShipRecalc` epoch dedup; zero-RFO `CModifier` merge/clone + leaf `MarkDirty` skip; sparse incremental `CloakDetect` + Pass2/Pass4 overhaul. |
-| **Stage 6 & 6.5 — 2D GUI & Interactive Smoothness** | `opt_s6_render` | `S6R1v4` Adaptive Per-Parent Giant-Container Mirror (8T parallel visibility pre-scan, 99.6–99.99% hit rate, immune to HUD churn); zero-alloc `CullIcons`; `S6R3b-v2` 8T parallel 176k-widget `HandleInput` pre-filter; `S6R6` `O(N)` solar-system-entry icon compaction (`~80 ms -> ~15 µs` freeze fix) + 67% off-screen viewport gating; `S6R4` cached `GetDoubleClickTime`; `S6R7` smooth zoom/pan/system-entry frame budget; `S6R5` lock-step Smart 30Hz Galaxy FF pacing + zero-syscall minimized skip. |
+| **Stage 6 & 6.5 — 2D GUI & Interactive Smoothness** | `opt_s6_render` | `S6R1v4` Adaptive Per-Parent Giant-Container Mirror (8T parallel visibility pre-scan, 99.6–99.99% hit rate, immune to HUD churn); zero-alloc `CullIcons`; `S6R3b-v2` 8T parallel 176k-widget `HandleInput` pre-filter; `S6R6` `O(N)` solar-system-entry icon compaction (`~80 ms -> ~15 µs` freeze fix) + 67% off-screen viewport gating; `S6R4` cached `GetDoubleClickTime`; `S6R7` smooth zoom/pan/system-entry frame budget; `S6R5` lock-step Smart 30Hz Galaxy FF pacing (with `S6R5b` periodic D3D11/Gfx drain floor) + zero-syscall minimized skip. |
 
 ---
 
