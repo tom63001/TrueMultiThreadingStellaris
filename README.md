@@ -1,6 +1,7 @@
 # Stellaris Multi-Thread Optimizer (`stellaris_mt`)
 
 [![Build & Test](https://github.com/tom63001/TrueMultiThreadingStellaris/actions/workflows/ci.yml/badge.svg)](https://github.com/tom63001/TrueMultiThreadingStellaris/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/tom63001/TrueMultiThreadingStellaris?label=Release&color=brightgreen)](https://github.com/tom63001/TrueMultiThreadingStellaris/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 **English** | [简体中文](README.zh-CN.md)
@@ -63,16 +64,18 @@ Stellaris **v4.6.1 (`25d2`)**, `-rng_seed=42`, `2200 -> 2300`, 1080p visible win
 
 ---
 
-## Quick Install (Build From Source, 2 Files, Zero Launch Options)
+## Quick Install (2 Files, Zero Launch Options)
 
-1. Build from source using Visual Studio 2022 (`mt\build.bat`, see [Build From Source](#build-from-source-windows-x64) below) to produce `mt\build\stellaris_mt.dll`.
-2. Copy `mt\build\stellaris_mt.dll` into your Stellaris installation folder (next to `stellaris.exe`, e.g. `...\SteamLibrary\steamapps\common\Stellaris\`) and rename it to **`version.dll`**.
-3. Copy `mt\dist\stellaris_mt.ini.example` into the same folder, rename it to **`stellaris_mt.ini`**, and pick your CPU preset inside:
+1. Download `stellaris_mt_v4.6.2_win64.zip` from [**GitHub Releases**](https://github.com/tom63001/TrueMultiThreadingStellaris/releases/latest).
+2. Extract **`version.dll`** and **`stellaris_mt.ini.example`** into your Stellaris installation folder (next to `stellaris.exe`, e.g. `...\SteamLibrary\steamapps\common\Stellaris\`).
+3. Rename `stellaris_mt.ini.example` to **`stellaris_mt.ini`** and pick your CPU preset inside:
    - **Single-CCD AMD 3D V-Cache** (`5800X3D` / `5700X3D` / `7800X3D` / `9800X3D`) — active by default.
    - **Dual-CCD AMD 3D V-Cache** (`7950X3D` / `9950X3D`) — uncomment `[preset_dual_ccd_x3d]`.
    - **Intel Hybrid / Non-AMD** (`13900K` / `14900K` / Core Ultra) — uncomment `[preset_intel_hybrid]`.
    - *(Optional)* Uncomment `MTS_RENDER_FAST_HZ = 30` in `[render_stage6]` for faster idle Galaxy-Map fast-forwarding while automatically restoring full native 60–240 FPS on any zoom, pan, click, wheel scroll, pause, or solar-system view.
-4. Launch Stellaris normally from Steam or the Paradox Launcher. Check `stellaris_mt.log` beside `stellaris.exe` to confirm every enabled module shows `installed=1 hooks_failed=0`.
+4. Launch Stellaris normally from Steam or the Paradox Launcher (zero launch options needed). Check `stellaris_mt.log` beside `stellaris.exe` to confirm enabled modules report `installed=1 hooks_failed=0`.
+
+> Prefer compiling `version.dll` yourself? See [Build From Source](#build-from-source-windows-x64) below.
 
 **Uninstall**: Simply delete `version.dll`, `stellaris_mt.ini`, and `stellaris_mt.log`. Zero game files are modified.
 

@@ -1,0 +1,252 @@
+name: Release (Windows x64)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag name to publish (e.g. v1.0.0)'
+        required: false
+        default: 'v1.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Setup MSVC x64 developer environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Build stellaris_mt.dll, rip_profiler.exe & 12 unit test suites
+        shell: cmd
+        run: mt\build.bat
+
+      - name: Run standalone unit test suites (no stellaris.exe required)
+        shell: pwsh
+        working-directory: mt
+        run: |
+          $tests = @(
+            'test_hook',
+            'test_distmatrix',
+            'test_allocator',
+            'test_scheduler',
+            'test_ai',
+            'test_daily',
+            'test_s4_daily',
+            'test_s4_ai',
+            'test_s5_daily',
+            'test_s6_render'
+          )
+          foreach ($t in $tests) {
+            Write-Host "=== Running $t.exe ==="
+            & ".\build\$t.exe"
+            if ($LASTEXITCODE -ne 0) {
+              Write-Error "$t.exe failed with exit code $LASTEXITCODE"
+              exit $LASTEXITCODE
+            }
+          }
+
+      - name: Verify DLL PE imports & 17/17 version.dll proxy exports
+        shell: pwsh
+        run: |
+          python -m pip install --quiet pefile
+          python -c @"
+          import pefile, sys
+          pe = pefile.PE(r'mt\build\stellaris_mt.dll')
+          imports = [e.dll.decode() for e in pe.DIRECTORY_ENTRY_IMPORT]
+          allowed = {'KERNEL32.dll', 'USER32.dll', 'ADVAPI32.dll'}
+          print('Imports:', imports)
+          assert set(imports).issubset(allowed), f'Unexpected imports: {imports}'
+          exports = [e.name.decode() for e in pe.DIRECTORY_ENTRY_EXPORT.symbols if e.name]
+          print('Export count:', len(exports))
+          assert len(exports) == 17, f'Expected 17 version.dll proxy exports, got {len(exports)}'
+          print('PE verification PASS!')
+          "@
+
+      - name: Package release zip, SHA256SUMS.txt & bilingual RELEASE_NOTES.md
+        shell: pwsh
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            $env:GITHUB_REF_NAME
+          } elseif (-not [string]::IsNullOrWhiteSpace($env:INPUT_TAG)) {
+            $env:INPUT_TAG.Trim()
+          } else {
+            'v1.0.0'
+          }
+
+          $stage = Join-Path $env:RUNNER_TEMP 'release_stage'
+          if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
+          New-Item -ItemType Directory -Path $stage | Out-Null
+
+          Copy-Item 'mt\build\stellaris_mt.dll' (Join-Path $stage 'version.dll')
+          Copy-Item 'mt\dist\stellaris_mt.ini.example' (Join-Path $stage 'stellaris_mt.ini.example')
+          Copy-Item 'mt\dist\README.md' (Join-Path $stage 'INSTALL.md')
+          Copy-Item 'LICENSE' (Join-Path $stage 'LICENSE')
+          Copy-Item 'THIRD_PARTY_NOTICES.md' (Join-Path $stage 'THIRD_PARTY_NOTICES.md')
+
+          $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+          $dllHash = (Get-FileHash -Algorithm SHA256 (Join-Path $stage 'version.dll')).Hash.ToLowerInvariant()
+          [System.IO.File]::WriteAllText((Join-Path $stage 'SHA256SUMS.txt'), "$dllHash  version.dll`n", $utf8NoBom)
+
+          $zipName = 'stellaris_mt_v4.6.2_win64.zip'
+          $zipPath = Join-Path $PWD $zipName
+          if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
+          Compress-Archive -Path "$stage\*" -DestinationPath $zipPath -CompressionLevel Optimal
+
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
+          $entries = @($zip.Entries | ForEach-Object { $_.FullName })
+          $zip.Dispose()
+          Write-Host "Archive entries ($($entries.Count)): $($entries -join ', ')"
+          $expected = @(
+            'version.dll',
+            'stellaris_mt.ini.example',
+            'INSTALL.md',
+            'LICENSE',
+            'THIRD_PARTY_NOTICES.md',
+            'SHA256SUMS.txt'
+          )
+          foreach ($e in $expected) {
+            if ($entries -notcontains $e) {
+              throw "Missing expected flat root entry '$e' in $zipName! Found: $($entries -join ', ')"
+            }
+          }
+          if ($entries.Count -ne $expected.Count) {
+            throw "Unexpected archive entry count ($($entries.Count)) in $zipName! Found: $($entries -join ', ')"
+          }
+
+          $zipHash = (Get-FileHash -Algorithm SHA256 $zipPath).Hash.ToLowerInvariant()
+          $topSums = "$dllHash  version.dll`n$zipHash  $zipName`n"
+          [System.IO.File]::WriteAllText((Join-Path $PWD 'SHA256SUMS.txt'), $topSums, $utf8NoBom)
+          Write-Host "Computed SHA-256 checksums:`n$topSums"
+
+          $notesTemplate = @'
+          ## Stellaris Multi-Thread Optimizer `__TAG__` — Target: Stellaris v4.6.2 "Corona Borealis" (`9281`, Windows x64)
+
+          Plug-and-play native C++20 runtime performance & multi-threading optimizer for **Stellaris v4.6.2 "Corona Borealis" (checksum `9281`)** on Windows x64. Zero gameplay rule cuts, no checksum change, strict x64 machine-code signature verification across all **153 hook/patch sites** (11 optimization modules, Stages 3A–6.5), and **bit-exact SHA-256 gamestate parity**.
+
+          ### Quick Install (2 Files, Zero Launch Options)
+          1. Download **`stellaris_mt_v4.6.2_win64.zip`** below.
+          2. Extract **`version.dll`** and **`stellaris_mt.ini.example`** into your Stellaris installation folder (next to `stellaris.exe`, e.g. `...\SteamLibrary\steamapps\common\Stellaris\`).
+          3. Rename `stellaris_mt.ini.example` to **`stellaris_mt.ini`** and select your CPU preset inside:
+             - **Single-CCD AMD 3D V-Cache** (`5800X3D` / `5700X3D` / `7800X3D` / `9800X3D`) — active by default.
+             - **Dual-CCD AMD 3D V-Cache** (`7950X3D` / `9950X3D`) — uncomment `[preset_dual_ccd_x3d]`.
+             - **Intel Hybrid / Non-AMD** (`13900K` / `14900K` / Core Ultra) — uncomment `[preset_intel_hybrid]`.
+             - *(Optional)* Uncomment `MTS_RENDER_FAST_HZ = 30` in `[render_stage6]` for faster idle Galaxy-Map fast-forwarding (instantly restores native 60–240 FPS on any zoom, pan, click, wheel scroll, pause, or solar-system view).
+          4. Launch Stellaris normally from Steam or the Paradox Launcher. Check `stellaris_mt.log` beside `stellaris.exe` to confirm enabled modules report `installed=1 hooks_failed=0`.
+          5. **Uninstall**: Delete `version.dll`, `stellaris_mt.ini`, and `stellaris_mt.log`. Zero game files are modified on disk.
+
+          ### Verified Performance & Correctness Highlights (Ryzen 7 5800X3D + RTX 4080)
+          - **`11.62×` faster 5,000-star save load** on Stellaris v4.6.2 (`483.42 s -> 41.61 s`).
+          - **`3.33×` faster live Year-2300 5,000-star 1-year simulation** on Stellaris v4.6.2 (`371.70 s -> 111.68 s`, `310.2 ms/day`, `tpt=1`, visible D3D11 + Smart 30Hz); 80-year continuous 5,000-star run (`2220 -> 2300`) completed with **`0` crashes** and flat `PeakWS = 5,268 MB`.
+          - **`4.53×` faster Year-2700 5,000-star late-game pure simulation** (`547.11 s -> 120.65 s`, `53,678` ships, `36` wars; **`~4.34×`** live playable D3D11 at Smart 30Hz).
+          - **`1.59×` faster & `-2.19 GB` physical RAM (`-26.1%`)** across a full **100-year 10-Mod playthrough** (`2200 -> 2300`, `49.03 min -> 30.75 min`, `-43.2%` OS page faults, `0` crashes with Gigastructural Engineering 4.6, NSC3, UI Overhaul Dynamic, etc.).
+          - **Bit-exact SHA-256 parity**: Byte-for-byte identical uncompressed `debug_dumpgamestate` on 30-day test saves (`0` diffs) + **`150M+` live shadow checks** across 8 runtime verifiers with **`0` mismatches**.
+
+          ---
+
+          ## 群星（Stellaris）多线程性能优化插件 `__TAG__` — 适配版本：Stellaris v4.6.2 "Corona Borealis"（校验和 `9281`，Windows x64）
+
+          面向 **Stellaris《群星》v4.6.2 "Corona Borealis"（校验和 `9281`）Windows x64** 的即插即用原生 C++20 运行时性能与多线程优化插件——**不阉割人口、不砍 AI、不修改游戏规则与校验和**，全部 **153 个 Hook/补丁位点**（11 个优化模块，Stage 3A–6.5）均执行严格 x64 机器码特征校验，在不支持的游戏版本上自动安全跳过。
+
+          ### 快速安装（2 个文件即插即用，免启动项）
+          1. 下载下方附件 **`stellaris_mt_v4.6.2_win64.zip`**。
+          2. 将压缩包内的 **`version.dll`** 和 **`stellaris_mt.ini.example`** 解压到群星安装目录（与 `stellaris.exe` 同级，例如 `...\SteamLibrary\steamapps\common\Stellaris\`）。
+          3. 将 `stellaris_mt.ini.example` 重命名为 **`stellaris_mt.ini`**，并在文件内选择对应你 CPU 的预设：
+             - **单 CCD AMD 3D V-Cache**（`5800X3D` / `5700X3D` / `7800X3D` / `9800X3D`）——默认已启用。
+             - **双 CCD AMD 3D V-Cache**（`7950X3D` / `9950X3D`）——取消注释 `[preset_dual_ccd_x3d]` 小节。
+             - **Intel 大小核 / 非 AMD 多核处理器**（`13900K` / `14900K` / Core Ultra）——取消注释 `[preset_intel_hybrid]` 小节。
+             - *（可选）* 取消注释 `[render_stage6]` 中的 `MTS_RENDER_FAST_HZ = 30`，可在银河全图静置极速推演时进一步提速（缩放、平移、点击、滚轮、暂停或切入恒星系视图时自动瞬间恢复 60–240 FPS 原生满帧）。
+          4. 通过 Steam 或 Paradox 启动器正常启动群星（无需任何启动项）。检查 `stellaris.exe` 同目录下的 `stellaris_mt.log`，确认所有已启用模块均显示 `installed=1 hooks_failed=0`。
+          5. **卸载**：直接删除 `version.dll`、`stellaris_mt.ini` 和 `stellaris_mt.log` 即可，不修改磁盘上任何原始游戏文件。
+
+          ### 核心实测加速比与正确性验证（Ryzen 7 5800X3D + RTX 4080）
+          - **5,000 星大银河读档提速 `11.62×`**（v4.6.2：`483.42 秒 -> 41.61 秒`）。
+          - **5,000 星 2300 年实机渲染推演 1 年提速 `3.33×`**（v4.6.2：`371.70 秒 -> 111.68 秒`，`310.2 ms/天`，`tpt=1` 可见 D3D11 窗口 + 智能 30Hz）；5,000 星连续 80 年演化（`2220 -> 2300`）全程 **`0` 崩溃**，物理内存稳定封顶 `5,268 MB`。
+          - **5,000 星 2700 年大后期纯模拟提速 `4.53×`**（`547.11 秒 -> 120.65 秒`，`53,678` 艘舰船、`36` 场战争；实机 D3D11 智能 30Hz 可流畅游玩提速 **`~4.34×`**）。
+          - **100 年 10 个重度 Mod 同开全流程提速 `1.59×`、物理内存峰值降低 `2.19 GB`（`-26.1%`）**（`2200 -> 2300`，`49.03 分钟 -> 30.75 分钟`，缺页中断 `-43.2%`，含巨构 4.6、NSC3、UIOD 等全程 `0` 崩溃）。
+          - **逐字节 SHA-256 存档一致性**：30 天短窗测试未压缩 `debug_dumpgamestate` 与原版**逐字节 100% 一致**（`0` 差异），8 大运行时验证器累计 **`1.5 亿+` 次实时影测 `0` 偏差**。
+
+          ---
+
+          ### SHA-256 Checksums / 文件校验和
+
+          ```text
+          __DLL_SHA256__  version.dll
+          __ZIP_SHA256__  stellaris_mt_v4.6.2_win64.zip
+          ```
+          '@
+
+          $notes = ($notesTemplate -replace "`r`n", "`n").Replace('__TAG__', $tag).Replace('__DLL_SHA256__', $dllHash).Replace('__ZIP_SHA256__', $zipHash) + "`n"
+          [System.IO.File]::WriteAllText((Join-Path $PWD 'RELEASE_NOTES.md'), $notes, $utf8NoBom)
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            $env:GITHUB_REF_NAME
+          } elseif (-not [string]::IsNullOrWhiteSpace($env:INPUT_TAG)) {
+            $env:INPUT_TAG.Trim()
+          } else {
+            throw "Release workflow requires a pushed v* tag or workflow_dispatch tag input."
+          }
+
+          $title = "Stellaris Multi-Thread Optimizer $tag (Stellaris v4.6.2 / 9281)"
+          Write-Host "Publishing release '$tag' ($title) to $env:GH_REPO ..."
+
+          $ErrorActionPreference = 'Continue'
+          gh release view "$tag" --repo "$env:GH_REPO" *> $null
+          $exists = ($LASTEXITCODE -eq 0)
+          $ErrorActionPreference = 'Stop'
+
+          if ($exists) {
+            Write-Host "Release $tag already exists; updating notes and clobbering assets..."
+            gh release edit "$tag" `
+              --repo "$env:GH_REPO" `
+              --title "$title" `
+              --notes-file .\RELEASE_NOTES.md `
+              --latest
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+            gh release upload "$tag" `
+              .\stellaris_mt_v4.6.2_win64.zip `
+              .\SHA256SUMS.txt `
+              --repo "$env:GH_REPO" `
+              --clobber
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else {
+            $createArgs = @(
+              'release', 'create', "$tag",
+              '.\stellaris_mt_v4.6.2_win64.zip',
+              '.\SHA256SUMS.txt',
+              '--repo', "$env:GH_REPO",
+              '--title', "$title",
+              '--notes-file', '.\RELEASE_NOTES.md',
+              '--latest'
+            )
+            if ($env:GITHUB_REF_TYPE -ne 'tag') {
+              $createArgs += @('--target', "$env:GITHUB_SHA")
+            }
+            & gh @createArgs
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }

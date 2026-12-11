@@ -1,6 +1,7 @@
 # 群星（Stellaris）多线程性能优化插件（`stellaris_mt`）
 
 [![Build & Test](https://github.com/tom63001/TrueMultiThreadingStellaris/actions/workflows/ci.yml/badge.svg)](https://github.com/tom63001/TrueMultiThreadingStellaris/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/tom63001/TrueMultiThreadingStellaris?label=Release&color=brightgreen)](https://github.com/tom63001/TrueMultiThreadingStellaris/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 [English](README.md) | **简体中文**
@@ -63,16 +64,18 @@ Stellaris **v4.6.1（`25d2`）**，`-rng_seed=42`，`2200 -> 2300` 年，1080p �
 
 ---
 
-## 快速安装（源码编译，2 个文件免启动项）
+## 快速安装（2 个文件即插即用，免启动项）
 
-1. 使用 Visual Studio 2022 从源码编译（运行 `mt\build.bat`，详见下方[从源码编译](#从源码编译-windows-x64)），生成 `mt\build\stellaris_mt.dll`。
-2. 将 `mt\build\stellaris_mt.dll` 复制到群星安装目录（与 `stellaris.exe` 同级，例如 `...\SteamLibrary\steamapps\common\Stellaris\`），并重命名为 **`version.dll`**。
-3. 将 `mt\dist\stellaris_mt.ini.example` 复制到同一目录，重命名为 **`stellaris_mt.ini`**，并在文件内选择对应你 CPU 的预设：
+1. 前往 [**GitHub Releases**](https://github.com/tom63001/TrueMultiThreadingStellaris/releases/latest) 下载 `stellaris_mt_v4.6.2_win64.zip` 预编译发行包。
+2. 将压缩包内的 **`version.dll`** 和 **`stellaris_mt.ini.example`** 解压到群星安装目录（与 `stellaris.exe` 同级，例如 `...\SteamLibrary\steamapps\common\Stellaris\`）。
+3. 将 `stellaris_mt.ini.example` 重命名为 **`stellaris_mt.ini`**，并在文件内选择对应你 CPU 的预设：
    - **单 CCD AMD 3D V-Cache**（`5800X3D` / `5700X3D` / `7800X3D` / `9800X3D`）——默认已启用。
    - **双 CCD AMD 3D V-Cache**（`7950X3D` / `9950X3D`）——取消注释 `[preset_dual_ccd_x3d]` 小节。
    - **Intel 大小核 / 非 AMD 多核处理器**（`13900K` / `14900K` / Core Ultra）——取消注释 `[preset_intel_hybrid]` 小节。
    - *（可选）* 取消注释 `[render_stage6]` 中的 `MTS_RENDER_FAST_HZ = 30`，可在银河全图静置极速推演时进一步提速；一旦进行缩放、平移、点击、滚轮滚动、暂停或切入恒星系视图，会自动瞬间恢复原生 60–240 FPS 满帧渲染。
-4. 通过 Steam 或 Paradox 启动器正常启动群星，无需任何额外启动项。检查 `stellaris.exe` 同目录下的 `stellaris_mt.log`，确认所有已启用模块均显示 `installed=1 hooks_failed=0`。
+4. 通过 Steam 或 Paradox 启动器正常启动群星（无需任何额外启动项）。检查 `stellaris.exe` 同目录下的 `stellaris_mt.log`，确认所有已启用模块均显示 `installed=1 hooks_failed=0`。
+
+> 也支持自行从源码编译 `version.dll`，详见下方[从源码编译](#从源码编译-windows-x64)。
 
 **卸载**：直接删除 `version.dll`、`stellaris_mt.ini` 和 `stellaris_mt.log` 即可，不会修改磁盘上的任何游戏文件。
 
