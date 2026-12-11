@@ -188,15 +188,15 @@ constexpr uint8_t kSigShipAuraPhase1Body[12] = {
     0x48, 0x89, 0x54, 0x24, 0x10, 0x48, 0x89, 0x4c, 0x24, 0x08, 0x55, 0x53
 };
 
-// 3 Verified mid-function patch blocks inside CGameState::MicroUpdate (0x002eea90)
-// M1 @ 0x002ef40c (15B): mov r15d, esi; mov rdi, rsi; test r12, r12; jle 0x1402ef4f7
+// 3 Verified mid-function patch blocks inside CGameState::MicroUpdate (0x002ef750)
+// M1 @ 0x002f00cc (15B): mov r15d, esi; mov rdi, rsi; test r12, r12; jle 0x1402f01b7
 constexpr uint8_t kPatchExpShipSerial[15] = {
     0x44, 0x8b, 0xfe,
     0x48, 0x8b, 0xfe,
     0x4d, 0x85, 0xe4,
     0x0f, 0x8e, 0xdc, 0x00, 0x00, 0x00
 };
-// M4 @ 0x002eef13 (24B): mov rdi, rsi; lea r12, [rip+0x21ee3f3]; mov r15, [rsp+0x40]; test r15, r15; jle 0x1402ef1ea
+// M4 @ 0x002efbd3 (24B): mov rdi, rsi; lea r12, [rip+0x21f8793]; mov r15, [rsp+0x40]; test r15, r15; jle 0x1402efeaa
 constexpr uint8_t kPatchExpPhase4[24] = {
     0x48, 0x8b, 0xfe,
     0x4c, 0x8d, 0x25, 0x93, 0x87, 0x1f, 0x02,
@@ -204,7 +204,7 @@ constexpr uint8_t kPatchExpPhase4[24] = {
     0x4d, 0x85, 0xff,
     0x0f, 0x8e, 0xbf, 0x02, 0x00, 0x00
 };
-// M4 @ 0x002ef50a (17B): mov r15, rsi; mov r12, [rsp+0x40]; test r12, r12; jle 0x1402efa37
+// M4 @ 0x002f01ca (17B): mov r15, rsi; mov r12, [rsp+0x40]; test r12, r12; jle 0x1402f06f7
 constexpr uint8_t kPatchExpPhase9[17] = {
     0x4c, 0x8b, 0xfe,
     0x4c, 0x8b, 0x64, 0x24, 0x40,
@@ -504,7 +504,7 @@ struct MicroState {
     // Precomputed static empty SCombatTargetCache (valid vtable pointers, 0 sizes)
     CombatTargetCacheRaw empty_cache = {};
 
-    // Precomputed default 256-byte SMoveTemp template (built once lazily via 0x00f4dcb0)
+    // Precomputed default 256-byte SMoveTemp template (built once lazily via 0x00f54e40)
     uint8_t       default_move_temp[0x100] = {};
     volatile LONG default_move_temp_ready  = 0;
 
@@ -667,7 +667,7 @@ inline bool call_gal_obj_is_valid(uint8_t* gal) {
 }
 
 inline bool is_fleet_in_combat_ship_check(const uint8_t* fleet) {
-    // Exact check from 0x00db5435..0x00db5450 & 0x00db5755..0x00db5770:
+    // Exact check from 0x00dbca35..0x00dbca50 & 0x00dbcd55..0x00dbcd70:
     //   [fleet+0x810]->[+0x32c] != 0 && [fleet+0x7b4] != 0
     const uint8_t* combat_fleet = *reinterpret_cast<const uint8_t* const*>(fleet + 0x810);
     if (!combat_fleet) return false;
@@ -690,7 +690,7 @@ inline void init_empty_combat_cache(CombatTargetCacheRaw* out) {
 }
 
 // ============================================================================
-// M1: Parallel + Prefetched ShipMicroSerial Loop (0x002ef40c -> 0x002ef4f7)
+// M1: Parallel + Prefetched ShipMicroSerial Loop (0x002f00cc -> 0x002f01b7)
 // ============================================================================
 struct M1BatchCtx {
     uint8_t** ships;
@@ -699,7 +699,7 @@ struct M1BatchCtx {
     uint64_t  parallel_done[MicroWorkerPool::kMaxWorkers];
 };
 
-// Exact layout of stack struct passed to CHangar::MicroUpdate (0x0072e280) at [rsp+0x20] in 0x00db5700:
+// Exact layout of stack struct passed to CHangar::MicroUpdate (0x0072ffd0) at [rsp+0x20] in 0x00dbcd00:
 //   +0x00: CShip*   ship
 //   +0x08: CFleet*  fleet
 //   +0x10: uint8_t  in_combat (0 here!)
@@ -777,8 +777,8 @@ void m1_worker_scan(uint32_t tid, uint32_t nthreads, void* user_ctx) {
                         continue;
                     }
                 } else {
-                    // Not in combat: weapon loop is skipped by 0x00db57d0, and CHangar::MicroUpdate (0x0072e280)
-                    // skips strike-craft launch (0x0072e4ec) and ONLY updates per-ship [hangar+0x20/+0x28].
+                    // Not in combat: weapon loop is skipped by 0x00dbcdd0, and CHangar::MicroUpdate (0x0072ffd0)
+                    // skips strike-craft launch (0x0073023c) and ONLY updates per-ship [hangar+0x20/+0x28].
                     HangarMicroCtx hctx{};
                     hctx.ship      = ship;
                     hctx.fleet     = fleet;
@@ -798,7 +798,7 @@ void m1_worker_scan(uint32_t tid, uint32_t nthreads, void* user_ctx) {
             }
         }
 
-        // Disjoint per-ship post-update (identical to 0x002ef4a6..0x002ef4b8)
+        // Disjoint per-ship post-update (identical to 0x002f0166..0x002f0178)
         int32_t timer = *reinterpret_cast<int32_t*>(ship + 0xb1c);
         if (timer > 0) {
             *reinterpret_cast<int32_t*>(ship + 0xb1c) = timer - 1;
@@ -952,7 +952,7 @@ void move_towards_formation_core(uint8_t* ship, uint8_t* pos, int64_t* angle_ptr
                 pos == (ship + 0x12c8) && angle_ptr == reinterpret_cast<int64_t*>(ship + 0x12f8) &&
                 dir_ptr == reinterpret_cast<int64_t*>(ship + 0x1300) &&
                 speed_ptr == reinterpret_cast<int64_t*>(ship + 0x12f0)) {
-                // Zero dirty writes to ship shadow state, and clear copy-back flag so 0x00f5d5d4 skips 80B write-back!
+                // Zero dirty writes to ship shadow state, and clear copy-back flag so 0x00f64764 skips 80B write-back!
                 *reinterpret_cast<uint8_t*>(ship + 0x1320) = 0;
                 if (c) ++c->m2_move_stationary_clean;
                 return;
@@ -1011,7 +1011,7 @@ void move_towards_formation_core(uint8_t* ship, uint8_t* pos, int64_t* angle_ptr
         return;
     }
 
-    // Far path (0x00db951a..0x00db98f9)
+    // Far path (0x00dc0b1a..0x00dc0ef9)
     if (c) ++c->m2_move_far;
 
     int64_t atan_out = 0;
@@ -1021,7 +1021,7 @@ void move_towards_formation_core(uint8_t* ship, uint8_t* pos, int64_t* angle_ptr
     int64_t old_dx = 0, old_dy = 0;
     normalize_angle_to_dir_exact(*reinterpret_cast<const int64_t*>(ship + 0xae8), &old_dx, &old_dy);
 
-    // Exact dot product (0x006be5d0)
+    // Exact dot product (0x006c0310)
     int64_t dot = fixed_mul_exact(old_dx, dx) + fixed_mul_exact(old_dy, dy);
     if (dot < 0) dot = 0;
 
@@ -1125,7 +1125,7 @@ void __fastcall detour_fleet_move_ship_copyback(void* ctx, const int32_t* range)
     const int32_t end   = range[1];
     if (begin >= end) return;
 
-    // Hoist TLS debug slot lookup ONCE per chunk (vanilla called 0x01d02bb0 + 0x01d01d90 per ship!)
+    // Hoist TLS debug slot lookup ONCE per chunk (vanilla called 0x01d0b8e0 + 0x01d0aac0 per ship!)
     void* tracker = g_micro.fn_get_debug_tracker();
     uint8_t* dbg_slot = g_micro.fn_get_debug_slot(tracker);
 
@@ -1162,7 +1162,7 @@ void __fastcall detour_fleet_move_ship_copyback(void* ctx, const int32_t* range)
 }
 
 // ============================================================================
-// M3: Zero-Copy + In-Combat Pre-Filter UpdateShipParallel_Range (0x002ee140)
+// M3: Zero-Copy + In-Combat Pre-Filter UpdateShipParallel_Range (0x002eee00)
 // ============================================================================
 void __fastcall detour_update_ship_parallel_range(void* ctx, const int32_t* range) {
     const int32_t begin = range[0];
@@ -1198,7 +1198,7 @@ void __fastcall detour_update_ship_parallel_range(void* ctx, const int32_t* rang
         const uint32_t fleet_handle = *reinterpret_cast<const uint32_t*>(ship + 0xa58);
         const uint8_t* fleet = resolve_fleet_from_handle(fleet_handle);
 
-        // Exact early-out identical to 0x00db5435..0x00db5450 BEFORE probing 3.15 MB hash map!
+        // Exact early-out identical to 0x00dbca35..0x00dbca50 BEFORE probing 3.15 MB hash map!
         if (!is_fleet_in_combat_ship_check(fleet)) {
             ++skipped_ooc;
             continue;
@@ -1260,7 +1260,7 @@ extern "C" void __fastcall micro_phase4_fast(int64_t fleet_count) {
         uint8_t* const fleet = resolve_fleet_from_handle(handles[i]);
         if (!call_fleet_is_valid(fleet)) continue;
 
-        // Exact combat predicate matching 0x002eef88..0x002eefb1
+        // Exact combat predicate matching 0x002efc48..0x002efc71
         const uint8_t* other = *reinterpret_cast<const uint8_t* const*>(fleet + 0x810);
         const bool is_combat =
             (other != nullptr) &&
@@ -1269,13 +1269,13 @@ extern "C" void __fastcall micro_phase4_fast(int64_t fleet_count) {
             (*reinterpret_cast<const int32_t*>(fleet + 0x7b4) != 0);
 
         if (!is_combat) {
-            // Non-combat fleet: pass read-only empty cache to 0x00d774e0 and SKIP inserting empty entry into map!
+            // Non-combat fleet: pass read-only empty cache to 0x00d7eaf0 and SKIP inserting empty entry into map!
             g_micro.fn_fleet_micro_combat(fleet, &g_micro.empty_cache);
             ++skipped;
             continue;
         }
 
-        // Combat fleet (~230 fleets): build target cache, run 0x00d774e0, insert empty slot + O(1) move-assign!
+        // Combat fleet (~230 fleets): build target cache, run 0x00d7eaf0, insert empty slot + O(1) move-assign!
         CombatTargetCacheRaw local_cache{};
         g_micro.fn_build_target_cache(&local_cache, fleet);
         g_micro.fn_fleet_micro_combat(fleet, &local_cache);
@@ -1346,7 +1346,7 @@ extern "C" void __fastcall micro_phase9_fast(int64_t fleet_count) {
 }
 
 // ============================================================================
-// M5: Fast FleetMove_SerialPost (0x00f51000) & Fast ShipAura_Phase1_Body (0x00ead670)
+// M5: Fast FleetMove_SerialPost (0x00f58190) & Fast ShipAura_Phase1_Body (0x00eb4910)
 // ============================================================================
 inline void ensure_default_move_temp_built() {
     if (g_micro.default_move_temp_ready == 2) return;
@@ -1361,7 +1361,7 @@ inline void ensure_default_move_temp_built() {
     }
 }
 
-// Exact check matching every data field assigned by 0x00f511f0 from 0x00f4dcb0's default object.
+// Exact check matching every data field assigned by 0x00f58380 from 0x00f54e40's default object.
 inline bool is_move_temp_already_default(const uint8_t* p) {
     if (*reinterpret_cast<const int32_t*>(p + 0x00) != -1) return false;
     if (p[0x04] != 0 || p[0x08] != 0) return false;
@@ -1414,11 +1414,11 @@ void __fastcall detour_fleet_move_serial_post(uint8_t* fleet_move) {
         return;
     }
 
-    // Fast path 2: steady-state orbiting/moving fleets (state 2 or 3, where 0x00f4f790 is NOT called):
-    //   Deduplicates the double 0x00f4c5c0 call AND skips default reset when already default!
+    // Fast path 2: steady-state orbiting/moving fleets (state 2 or 3, where 0x00f56920 is NOT called):
+    //   Deduplicates the double 0x00f53750 call AND skips default reset when already default!
     const uint32_t state = *reinterpret_cast<const uint32_t*>(fleet_move + 0x180);
     if ((state & 0xFFFFFFFAu) != 0u) {
-        // Check interstellar MIA guard (0x00f5103d..0x00f5106a)
+        // Check interstellar MIA guard (0x00f581cd..0x00f581fa)
         bool interstellar_bug = false;
         if (((flags >> 5) & 1u) == 0u && state != 4u) {
             uint8_t* gal = g_micro.fn_coord_get_gal_obj(fleet_move + 0x78);
@@ -1429,7 +1429,7 @@ void __fastcall detour_fleet_move_serial_post(uint8_t* fleet_move) {
         if (!interstellar_bug) {
             const bool arrived  = (g_micro.fn_fleet_has_arrived(fleet_move) != 0);
             const int32_t orb_id = *reinterpret_cast<const int32_t*>(fleet_move + 0x188);
-            // Only enter/leave orbit transitions need 0x00f59920 / 0x00e340c0
+            // Only enter/leave orbit transitions need 0x00f60ab0 / 0x00e3b350
             if ((arrived && orb_id != -1) || (!arrived && orb_id == -1)) {
                 ++g_micro.m5_post_fast_steady;
                 reset_move_temp_fast(fleet_move);
@@ -1568,8 +1568,8 @@ bool install_midfn_stub_patch(
 }
 
 bool install_m1_ship_serial_patch(uintptr_t exe_base) {
-    // Entry @ 0x002ef40c: rsp%16==0, r13=CGameState*, r12=ship_count, rsi=0
-    // Call micro_ship_serial_fast(r13, r12) then jmp 0x002ef4f7
+    // Entry @ 0x002f00cc: rsp%16==0, r13=CGameState*, r12=ship_count, rsi=0
+    // Call micro_ship_serial_fast(r13, r12) then jmp 0x002f01b7
     uint8_t stub[32];
     size_t p = 0;
     stub[p++] = 0x4Cu; stub[p++] = 0x89u; stub[p++] = 0xE9u;             // mov rcx, r13
@@ -1591,8 +1591,8 @@ bool install_m1_ship_serial_patch(uintptr_t exe_base) {
 }
 
 bool install_m4_phase4_patch(uintptr_t exe_base) {
-    // Entry @ 0x002eef13: rsp%16==0, [rsp+0x40]=fleet_count, [rbp+0x2b0]=CGameState*, xmm6=1.0f
-    // Call micro_phase4_fast([rsp+0x40]), reload r13=[rbp+0x2b0], jmp 0x002ef1ea
+    // Entry @ 0x002efbd3: rsp%16==0, [rsp+0x40]=fleet_count, [rbp+0x2b0]=CGameState*, xmm6=1.0f
+    // Call micro_phase4_fast([rsp+0x40]), reload r13=[rbp+0x2b0], jmp 0x002efeaa
     uint8_t stub[40];
     size_t p = 0;
     stub[p++] = 0x48u; stub[p++] = 0x8Bu; stub[p++] = 0x4Cu; stub[p++] = 0x24u; stub[p++] = 0x40u; // mov rcx, [rsp+0x40]
@@ -1615,8 +1615,8 @@ bool install_m4_phase4_patch(uintptr_t exe_base) {
 }
 
 bool install_m4_phase9_patch(uintptr_t exe_base) {
-    // Entry @ 0x002ef50a: rsp%16==0, [rsp+0x40]=fleet_count, [rbp+0x2b0]=CGameState*
-    // Call micro_phase9_fast([rsp+0x40]), reload r13=[rbp+0x2b0], jmp 0x002efa37
+    // Entry @ 0x002f01ca: rsp%16==0, [rsp+0x40]=fleet_count, [rbp+0x2b0]=CGameState*
+    // Call micro_phase9_fast([rsp+0x40]), reload r13=[rbp+0x2b0], jmp 0x002f06f7
     uint8_t stub[40];
     size_t p = 0;
     stub[p++] = 0x48u; stub[p++] = 0x8Bu; stub[p++] = 0x4Cu; stub[p++] = 0x24u; stub[p++] = 0x40u; // mov rcx, [rsp+0x40]
@@ -1784,7 +1784,7 @@ OptModuleResult init_opt_micro(const MtContext& ctx) {
     uint32_t ok = 0;
     uint32_t fail = 0;
 
-    // M1: Parallel + Prefetched ShipMicroSerial patch (0x002ef40c)
+    // M1: Parallel + Prefetched ShipMicroSerial patch (0x002f00cc)
     if (g_micro.feat_shipserial) {
         if (install_m1_ship_serial_patch(b)) {
             ++ok;
@@ -1809,7 +1809,7 @@ OptModuleResult init_opt_micro(const MtContext& ctx) {
                 sizeof(kSigSinQuarterTurn));
             if (sin_ok) {
                 ++ok;
-                // Optional exhaustive 157,081-entry live verify against vanilla 0x01d03ec0
+                // Optional exhaustive 157,081-entry live verify against vanilla 0x01d0cbf0
                 if (g_micro.verify_limit > 0 && g_micro.orig_sin_quarter) {
                     uint64_t mm = 0;
                     for (size_t i = 0; i < kSinLutSize; ++i) {

@@ -17,12 +17,16 @@ struct L3GroupInfo {
 
 struct CpuTopologyInfo {
     char        cpu_brand[64]              = {};
+    char        cpu_vendor[16]             = {};
+    bool        is_amd_cpu                 = false;
     uint32_t    logical_processors         = 0;
     uint32_t    physical_cores             = 0;
     uint32_t    l3_group_count             = 0;
     L3GroupInfo l3_groups[kMaxL3Groups]    = {};
     uint32_t    cores_per_ccd              = 0;
     bool        is_asymmetric_vcache       = false;
+    uint64_t    vcache_ccd_mask            = 0;
+    uint64_t    other_ccd_mask             = 0;
 };
 
 struct StellarisPoolInfo {

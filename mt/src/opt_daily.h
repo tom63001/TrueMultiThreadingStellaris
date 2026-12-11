@@ -10,37 +10,37 @@ namespace mts {
 // ============================================================================
 // Stage 3B Module: DailyUpdate Optimization & Parallelization (MTS_OPT_DAILY)
 // ============================================================================
-// Audited against stellaris.exe Corona Borealis v4.6.1 (25d2), ImageBase 0x140000000.
+// Audited against stellaris.exe Corona Borealis v4.6.2 (9281), ImageBase 0x140000000.
 // Driven by live 200 Hz X-Ray stack-walk profile on mega_5000star_2700.sav:
-//   DailyUpdate (0x002f8e00) = 10.99 s / 30d (67.6% 100% serial 0W on main thread)
+//   DailyUpdate (0x002f9ac0) = 10.99 s / 30d (67.6% 100% serial 0W on main thread)
 //
 // Five surgical, 100% bit-exact optimizations (10 clean RVAs, 0 collisions with
 // existing 52 probe/Stage-3A sites, all pdata=True with clean 5B stolen prologues):
 //
 //   D1 [~20.5% DailyUpdate] Sector Hop-Distance O(1) Reject + Generation-Stamped BFS
-//      - 0x00a57070 (AllowUnassigned sector -1) & 0x00a566d0 (StrictSector)
+//      - 0x00a5be60 (AllowUnassigned sector -1) & 0x00a5b4c0 (StrictSector)
 //      - Replaces O(V=4965) 159 KB stack _alloca/zeroing + unpruned A* with:
-//        5 ns O(1) global hop lower-bound reject ([0x02a709e8]) + O(visited) BFS.
+//        5 ns O(1) global hop lower-bound reject ([0x02a7dac8]) + O(visited) BFS.
 //
 //   D2 [23.10% DailyUpdate] Parallel CShip::RecalculateStats Batch
-//      - 0x0034a090 (enter ship-loop defer window, 1 caller @ 0x002fb70c)
-//      - 0x00dd1bf0 (CShip::RecalculateStats, defer safe non-repairing fleets @ 0x00db1575)
-//      - 0x003447b0 (parallel flush ONLY at _ReturnAddress == exe_base + 0x002fb835)
-//      - Runs orig 0x00dd1bf0(ship, false) across persistent CCD0-pinned CreateThread
+//      - 0x0034b040 (enter ship-loop defer window, 1 caller @ 0x002fc3cc)
+//      - 0x00dd9060 (CShip::RecalculateStats, defer safe non-repairing fleets @ 0x00db8b85)
+//      - 0x00345760 (parallel flush ONLY at _ReturnAddress == exe_base + 0x002fc4f5)
+//      - Runs orig 0x00dd9060(ship, false) across persistent CCD0-pinned CreateThread
 //        workers (PE TLS initialized via LdrpCallTlsInitializers) with _mm_prefetch.
 //
 //   D3 [~12.2% Main + 4.89% Worker] AVX2 Dual-ID Modifier Scan + Hull-Regen Early-Out
-//      - 0x00e427f0 (ShipModDualLookup): single-pass 8-wide AVX2 dual-ID search
-//      - 0x002d3f00 (ModifierValueLookup): 8-wide AVX2 search
-//      - 0x00dcc660 (ShipCanRegenHull): pure-read early-out on CShip hull fields
+//      - 0x00e49a80 (ShipModDualLookup): single-pass 8-wide AVX2 dual-ID search
+//      - 0x002d4bc0 (ModifierValueLookup): 8-wide AVX2 search
+//      - 0x00dd3c80 (ShipCanRegenHull): pure-read early-out on CShip hull fields
 //
 //   D4 [7.67% Main + 29.15% Worker] CCountry::UpdateSystemAccessCache Memoization
-//      - 0x00820130: caches 6x 0x007ec0b0(this, 0..5, owner, nullptr) per owner pointer
-//        (~50x fewer calls), O(1) bitsets for [country+0x2bd0] & [country+0xe0],
+//      - 0x00823bc0: caches 6x 0x007ef7c0(this, 0..5, owner, nullptr) per owner pointer
+//        (~50x fewer calls), O(1) bitsets for [country+0x2c10] & [country+0xe0],
 //        and _mm_prefetch on 5,592B CGalacticObject.
 //
 //   D5 [8.13% DailyUpdate] Parallel Country Focus Card Trigger Eval + NativeOpinionCache
-//      - 0x00a77770 (CCountryFocusManager::DailyUpdate): parallel read-only trigger eval
+//      - 0x00a7c560 (CCountryFocusManager::DailyUpdate): parallel read-only trigger eval
 //        with per-worker NativeOpinionCache bound to exe PE TLS+0x10628; falls back to
 //        vanilla on main thread whenever any card finishes or dismiss list is non-empty.
 //
@@ -70,8 +70,8 @@ inline constexpr uint32_t kCountrySystemAccessCache = 0x00823bc0u;
 inline constexpr uint32_t kCountryFocusDailyUpdate  = 0x00a7c560u;
 
 // Audited exact return addresses for D2 ship-loop bracketing
-inline constexpr uint32_t kRetAddrShipDailyRecalc   = 0x00db8b85u; // call 0x00dd1bf0 @ 0x00db1570
-inline constexpr uint32_t kRetAddrShipLoopEnd       = 0x002fc4f5u; // call 0x003447b0 @ 0x002fb830
+inline constexpr uint32_t kRetAddrShipDailyRecalc   = 0x00db8b85u; // call 0x00dd9060 @ 0x00db8b80
+inline constexpr uint32_t kRetAddrShipLoopEnd       = 0x002fc4f5u; // call 0x00345760 @ 0x002fc4f0
 
 // Audited internal game helpers called directly by D3 / D4 / D5
 inline constexpr uint32_t kMapShipSizeModId         = 0x00e4be70u;
@@ -265,7 +265,7 @@ uint16_t sector_hop_bfs_core(
     uint64_t*           stat_bfs_run      = nullptr,
     uint64_t*           stat_nodes_vis    = nullptr);
 
-// D3: Pure AVX2 / scalar modifier lookups matching 0x002d3f00 and 0x00e427f0 verbatim.
+// D3: Pure AVX2 / scalar modifier lookups matching 0x002d4bc0 and 0x00e49a80 verbatim.
 bool daily_cpu_supports_avx2();
 
 int64_t mod_lookup_single_avx2(
@@ -285,7 +285,7 @@ int64_t mod_lookup_dual_avx2(
     const uint8_t* mod_defs_base,
     bool           use_avx2);
 
-// D3: Pure early-out check matching 0x00dcc7ef..0x00dcc852.
+// D3: Pure early-out check matching 0x00dd3e0f..0x00dd3e72.
 // Returns false iff hull regen is guaranteed impossible regardless of modifiers/system.
 inline bool ship_can_regen_hull_quick_check(int64_t regen_rate, int64_t max_hull, int64_t cur_hull) noexcept {
     if (regen_rate == 0 || max_hull == 0) return false;

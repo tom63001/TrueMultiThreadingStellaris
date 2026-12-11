@@ -10,27 +10,27 @@ namespace mts {
 
 namespace {
 
-// Verified Stellaris v4.6.1 (25d2) PE TLS & CGameState / CEntityPool offsets
-constexpr uintptr_t kExeTlsIndexRva      = 0x03342420ULL; // PE TLS AddressOfIndex RVA
+// Verified Stellaris v4.6.2 (9281) PE TLS & CGameState / CEntityPool offsets
+constexpr uintptr_t kExeTlsIndexRva      = 0x0334f560ULL; // PE TLS AddressOfIndex RVA
 constexpr uintptr_t kTlsSThreadInfoInit  = 0x10630ULL;    // bit 0 = initialized
 constexpr uintptr_t kTlsSThreadInfoMain  = 0x10648ULL;    // SThreadInfo+0x10 (bIsMainThread)
 constexpr uintptr_t kTlsWorkerInit       = 0x10650ULL;    // bit 0 = initialized
 constexpr uintptr_t kTlsWorkerFlag       = 0x10658ULL;    // uint8_t bIsTaskWorker
 
 // Verified CGameState member offsets (all verified against DailyUpdate/MicroUpdate/UpdateAI/MonthlyUpdate/AdvanceTick)
-constexpr uintptr_t kGameStateDateTicks  = 0x0c0ULL;      // int32_t date_ticks (GetYear 0x00a63b00)
-constexpr uintptr_t kGameStateFleets     = 0x2fcULL;      // CPdxArray<CFleetId>._nSize (pool 0x0334a9a0)
-constexpr uintptr_t kGameStateShips      = 0x344ULL;      // CPdxArray<CShipId>._nSize (pool 0x0334cfd0)
-constexpr uintptr_t kGameStateCountries  = 0x35cULL;      // CPdxArray<CCountryId>._nSize (pool 0x0334cfc8)
-constexpr uintptr_t kGameStateSystems    = 0x38cULL;      // CPdxArray<CGalacticObjectId>._nSize (pool 0x0334d190)
-constexpr uintptr_t kGameStateColonies   = 0x3acULL;      // CPlanetManager(+0x398)+0x14 active colonies (pool 0x0334d180)
-constexpr uintptr_t kGameStatePopGroups  = 0x43cULL;      // CPdxArray<CPopGroupId>._nSize (pool 0x0334cfd8)
-constexpr uintptr_t kGameStateCombats    = 0x514ULL;      // CPdxArray<CCombatId>._nSize (pool 0x0334cff0)
-constexpr uintptr_t kGameStatePerfActive = 0x95cULL;      // uint8_t bPerfRunActive (StartPerfRun 0x002f8cd0 / AdvanceTick 0x002edf8b)
+constexpr uintptr_t kGameStateDateTicks  = 0x0c0ULL;      // int32_t date_ticks (GetYear 0x00a68540)
+constexpr uintptr_t kGameStateFleets     = 0x2fcULL;      // CPdxArray<CFleetId>._nSize (pool 0x03357ba0)
+constexpr uintptr_t kGameStateShips      = 0x344ULL;      // CPdxArray<CShipId>._nSize (pool 0x0335a1c8)
+constexpr uintptr_t kGameStateCountries  = 0x35cULL;      // CPdxArray<CCountryId>._nSize (pool 0x0335a1e8)
+constexpr uintptr_t kGameStateSystems    = 0x38cULL;      // CPdxArray<CGalacticObjectId>._nSize (pool 0x0335a398)
+constexpr uintptr_t kGameStateColonies   = 0x3acULL;      // CPlanetManager(+0x398)+0x14 active colonies (pool 0x0335a388)
+constexpr uintptr_t kGameStatePopGroups  = 0x43cULL;      // CPdxArray<CPopGroupId>._nSize
+constexpr uintptr_t kGameStateCombats    = 0x514ULL;      // CPdxArray<CCombatId>._nSize (pool 0x0335a1f0)
+constexpr uintptr_t kGameStatePerfActive = 0x95cULL;      // uint8_t bPerfRunActive (StartPerfRun 0x002f9990 / AdvanceTick 0x002eec4b / clear 0x002eed18)
 
 // Verified CPlanet CEntityPool global (entries at +0x18 [16B stride, ptr at +8], capacity at +0x20)
-constexpr uintptr_t kPlanetPoolGlobalRva = 0x0334d180ULL;
-constexpr int32_t   kDateEpochTicks      = 0x029c55c0;    // 43,800,000 (verified in GetYear 0x00a63b07)
+constexpr uintptr_t kPlanetPoolGlobalRva = 0x0335a388ULL;
+constexpr int32_t   kDateEpochTicks      = 0x029c55c0;    // 43,800,000 (verified in GetYear 0x00a68547)
 
 struct HookEntry {
     char       name[64]  = {};
@@ -199,7 +199,7 @@ static inline bool is_current_thread_worker() {
     return false;
 }
 
-// Decode Stellaris internal date ticks (CGameState+0xc0) to YYYY.MM.DD matching GetYear (0x00a63b00).
+// Decode Stellaris internal date ticks (CGameState+0xc0) to YYYY.MM.DD matching GetYear (0x00a68540).
 static inline void decode_stellaris_date(int32_t date_ticks, int32_t* out_y, int32_t* out_m, int32_t* out_d) {
     const int32_t raw_days = (date_ticks - kDateEpochTicks) / 24;
     int32_t year = raw_days / 360;
@@ -213,7 +213,7 @@ static inline void decode_stellaris_date(int32_t date_ticks, int32_t* out_y, int
     *out_d = 1 + (doy % 30);
 }
 
-// Count live non-null entries in CPlanet CEntityPool (0x0334d180). Called ONLY on main thread.
+// Count live non-null entries in CPlanet CEntityPool (0x0335a388). Called ONLY on main thread.
 static int32_t count_planet_pool_active() {
     if (!g_cfg.is_stellaris_exe || !g_cfg.exe_base) {
         return -1;
@@ -468,13 +468,17 @@ bool probe_core_init(const ProbeConfig& cfg) {
                g_fast_teb_tls ? 1 : 0,
                g_cfg.only_perf_run ? 1 : 0,
                g_cfg.skip_inner_hooks ? 1 : 0);
-    probe_logf("CPU: %s | physical=%u logical=%u l3_groups=%u cores_per_ccd=%u asymmetric_vcache=%d",
+    probe_logf("CPU: %s (vendor=%s amd=%d) | physical=%u logical=%u l3_groups=%u cores_per_ccd=%u asym=%d vcache_mask=0x%llx other_mask=0x%llx",
                g_topo.cpu_brand,
+               g_topo.cpu_vendor,
+               g_topo.is_amd_cpu ? 1 : 0,
                g_topo.physical_cores,
                g_topo.logical_processors,
                g_topo.l3_group_count,
                g_topo.cores_per_ccd,
-               g_topo.is_asymmetric_vcache ? 1 : 0);
+               g_topo.is_asymmetric_vcache ? 1 : 0,
+               static_cast<unsigned long long>(g_topo.vcache_ccd_mask),
+               static_cast<unsigned long long>(g_topo.other_ccd_mask));
 
     return g_tls_idx != TLS_OUT_OF_INDEXES;
 }
@@ -531,7 +535,7 @@ int probe_register_and_install_hook(
     e.flags      = flags;
     e.registered = true;
 
-    // Low-overhead outer-stage mode: skip installing the 4 per-entity inner hooks without patching target bytes
+    // Low-overhead outer-stage mode: skip installing the 5 per-entity inner hooks without patching target bytes
     if (g_cfg.skip_inner_hooks && (flags & kHookFlagInner)) {
         e.record.target_addr = target_addr;
         e.record.hook_id     = id;
@@ -685,7 +689,8 @@ bool probe_flush_json(const char* reason, bool allow_lock) {
 
     JsonWriter w{g_json_buf, sizeof(g_json_buf), 0};
     w.appendf("{\n");
-    w.appendf("  \"schema_version\": 2,\n");
+    w.appendf("  \"schema_version\": 3,\n");
+    w.appendf("  \"dll\": \"stellaris_probe\",\n");
     w.appendf("  \"pid\": %lu,\n", GetCurrentProcessId());
     w.appendf("  \"exe_base\": \"0x%016llx\",\n", static_cast<unsigned long long>(g_cfg.exe_base));
     w.appendf("  \"qpc_frequency_hz\": %lld,\n", static_cast<long long>(g_qpc_freq));
@@ -704,6 +709,7 @@ bool probe_flush_json(const char* reason, bool allow_lock) {
     w.appendf("  \"active_thread_slots\": %u,\n", nthreads);
     w.appendf("  \"shadow_stack_overflows\": %llu,\n", static_cast<unsigned long long>(total_overflows));
     w.appendf("  \"shadow_stack_stale_unwinds\": %llu,\n", static_cast<unsigned long long>(total_stale));
+    w.appendf("  \"opt_modules\": {},\n");
 
     // Verified live galaxy entity counts snapshot (captured on main thread in AdvanceTick/MonthlyUpdate)
     w.appendf("  \"galaxy_entities\": {\n");
@@ -727,11 +733,17 @@ bool probe_flush_json(const char* reason, bool allow_lock) {
     w.appendf("    \"cpu_brand\": ");
     w.append_escaped_str(g_topo.cpu_brand);
     w.appendf(",\n");
+    w.appendf("    \"cpu_vendor\": ");
+    w.append_escaped_str(g_topo.cpu_vendor);
+    w.appendf(",\n");
+    w.appendf("    \"is_amd_cpu\": %s,\n", g_topo.is_amd_cpu ? "true" : "false");
     w.appendf("    \"physical_cores\": %u,\n", g_topo.physical_cores);
     w.appendf("    \"logical_processors\": %u,\n", g_topo.logical_processors);
     w.appendf("    \"cores_per_ccd\": %u,\n", g_topo.cores_per_ccd);
     w.appendf("    \"l3_group_count\": %u,\n", g_topo.l3_group_count);
     w.appendf("    \"is_asymmetric_vcache\": %s,\n", g_topo.is_asymmetric_vcache ? "true" : "false");
+    w.appendf("    \"vcache_ccd_mask\": \"0x%llx\",\n", static_cast<unsigned long long>(g_topo.vcache_ccd_mask));
+    w.appendf("    \"other_ccd_mask\": \"0x%llx\",\n", static_cast<unsigned long long>(g_topo.other_ccd_mask));
     w.appendf("    \"l3_groups\": [\n");
     for (uint32_t i = 0; i < g_topo.l3_group_count; ++i) {
         const auto& lg = g_topo.l3_groups[i];

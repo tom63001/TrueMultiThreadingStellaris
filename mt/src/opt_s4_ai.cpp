@@ -24,7 +24,7 @@ namespace {
 // Audited Hook & Patch Verification Table (13 clean sites, 0 collisions)
 // ============================================================================
 // Verified against D:\SteamLibrary\steamapps\common\Stellaris\stellaris.exe
-// Corona Borealis v4.6.1 (25d2), ImageBase 0x140000000.
+// Corona Borealis v4.6.2 (9281), ImageBase 0x140000000.
 constexpr uint8_t kSigWorkerPopOrWait[12]        = { 0x48,0x89,0x5c,0x24,0x10,0x48,0x89,0x74,0x24,0x18,0x48,0x89 };
 constexpr uint8_t kSigAiFindSafePath[12]         = { 0x4c,0x89,0x4c,0x24,0x20,0x4c,0x89,0x44,0x24,0x18,0x48,0x89 };
 constexpr uint8_t kSigBypassCanCountryUse[12]    = { 0x48,0x89,0x5c,0x24,0x10,0x48,0x89,0x6c,0x24,0x18,0x48,0x89 };
@@ -35,14 +35,14 @@ constexpr uint8_t kSigAiFleetInsertSort[12]      = { 0x40,0x53,0x41,0x54,0x41,0x
 constexpr uint8_t kSigPlanetGetAvailJobSlots[12] = { 0x40,0x55,0x56,0x41,0x57,0x48,0x83,0xec,0x30,0x49,0x8b,0x00 };
 constexpr uint8_t kSigNPlanetJobsAvailPass[12]   = { 0x48,0x89,0x4c,0x24,0x08,0x53,0x55,0x56,0x57,0x41,0x54,0x41 };
 
-// S4A5c: 29-byte zero-skip code patch inside CEconomicUnit::SumCountry @ 0x017cb4f0..0x017cb50c
+// S4A5c: 29-byte zero-skip code patch inside CEconomicUnit::SumCountry @ 0x017d25c0..0x017d25dc
 // Vanilla (29B):
-//   0x017cb4f0: mov rcx, [r10+rsi+8]; lea r8, [rcx+r9*8]; mov rcx, [rbx+rdi]; mov rdx, [rcx];
+//   0x017d25c0: mov rcx, [r10+rsi+8]; lea r8, [rcx+r9*8]; mov rcx, [rbx+rdi]; mov rdx, [rcx];
 //               mov rcx, [rdx+rax*8]; lock xadd [r8], rcx; lea r9d, [r9+1]
 // Patched (29B):
-//   0x017cb4f0: mov rdx, [rbx+rdi]; mov rdx, [rdx]; mov rcx, [rdx+rax*8]; test rcx, rcx;
-//               je 0x017cb50d; mov r8, [r10+rsi+8]; lock add [r8+rax*8], rcx; nop dword [rax]
-// Leaves 0x017cb50d..0x017cb514 (inc rax; cmp rax, r11; jl 0x017cb4f0) untouched!
+//   0x017d25c0: mov rdx, [rbx+rdi]; mov rdx, [rdx]; mov rcx, [rdx+rax*8]; test rcx, rcx;
+//               je 0x017d25dd; mov r8, [r10+rsi+8]; lock add [r8+rax*8], rcx; nop dword [rax]
+// Leaves 0x017d25dd..0x017d25e4 (inc rax; cmp rax, r11; jl 0x017d25c0) untouched!
 constexpr uint8_t kSigSumCountryLoopPatch[29] = {
     0x49,0x8b,0x4c,0x32,0x08,
     0x4e,0x8d,0x04,0xc9,
@@ -203,7 +203,7 @@ struct S4AiBypassCache {
     uint8_t     slot_val[kBypassCacheCap]; // 0 = false, 1 = true
 };
 
-// Lazily allocated (~1.1 MB) ONLY on threads that actually call S4A2 (0x00cb6680)
+// Lazily allocated (~1.1 MB) ONLY on threads that actually call S4A2 (0x00cbd3f0)
 struct S4AiSafePathScratch {
     S4AiPathNode32 nodes[kMaxPathNodes];
     S4AiHeapEntry  heap_buf[kMaxPathNodes];
@@ -249,7 +249,7 @@ struct S4AiSafePathScratch {
     int32_t        heap_size       = 0;
 };
 
-// Lazily allocated (~960 KB) ONLY on threads that actually call S4A3 (0x00f7cb60 / 0x00f7d620)
+// Lazily allocated (~960 KB) ONLY on threads that actually call S4A3 (0x00f83cf0 / 0x00f847b0)
 struct S4AiFleetPathScratch {
     S4AiPathNode32 nodes[kMaxPathNodes];
     S4AiHeapEntry  heap_buf[kMaxPathNodes];
@@ -266,7 +266,7 @@ struct S4AiFleetPathScratch {
     // Resumable Dijkstra key & heap state
     bool           resumable_valid = false;
     bool           exhausted       = false;
-    uint8_t        res_variant     = 0;      // 0 = 0x00f7cb60, 1 = 0x00f7d620
+    uint8_t        res_variant     = 0;      // 0 = 0x00f83cf0, 1 = 0x00f847b0
     uint64_t       res_epoch       = 0;
     int32_t        res_num_sys     = 0;
     int32_t        res_src_idx     = -1;
@@ -528,7 +528,7 @@ inline int64_t clamp_mod_val(int64_t val, int32_t mod_id, const uint8_t* mod_def
 }
 
 // ============================================================================
-// S4A1: Clausewitz WorkerPopOrWait Sentinel Spin-Backoff Fix (0x01cfc500)
+// S4A1: Clausewitz WorkerPopOrWait Sentinel Spin-Backoff Fix (0x01d052a0)
 // ============================================================================
 uint8_t __fastcall detour_worker_pop_or_wait(uint8_t* worker, void** out_task) {
     if (!worker || !out_task) {
@@ -565,7 +565,7 @@ uint8_t __fastcall detour_worker_pop_or_wait(uint8_t* worker, void** out_task) {
         return 1u;
     }
 
-    // Shutdown check (exact match to 0x01cfc5a2..0x01cfc5c1)
+    // Shutdown check (exact match to 0x01d05342..0x01d05361)
     if (*worker_state == 2u) {
         g_s4a.fn_wake_workers(sq, 1u);
         InterlockedDecrement(active_searchers);
@@ -625,7 +625,7 @@ uint8_t __fastcall detour_worker_pop_or_wait(uint8_t* worker, void** out_task) {
         }
     }
 
-    // Standard decrement + re-check epilogue (exact match to 0x01cfc5c6..0x01cfc64c)
+    // Standard decrement + re-check epilogue (exact match to 0x01d05366..0x01d053ec)
     const LONG prev = InterlockedExchangeAdd(active_searchers, -1);
     if (prev == 1) {
         const uint32_t sr = *reinterpret_cast<const volatile uint32_t*>(shared_ring + s4_ai_rva::kRingReadIdxOff);
@@ -666,7 +666,7 @@ uint8_t __fastcall detour_worker_pop_or_wait(uint8_t* worker, void** out_task) {
 }
 
 // ============================================================================
-// S4A2b: CBypass::CanCountryUse Per-Thread UpdateAI Epoch Cache (0x006ef480)
+// S4A2b: CBypass::CanCountryUse Per-Thread UpdateAI Epoch Cache (0x006f11c0)
 // ============================================================================
 inline uint8_t bypass_can_use_cached(const void* bp, const void* country, S4AiThreadSlot* slot, bool in_ai, uint64_t ai_epoch) noexcept {
     S4AiThreadStats* const ts = slot ? &slot->stats : &g_s4a.overflow_stats;
@@ -719,7 +719,7 @@ uint8_t __fastcall detour_bypass_can_country_use(const void* bp, const void* cou
 }
 
 // ============================================================================
-// S4A2a: Resumable Dijkstra for AiFindSafePath (0x00cb6680)
+// S4A2a: Resumable Dijkstra for AiFindSafePath (0x00cbd3f0)
 // ============================================================================
 inline uint8_t safepath_get_node_state(S4AiSafePathScratch* sc, int32_t v) noexcept {
     return (sc->node_gen[v] == sc->cur_node_gen) ? sc->state[v] : 0u;
@@ -741,7 +741,7 @@ inline void safepath_relax_edge(
 
     const uint8_t st = safepath_get_node_state(sc, v_idx);
     if (st == 1u) {
-        // Already in open set: exact match to 0x00cb6c90..0x00cb6d75
+        // Already in open set: exact match to 0x00cbda00..0x00cbdae5
         if (cand_g < node_v->g_cost || (cand_g == node_v->g_cost && cand_h < node_v->hops)) {
             node_v->parent    = node_u;
             node_v->g_cost    = cand_g;
@@ -750,7 +750,7 @@ inline void safepath_relax_edge(
             heap.decrease_key(v_idx, cand_g);
         }
     } else if (st == 0u) {
-        // First discovery: exact match to 0x00cb6d7a..0x00cb6fe1
+        // First discovery: exact match to 0x00cbdaea..0x00cbdd51
         sc->node_gen[v_idx] = sc->cur_node_gen;
         sc->state[v_idx]    = 1u;
         node_v->sys_ptr     = sys_v;
@@ -864,7 +864,7 @@ void safepath_expand_node(
                     sc->state[v]    = 3u;
                     continue;
                 }
-                // Exact match to 0x00cb3f72: bypass edge cost is strictly 0 in AiFindSafePath
+                // Exact match to 0x00cbace2: bypass edge cost is strictly 0 in AiFindSafePath
                 safepath_relax_edge(sc, heap, u_idx, v, const_cast<uint8_t*>(sys_v), 0LL, 1);
             }
         }
@@ -1092,7 +1092,7 @@ int64_t* __fastcall detour_ai_find_safe_path(
 }
 
 // ============================================================================
-// S4A3: Generation-Stamped & Resumable Fleet Pathfinding (0x00f7cb60, 0x00f7d620)
+// S4A3: Generation-Stamped & Resumable Fleet Pathfinding (0x00f83cf0, 0x00f847b0)
 // ============================================================================
 inline uint8_t fleetpath_get_node_state(S4AiFleetPathScratch* sc, int32_t v) noexcept {
     return (sc->node_gen[v] == sc->cur_node_gen) ? sc->state[v] : 0u;
@@ -1106,7 +1106,7 @@ inline bool country_can_use_bypass_fleet(
     uint64_t        ai_epoch) noexcept
 {
     if (!country || !bp) return false;
-    // Exact match to 0x0081ff20: call bp->vt[+8](bp)
+    // Exact match to 0x008239b0: call bp->vt[+8](bp)
     const auto* vt = *reinterpret_cast<void* const* const*>(bp);
     const auto fn_valid = reinterpret_cast<uint8_t (__fastcall*)(const void*)>(vt[1]);
     if (fn_valid(bp) == 0u) return false;
@@ -1127,7 +1127,7 @@ inline int64_t calc_fleet_bypass_edge_cost(
     const uint8_t* sb_pool,
     const uint8_t* null_sb) noexcept
 {
-    // Exact match to 0x0085063e..0x00850659
+    // Exact match to 0x008541ee..0x00854209
     const uint8_t* const bp_type = *reinterpret_cast<const uint8_t* const*>(dst_bp + s4_ai_rva::kBypassTypePtrOff);
     int64_t cost = s4_ai_rva::kFixedPointOne;
     if (bp_type != nullptr) {
@@ -1136,7 +1136,7 @@ inline int64_t calc_fleet_bypass_edge_cost(
         cost = (static_cast<int64_t>(wu + wd) + 1LL) * s4_ai_rva::kFixedPointOne;
     }
 
-    // Exact match to 0x00f830b4..0x00f8315c (2x hazard multiplier when bit 2 of flags_1c == 0)
+    // Exact match to 0x00f8a244..0x00f8a2ec (2x hazard multiplier when bit 2 of flags_1c == 0)
     const uint32_t ctx_flags = *reinterpret_cast<const uint32_t*>(ctx_b + 0x1c);
     if (((ctx_flags >> 2) & 1u) == 0u) {
         const void*   country  = *reinterpret_cast<void* const*>(ctx_b + 0x08);
@@ -1146,7 +1146,7 @@ inline int64_t calc_fleet_bypass_edge_cost(
         }
     }
 
-    // Exact match to 0x00f83161..0x00f831bb (starbase cost bonus)
+    // Exact match to 0x00f8a2f1..0x00f8a34b (starbase cost bonus)
     const uint32_t sb_h = *reinterpret_cast<const uint32_t*>(sys_v + s4_ai_rva::kGalObjStarbaseHandleOff);
     const uint8_t* const sb = resolve_pool_obj<s4_ai_rva::kStarbaseHandleOff>(sb_pool, null_sb, sb_h);
     if (sb != nullptr) {
@@ -1463,7 +1463,7 @@ int64_t* fleet_find_path_impl(
                     : 0xFFFFFFFFu;
                 fast_items.push_back({ sh, cur->is_bypass });
             }
-            // 0x00f825b0 prepends while walking dst->src, so list order is src->dst (reverse of fast_items!)
+            // 0x00f89740 prepends while walking dst->src, so list order is src->dst (reverse of fast_items!)
             std::reverse(fast_items.begin(), fast_items.end());
         }
         int64_t van_cost = 0;
@@ -1520,7 +1520,7 @@ int64_t* __fastcall detour_fleet_path_alt(
 }
 
 // ============================================================================
-// S4A4: O(N) Distance-Key Precompute for AI Fleet Sort (0x00d38a70, 0x00d38970)
+// S4A4: O(N) Distance-Key Precompute for AI Fleet Sort (0x00d40030, 0x00d3ff30)
 // ============================================================================
 struct FleetSortKeyCtx {
     const uint8_t*   gal_pool;
@@ -1636,7 +1636,7 @@ void** __fastcall detour_ai_fleet_insert_sort(void** first, void** last, const v
 }
 
 // ============================================================================
-// S4A5: Planet Available Job Slots Hash Cache (0x00c3e020 + 0x00efcc90)
+// S4A5: Planet Available Job Slots Hash Cache (0x00c44b70 + 0x00f03f80)
 // ============================================================================
 void __fastcall detour_nplanetjobs_avail_pass(void* ctx) {
     S4AiThreadStats* const ts = get_thread_stats();
@@ -1657,7 +1657,7 @@ int64_t* __fastcall detour_planet_get_avail_job_slots(void* planet, int64_t* out
         return g_s4a.orig_planet_avail_jobs(planet, out_val, job);
     }
 
-    // Exact match to 0x00efcc99..0x00efccba -> 0x00efcebf (-100000LL sentinel!)
+    // Exact match to 0x00f03f89..0x00f03faa -> 0x00f041af (-100000LL sentinel!)
     const auto* const job_b = static_cast<const uint8_t*>(job);
     const auto* const vt = *reinterpret_cast<void* const* const*>(job_b);
     const auto fn_valid = reinterpret_cast<uint8_t (__fastcall*)(void*)>(vt[1]);
@@ -1751,7 +1751,7 @@ int64_t* __fastcall detour_planet_get_avail_job_slots(void* planet, int64_t* out
 
 // ============================================================================
 // S4A6: Cross-Phase CTrigger Devirtualizer & Iterative Evaluator
-//       (0x003dbbc0, 0x003dda40, 0x01af3a20)
+//       (0x003dc8a0, 0x003de720, 0x01afbe50)
 // ============================================================================
 inline uint32_t trig_vt_hash(uintptr_t vt) noexcept {
     return static_cast<uint32_t>(((vt >> 3) * 11400714819323198485ULL) >> 52) & kTrigTableMask;
@@ -1899,7 +1899,7 @@ uint8_t eval_trigger_iterative(
                 ++ts->trig_table_misses;
                 if (is_base) {
                     // Direct non-virtual base-class call to CTrigger::Evaluate (e.g.
-                    // CScopeTrigger::Evaluate 0x01af7430 calling base 0x003dbbc0):
+                    // CScopeTrigger::Evaluate 0x01aff860 calling base 0x003dc8a0):
                     // MUST call orig_trigger_eval, NEVER vt[2] (which would infinitely recurse)!
                     cur_res = g_s4a.orig_trigger_eval(cur, scope);
                 } else {
@@ -1986,7 +1986,7 @@ uint8_t eval_trigger_iterative(
                 continue;
             }
 
-            // kTrigKindScripted (0x01af9bf0)
+            // kTrigKindScripted (0x01b02060)
             const auto* const tb = static_cast<const uint8_t*>(cur);
             void* const inner = *reinterpret_cast<void* const*>(tb + s4_ai_rva::kTrigScriptedInnerOff);
             if (inner == nullptr) {
@@ -2196,7 +2196,7 @@ bool s4_ai_cpu_supports_avx2() noexcept {
 }
 
 int64_t s4_ai_fixed_mul_exact(int64_t a, int64_t b) noexcept {
-    // Exact bit-for-bit match to 0x00efcd17..0x00efce74 & 0x00f830da..0x00f8315a
+    // Exact bit-for-bit match to 0x00f04007..0x00f04164 & 0x00f8a26a..0x00f8a2ea
     constexpr uint64_t kOff = 0x00000000b504f333ULL;
     constexpr uint64_t kLim = 0x000000016a09e666ULL;
     if ((static_cast<uint64_t>(a) + kOff) <= kLim &&
@@ -2318,7 +2318,7 @@ void S4AiPlanetModCache::build(
         uint32_t slot = (static_cast<uint32_t>(k) * 2654435761u) & kTableMask;
         for (;;) {
             if (keys[slot] == k) {
-                // Exact match to 0x002d3f00: first occurrence wins!
+                // Exact match to 0x002d4bc0: first occurrence wins!
                 break;
             }
             if (keys[slot] == kEmptyKey) {
@@ -2374,7 +2374,7 @@ void S4AiMinHeap::decrease_key(int32_t node_idx, int64_t new_cost) noexcept {
 }
 
 int32_t S4AiMinHeap::pop_min() noexcept {
-    // Exact match to 0x00cb6990..0x00cb6aaa (including right-child preference on equal tie!)
+    // Exact match to 0x00cbd700..0x00cbd81a (including right-child preference on equal tie!)
     const int32_t last = --size;
     const S4AiHeapEntry top = data[0];
     data[0]    = data[last];
@@ -2690,8 +2690,8 @@ bool s4_ai_run_trigger_dispatch_selftest() {
         return 1u;
     };
     auto mock_scope_trig_eval = [](void* t, void* sc) -> uint8_t {
-        // Exact reproduction of 0x01af7430 (CScopeTrigger::Evaluate):
-        // overrides vt[2], switches scope, then calls base 0x003dbbc0 (is_direct_base_call=true)!
+        // Exact reproduction of 0x01aff860 (CScopeTrigger::Evaluate):
+        // overrides vt[2], switches scope, then calls base 0x003dc8a0 (is_direct_base_call=true)!
         ++s_ctx->scope_override_calls;
         if (s_ctx->scope_override_calls > 10) return 0u; // guard against infinite recursion
         int8_t sv = -1;

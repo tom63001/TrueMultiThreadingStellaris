@@ -14,7 +14,7 @@
 namespace mts {
 
 // ============================================================================
-// Verified 12-Byte Function Prologues (Stellaris Corona Borealis v4.6.1 / 25d2)
+// Verified 12-Byte Function Prologues (Stellaris Corona Borealis v4.6.2 / 9281)
 // ============================================================================
 namespace {
 
@@ -86,7 +86,7 @@ static inline int64_t read_qpc_i64() {
 int64_t ai_calc_hyperlane_travel_cost(int64_t raw_weight, int64_t base_cost_global, int64_t base_speed_global) {
     const int64_t base_c = base_cost_global + ai_rva::kFixedOne;
     if (base_speed_global == 0) {
-        // 0x008504e3: mov ecx, 0xffffffff (zero-extended 64-bit); lea rax, [rbx + rcx]
+        // 0x00854093: mov ecx, 0xffffffff (zero-extended 64-bit); lea rax, [rbx + rcx]
         return base_c + 0x00000000FFFFFFFFLL;
     }
     const uint64_t shifted = static_cast<uint64_t>(raw_weight) + 0x53e2d6238da3ULL;
@@ -1389,7 +1389,7 @@ static bool extract_country_bypass_edges(
         return true;
     }
 
-    // Confirm usable_bypasses is sorted (vanilla sorts in 0x00826c60); copy+sort only if somehow unsorted
+    // Confirm usable_bypasses is sorted (vanilla sorts in 0x0082a710); copy+sort only if somehow unsorted
     const uint32_t* sorted_ub = ub_data;
     std::vector<uint32_t> local_ub;
     if (!std::is_sorted(ub_data, ub_data + ub_cnt)) {
@@ -1543,7 +1543,7 @@ static CountryPortalSnapshot* get_or_build_country_snapshot(
 }
 
 static void gc_retired_snapshots_single_threaded() {
-    // Called ONLY on the single main thread at UpdateAI entry (zero workers inside 0x00838d70/9060/9640!)
+    // Called ONLY on the single main thread at UpdateAI entry (zero workers inside 0x0083c920/cc10/d1f0!)
     AcquireSRWLockExclusive(&g_ai.retire_lock);
     const bool had_any = !g_ai.retired_graphs.empty() || !g_ai.retired_country_snaps.empty();
     if (had_any) {
@@ -1562,9 +1562,9 @@ static void gc_retired_snapshots_single_threaded() {
 }
 
 enum class BypassQueryMode : uint8_t {
-    Weighted = 0, // 0x00838d70
-    Hops     = 1, // 0x00839060
-    AlwaysBp = 2  // 0x00839640
+    Weighted = 0, // 0x0083c920
+    Hops     = 1, // 0x0083cc10
+    AlwaysBp = 2  // 0x0083d1f0
 };
 
 static AiDistResult* handle_bypass_dist_query(
@@ -1582,7 +1582,7 @@ static AiDistResult* handle_bypass_dist_query(
     const auto* country = static_cast<const uint8_t*>(country_v);
     AiThreadCache* tc = get_or_alloc_ai_tls();
 
-    // Exact vanilla guard (0x00838d9c / 0x0083908c / 0x0083966c):
+    // Exact vanilla guard (0x0083c94c / 0x0083cc3c / 0x0083d21c):
     // If country->usable_bypasses.size == 0, immediately return {-100000, 0xFFFF}!
     if (*reinterpret_cast<const int32_t*>(country + ai_rva::kCountryUsableBpCnt) == 0) {
         out->dist = ai_rva::kUnreachableDist;

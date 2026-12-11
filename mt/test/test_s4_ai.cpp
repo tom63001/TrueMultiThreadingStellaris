@@ -197,7 +197,7 @@ void test_planet_mod_lookup_and_cache() {
 void test_heap_and_resumable_dijkstra() {
     std::printf("[Test 3] S4A2/S4A3 S4AiMinHeap & Resumable Dijkstra...\n");
 
-    // Verify exact right-child preference on equal-cost tie (0x00cb6a0e)
+    // Verify exact right-child preference on equal-cost tie (0x00cbd77e)
     mts::S4AiHeapEntry buf[16]{};
     int16_t pos[16]{};
     std::fill(std::begin(pos), std::end(pos), static_cast<int16_t>(-1));
@@ -208,8 +208,8 @@ void test_heap_and_resumable_dijkstra() {
     h.push(3, 90);
     check_cond(h.pop_min() == 0, "min-heap pops minimum element 0");
     // After popping 0, last element (3, cost=90) moved to root; left=(1,50), right=(2,50).
-    // Exact vanilla 0x00cb6a0e picks RIGHT child (2) on tie!
-    check_cond(h.data[0].idx == 2, "min-heap sift-down picks right child on exact tie (matches 0x00cb6a0e)");
+    // Exact vanilla 0x00cbd77e picks RIGHT child (2) on tie!
+    check_cond(h.data[0].idx == 2, "min-heap sift-down picks right child on exact tie (matches 0x00cbd77e)");
     check_cond(pos[2] == 0 && pos[3] == 2 && pos[1] == 1, "min-heap pos_map stays coherent after tie sift-down");
 
     // Random decrease_key + pop_min stress test
@@ -319,7 +319,7 @@ void test_scope_mask_decoder() {
     check_cond(!mts::s4_ai_decode_scope_mask_stub(pat_imm64, 5, &m), "reject truncated buffer");
 
     check_cond(mts::s4_ai_run_trigger_dispatch_selftest(),
-               "S4A6 iterative evaluator handles CScopeTrigger non-virtual base call (0x01af7430->0x003dbbc0) + AND/OR/Scripted with 0 recursion");
+               "S4A6 iterative evaluator handles CScopeTrigger non-virtual base call (0x01aff860->0x003dc8a0) + AND/OR/Scripted with 0 recursion");
 }
 
 // ============================================================================
@@ -432,7 +432,7 @@ void test_live_pe64_stellaris() {
     }
     check_cond(matched == tbl_cnt, "all 13/13 S4A hook/patch expected byte signatures match stellaris.exe");
 
-    // Verify untouched loop tail at 0x017cb50d..0x017cb514 immediately after our 29B SumCountry patch
+    // Verify untouched loop tail at 0x017d25dd..0x017d25e4 immediately after our 29B SumCountry patch
     const uint8_t* p_exp = nullptr;
     const uint8_t* p_pat = nullptr;
     size_t p_len = 0;
@@ -442,7 +442,7 @@ void test_live_pe64_stellaris() {
     const uint8_t expected_tail[8] = { 0x48, 0xff, 0xc0, 0x49, 0x3b, 0xc3, 0x7c, 0xdb };
     const bool tail_ok = rva_to_file_offset(nt, mts::s4_ai_rva::kSumCountryLoopPatch + 29u, fsz, &tail_off) &&
                          (std::memcmp(raw.data() + tail_off, expected_tail, sizeof(expected_tail)) == 0);
-    check_cond(tail_ok, "SumCountry untouched loop tail (0x017cb50d..0x017cb514: inc rax; cmp rax, r11; jl 0x017cb4f0) verified");
+    check_cond(tail_ok, "SumCountry untouched loop tail (0x017d25dd..0x017d25e4: inc rax; cmp rax, r11; jl 0x017d25c0) verified");
 
     // Run offline equivalent of S4A6 .rdata CTrigger vtable scanner on stellaris.exe
     const IMAGE_SECTION_HEADER* sec_text  = nullptr;

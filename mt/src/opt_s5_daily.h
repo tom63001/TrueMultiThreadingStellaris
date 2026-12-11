@@ -11,9 +11,9 @@ namespace mts {
 // ============================================================================
 // Stage 5 Module: Deep DailyUpdate Overhaul (MTS_OPT_S5_DAILY)
 // ============================================================================
-// Audited against stellaris.exe Corona Borealis v4.6.1 (25d2), ImageBase 0x140000000.
+// Audited against stellaris.exe Corona Borealis v4.6.2 (9281), ImageBase 0x140000000.
 // Driven by Post-Stage-4 200 Hz RIP X-Ray on mega_5000star_2700.sav where
-// DailyUpdate (0x002f8e00) remained the #1 bottleneck at 172.9 ms/day (54.5% of sim,
+// DailyUpdate (0x002f9ac0) remained the #1 bottleneck at 172.9 ms/day (54.5% of sim,
 // 52.8% strictly serial 0W) and mega_5000star_2200.sav early-game O(Countries*Systems)
 // sensor/cloak/access sweeps.
 //
@@ -21,43 +21,43 @@ namespace mts {
 // 27 detours + 1 2B dead-code patch, ZERO collisions with all 110 Stage 3A+3B+4 sites):
 //
 //   S5A (MTS_OPT_S5_DAILY_SERIAL) — Serial Planet / Fleet / Ship Fast-Skips & Dead Code:
-//     - S5A1 (0x00b9ac90): CDelayedEvents::DailyUpdate O(1) empty fast-skip (~99.9% empty)
-//     - S5A2 (0x00d7e220): DeadCode_ShipArr immediate return (pure stack VLA dead code)
-//     - S5A3 (0x00d77cf9): 2B patch (eb 5a) skipping 92B dead GetLeader+IsValid block
-//     - S5A4 (0x00d9f3a0): CFleet::SetShipsCloakVisible read-before-write + prefetch
-//     - S5A5 (0x00fb34d0): CCloakDetectComp::Update non-starbase non-detector fast-return
-//     - S5A6 (0x00db36a0): CShip::DailyRegen healthy/non-repairing/non-starving fast-skip
-//     - S5A7 (0x00a3fb80): ShouldRenderMidTick fast RDTSC gate (kills 3,204 QPC vcalls/d)
+//     - S5A1 (0x00ba0990): CDelayedEvents::DailyUpdate O(1) empty fast-skip (~99.9% empty)
+//     - S5A2 (0x00d85830): DeadCode_ShipArr immediate return (pure stack VLA dead code)
+//     - S5A3 (0x00d7f309): 2B patch (eb 5a) skipping 92B dead GetLeader+IsValid block
+//     - S5A4 (0x00da69c0): CFleet::SetShipsCloakVisible read-before-write + prefetch
+//     - S5A5 (0x00fba670): CCloakDetectComp::Update non-starbase non-detector fast-return
+//     - S5A6 (0x00dbacb0): CShip::DailyRegen healthy/non-repairing/non-starving fast-skip
+//     - S5A7 (0x00a44970): ShouldRenderMidTick fast RDTSC gate (kills 3,204 QPC vcalls/d)
 //
 //   S5B (MTS_OPT_S5_DAILY_SHIPSTATS) — Fused Ship Regen & Power/MaxHP Carry-Over:
-//     - S5B1 (0x00dd1a70): CShip::CalcRegenAll 3-in-1 fused single-pass + ShipSize cache
-//     - S5B2 (0x00baeba0): CShip::CalcPower single-pass Hull/Shield/Armor + TLS carry-over
-//     - S5B3 (0x00bb63a0): CShipDesign::CalcMaxHull instant ~3ns carry-over hit
-//     - S5B4 (0x00bb6c20): CShipDesign::CalcMaxShield instant ~3ns carry-over hit
-//     - S5B5 (0x00bb7610): CShipDesign::CalcMaxArmor instant ~3ns carry-over hit
+//     - S5B1 (0x00dd8ee0): CShip::CalcRegenAll 3-in-1 fused single-pass + ShipSize cache
+//     - S5B2 (0x00bb4aa0): CShip::CalcPower single-pass Hull/Shield/Armor + TLS carry-over
+//     - S5B3 (0x00bbc2a0): CShipDesign::CalcMaxHull instant ~3ns carry-over hit
+//     - S5B4 (0x00bbcb20): CShipDesign::CalcMaxShield instant ~3ns carry-over hit
+//     - S5B5 (0x00bbd510): CShipDesign::CalcMaxArmor instant ~3ns carry-over hit
 //
 //   S5C (MTS_OPT_S5_DAILY_FLEETPAR) — Fleet Parallel LPT + Duplicate Recalc Dedup:
-//     - S5C1 (0x0033c5a0): CModifierNodeManager::Update epoch tracker
-//     - S5C2 (0x0034a300): CFleet::DailyParWrapper LPT-bucketed CCD0 pool + main-thread
+//     - S5C1 (0x0033d380): CModifierNodeManager::Update epoch tracker
+//     - S5C2 (0x0034b2b0): CFleet::DailyParWrapper LPT-bucketed CCD0 pool + main-thread
 //                          participation + exact TLS orig_idx preservation
-//     - S5C3 (0x00d83ee0): CFleet::UpdateShipStats epoch-guarded skip of redundant 2nd
+//     - S5C3 (0x00d8b4f0): CFleet::UpdateShipStats epoch-guarded skip of redundant 2nd
 //                          CShip::RecalculateStats(ship, 0) immediately after D2 flush
 //
 //   S5D (MTS_OPT_S5_DAILY_MODIFIER) — Zero-RFO CModifier Merge/Clone + Leaf MarkDirty:
-//     - S5D1 (0x002c93b0): CModifier::AddModifier AVX2 + zero-RFO bit 29 + no std::rotate
-//     - S5D2 (0x002c8f30): CModifier::AddEntryUnscaled AVX2 + zero-RFO + direct append
-//     - S5D3 (0x002c9170): CModifier::AddEntryScaled AVX2 + zero-RFO + direct append
-//     - S5D4 (0x002d72a0): CModifier::CopyScaled single Reserve + branch-hoisted copy
-//     - S5D5 (0x002d7a10): CModifier::CloneChildren single Reserve + direct write
-//     - S5D6 (0x002d3380): CModifierNode::MarkDirtyEntry leaf fast-path (children == 0)
+//     - S5D1 (0x002ca070): CModifier::AddModifier AVX2 + zero-RFO bit 29 + no std::rotate
+//     - S5D2 (0x002c9bf0): CModifier::AddEntryUnscaled AVX2 + zero-RFO + direct append
+//     - S5D3 (0x002c9e30): CModifier::AddEntryScaled AVX2 + zero-RFO + direct append
+//     - S5D4 (0x002d7f60): CModifier::CopyScaled single Reserve + branch-hoisted copy
+//     - S5D5 (0x002d86d0): CModifier::CloneChildren single Reserve + direct write
+//     - S5D6 (0x002d4040): CModifierNode::MarkDirtyEntry leaf fast-path (children == 0)
 //
 //   S5E (MTS_OPT_S5_DAILY_SENSOR) — Sensor / Cloak / Access Galaxy-Once Overhaul:
-//     - S5E1a-d (0x00348d00, 0x00bfaa30, 0x00bfb480, 0x00bfbc90):
+//     - S5E1a-d (0x00349cb0, 0x00c01580, 0x00c01fd0, 0x00c027e0):
 //         CCloakDetection dirty-tracked O(1) unchanged skip + sparse non-zero merge
-//     - S5E2a-b (0x00361c80, 0x007e3180):
-//         Pass2 exact-once parallel 0x00641650 (zero thundering herd) + single-pass
+//     - S5E2a-b (0x00362c30, 0x007e5d90):
+//         Pass2 exact-once parallel 0x00642ad0 (zero thundering herd) + single-pass
 //         galaxy fleet CSR + AVX2 vis>=3 scan
-//     - S5E3 (0x00361e50):
+//     - S5E3 (0x00362e00):
 //         Pass4 160 KB L2-resident SysSnap[] + SnapFleet[] + lazy cloak-detect
 //
 // Env toggles:
@@ -77,7 +77,7 @@ namespace s5_daily_rva {
 // S5A: Serial Fast-Skips & Dead Code
 inline constexpr uint32_t kDelayedEventsDaily         = 0x00ba0990u; // S5A1 detour
 inline constexpr uint32_t kDeadCodeShipArr            = 0x00d85830u; // S5A2 detour
-inline constexpr uint32_t kDeadCodeGetLeaderPatch     = 0x00d7f309u; // S5A3 2B patch (eb 5a -> 0x00d77d55)
+inline constexpr uint32_t kDeadCodeGetLeaderPatch     = 0x00d7f309u; // S5A3 2B patch (eb 5a -> 0x00d7f365)
 inline constexpr uint32_t kFleetSetShipsCloakVis      = 0x00da69c0u; // S5A4 detour
 inline constexpr uint32_t kCloakDetectCompUpdate      = 0x00fba670u; // S5A5 detour
 inline constexpr uint32_t kShipDailyRegen             = 0x00dbacb0u; // S5A6 detour
@@ -117,7 +117,7 @@ inline constexpr uint32_t kLoggerSingletonGetter      = 0x01d0b8e0u;
 inline constexpr uint32_t kTlsSlotGetter              = 0x01d0aac0u;
 inline constexpr uint32_t kCrtFree                    = 0x021ecddcu;
 inline constexpr uint32_t kShipRecalcStats            = 0x00dd9060u; // hooked by D2
-inline constexpr uint32_t kShipRecalcCalcPowerRet     = 0x00dd90acu; // return addr in 0x00dd1bf0 after call 0x00baeba0
+inline constexpr uint32_t kShipRecalcCalcPowerRet     = 0x00dd90acu; // return addr in 0x00dd9060 after call 0x00bb4aa0
 inline constexpr uint32_t kFleetDailyUpdateParallel   = 0x00d7ee40u;
 inline constexpr uint32_t kShipDesignGetSize          = 0x003b02f0u;
 inline constexpr uint32_t kFleetGetHomeDist           = 0x00d85940u;
@@ -167,13 +167,13 @@ inline constexpr uint32_t kNullShipPtr                = 0x033587a8u;
 inline constexpr uint32_t kStarbasePoolPtr            = 0x0335a338u;
 inline constexpr uint32_t kNullStarbasePtr            = 0x03357f10u;
 inline constexpr uint32_t kModDefsTablePtr            = 0x02a42d50u;
-inline constexpr uint32_t kModNodeManagerPtr          = 0x03359b78u; // verified via 0x002d33c3+7+0x30795a6 = 0x0334c970
-inline constexpr uint32_t kParallelForGuardFlag       = 0x02a42688u; // 0x0034a333+7+0x26eb34e
-inline constexpr uint32_t kTaskNumThreads             = 0x02a35844u; // actually g_TicksPerTurn (0x017615b5); kept as alias
-inline constexpr uint32_t kPdxTaskPoolPtr             = 0x0384a800u; // CPdxTaskPool* (worker count at +0x6c8, verified 0x003555d9)
+inline constexpr uint32_t kModNodeManagerPtr          = 0x03359b78u; // verified via 0x002d4083+7+0x3085aee = 0x03359b78
+inline constexpr uint32_t kParallelForGuardFlag       = 0x02a42688u; // 0x0034b2d8+7+0x26f73a9 (set @ 0x0034b2e3)
+inline constexpr uint32_t kTaskNumThreads             = 0x02a35844u; // actually g_TicksPerTurn (0x0034b2d2); kept as alias
+inline constexpr uint32_t kPdxTaskPoolPtr             = 0x0384a800u; // CPdxTaskPool* (worker count at +0x6c8, verified 0x0034b2ea)
 inline constexpr uint32_t kPdxTaskPoolWorkersOff      = 0x6c8u;      // int32_t worker threads (>0 => parallel enabled)
-inline constexpr uint32_t kLoggerSingletonObj         = 0x02adc1d0u; // 0x01d02bd0+7+0xdcc519
-inline constexpr uint32_t kEmptyStrObj                = 0x02a357b0u; // 0x002d7a53+7+0x2750d56
+inline constexpr uint32_t kLoggerSingletonObj         = 0x02adc1d0u; // 0x01d0b900+7+0xdd08c9
+inline constexpr uint32_t kEmptyStrObj                = 0x02a357b0u; // 0x002d8713+7+0x275d096
 inline constexpr uint32_t kGlobalFowOffFlag           = 0x02a431fcu; // non-zero disables fog of war
 inline constexpr uint32_t kGlobalFowModeInt           = 0x0335acdcu; // == 1 in Pass4
 inline constexpr uint32_t kGlobalAiObserveFlag        = 0x02a431f3u;
@@ -188,7 +188,7 @@ inline constexpr uint32_t kShipHullTier3Global        = 0x03396810u;
 inline constexpr uint32_t kRoleHullModTable           = 0x02a44d04u;
 inline constexpr uint32_t kRoleArmorModTable          = 0x02a44d40u;
 inline constexpr uint32_t kRoleShieldModTable         = 0x02a44d7cu;
-inline constexpr uint32_t kCloakAlliesArrVtable       = 0x025835b0u; // 0x00bfaa9c+7+0x197d6a5
+inline constexpr uint32_t kCloakAlliesArrVtable       = 0x025835b0u; // 0x00c015ec+7+0x1981fbd
 
 // Audited struct offsets
 inline constexpr size_t   kPoolSlotsOff               = 0x18u;

@@ -29,11 +29,20 @@ Delete `version.dll` and `stellaris_mt.ini` (and optional `stellaris_mt.log`) fr
 - **Environment variables ALWAYS win over `stellaris_mt.ini`.** Any `MTS_*` variable already present in the process environment is never overwritten by `stellaris_mt.ini`.
 - **Zero-overhead pass-through default:** If `stellaris_mt.ini` is not present beside `version.dll` and no `MTS_*` environment variables are set, no hooks or patches are installed.
 - **Strict version guard:** Every hook and in-place patch verifies exact x64 machine-code signatures against Stellaris v4.6.2 (`9281`) before patching. On a different game version, mismatched signatures safely refuse to patch instead of crashing.
-- **Bit-exactness verified:** Validated on Stellaris v4.6.1 with **100.000% SHA-256 bit-identical** `debug_dumpgamestate` parity on 30-day test saves (`674,562/674,562` lines, `0` diffs), **46.8M+ live shadow-verify checks with 0 mismatches** across all **153 verified hook/patch sites** (11 optimization modules: Stages 3A+3B+4+5+6+6.5, plus 1 IAT hook), full 20-year (`2200 -> 2220`, 72,018 ticks) crash-free stability, and exact entity parity on late-game 5,000-star Year-2700 galaxies.
+- **Bit-exactness verified:** Validated on Stellaris **v4.6.2 (`9281`)** with **100.000% SHA-256 bit-identical** `debug_dumpgamestate` parity on 30-day test saves (`9,529,518 bytes`, `0` diffs; `3,846,550` live shadow checks, `0` mismatches) and an 80-year continuous 5,000-star stability run (`2220 -> 2300`, `0` crashes, flat `PeakWS = 5,268 MB`); previously validated on **v4.6.1 (`25d2`)** (`674,562/674,562` lines, `0` diffs; **`149.7M+` live modded shadow checks with `0` mismatches** across all **153 verified hook/patch sites**, 11 optimization modules Stages 3A–6.5 + 1 IAT hook) and 20-year (`2200 -> 2220`, 72,018 ticks) crash-free stability.
 
 ---
 
-## Verified Performance Highlights (5,000-Star Year-2700 Save, Ryzen 7 5800X3D, `MTS_SMT_THREADS=12`)
+## Verified Performance Highlights (Ryzen 7 5800X3D, `MTS_SMT_THREADS=12`)
+
+### Stellaris v4.6.2 (`9281`) — 5,000-Star Year-2300 Live Galaxy (`tpt=1`, visible D3D11)
+
+| Metric (`2300.01.01 -> 2301.01.02`, `360d`, `tpt=1`) | Vanilla v4.6.2 | Full MT (Stage 3A–6.5, Smart 30Hz) | Speedup |
+|---|---:|---:|---:|
+| **Save Load** | `483.42 s` (`8m 03s`) | **`41.61 s`** | **`11.62×` faster** |
+| **1-Year Live Sim (`360d`)** | `371.70 s` (`6m 11.7s`) | **`111.68 s` (`1m 51.7s`)** | **`3.33×` faster (`310.2 ms/day`)** |
+
+### Stellaris v4.6.1 (`25d2`) Historical Deep-Dive — 5,000-Star Year-2700 Save (`53,678` ships)
 
 | Configuration | Save Load | 1-Year Sim (`360d`) | Speedup vs Vanilla `tpt=1` |
 |---|---:|---:|---:|

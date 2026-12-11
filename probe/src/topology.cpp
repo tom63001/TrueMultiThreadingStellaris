@@ -13,6 +13,20 @@ static uint32_t popcount64(uint64_t v) {
     return static_cast<uint32_t>(__popcnt64(v));
 }
 
+static void query_cpu_vendor(char out[16], bool* out_is_amd) {
+    std::memset(out, 0, 16);
+    int regs[4] = {};
+    __cpuid(regs, 0);
+    // Vendor string order in CPUID leaf 0: EBX, EDX, ECX
+    std::memcpy(out + 0, &regs[1], 4);
+    std::memcpy(out + 4, &regs[3], 4);
+    std::memcpy(out + 8, &regs[2], 4);
+    out[12] = '\0';
+    if (out_is_amd) {
+        *out_is_amd = (std::strcmp(out, "AuthenticAMD") == 0);
+    }
+}
+
 static void query_cpu_brand(char out[64]) {
     std::memset(out, 0, 64);
     int regs[4] = {};
@@ -47,6 +61,7 @@ struct CoreRecord {
 
 CpuTopologyInfo query_cpu_topology() {
     CpuTopologyInfo info{};
+    query_cpu_vendor(info.cpu_vendor, &info.is_amd_cpu);
     query_cpu_brand(info.cpu_brand);
 
     // 1. Enumerate physical cores (RelationProcessorCore)
@@ -127,21 +142,40 @@ CpuTopologyInfo query_cpu_topology() {
     if (info.l3_group_count > 0) {
         info.cores_per_ccd = info.l3_groups[0].physical_cores;
         uint64_t first_sz  = info.l3_groups[0].l3_size_bytes;
+        uint32_t best_idx  = 0;
+        uint64_t best_sz   = first_sz;
         for (uint32_t i = 1; i < info.l3_group_count; ++i) {
             if (info.l3_groups[i].l3_size_bytes != first_sz) {
                 info.is_asymmetric_vcache = true;
             }
+            if (info.l3_groups[i].l3_size_bytes > best_sz) {
+                best_sz  = info.l3_groups[i].l3_size_bytes;
+                best_idx = i;
+            }
+        }
+        info.vcache_ccd_mask = info.l3_groups[best_idx].logical_mask;
+        info.other_ccd_mask  = 0;
+        for (uint32_t i = 0; i < info.l3_group_count; ++i) {
+            if (i != best_idx) {
+                info.other_ccd_mask |= info.l3_groups[i].logical_mask;
+            }
         }
     } else {
         info.cores_per_ccd = info.physical_cores;
+        if (info.logical_processors > 0 && info.logical_processors < 64) {
+            info.vcache_ccd_mask = (1ULL << info.logical_processors) - 1ULL;
+        } else {
+            info.vcache_ccd_mask = ~0ULL;
+        }
+        info.other_ccd_mask = 0;
     }
 
     return info;
 }
 
-// Verified RVAs for Stellaris v4.6.1 (25d2):
-//   0x0383c4b0 : CPdxTaskPool* g_TaskPool
-//   0x02a35708 : uint8_t       g_EnableTaskThreads
+// Verified RVAs for Stellaris v4.6.2 (9281):
+//   0x0384a800 : CPdxTaskPool* g_TaskPool
+//   0x02a42708 : uint8_t       g_EnableTaskThreads
 //   CPdxTaskPool worker counts:
 //     +0x3c8 : AboveNormal workers (prio 2)
 //     +0x6c8 : Normal workers      (prio 1)
@@ -152,10 +186,10 @@ StellarisPoolInfo query_stellaris_pool(uintptr_t exe_base) {
         return out;
     }
 
-    const volatile uint8_t* enable_ptr = reinterpret_cast<const volatile uint8_t*>(exe_base + 0x02a35708ULL);
+    const volatile uint8_t* enable_ptr = reinterpret_cast<const volatile uint8_t*>(exe_base + 0x02a42708ULL);
     out.enable_task_threads = (*enable_ptr != 0);
 
-    const volatile uintptr_t* pool_slot = reinterpret_cast<const volatile uintptr_t*>(exe_base + 0x0383c4b0ULL);
+    const volatile uintptr_t* pool_slot = reinterpret_cast<const volatile uintptr_t*>(exe_base + 0x0384a800ULL);
     uintptr_t pool = *pool_slot;
     if (pool > 0x10000ULL) {
         out.pool_initialized         = true;

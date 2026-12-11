@@ -11,7 +11,7 @@ namespace mts {
 
 namespace {
 
-// Verified Stellaris v4.6.1 (25d2) PE TLS & CGameState / CEntityPool offsets
+// Verified Stellaris v4.6.2 (9281) PE TLS & CGameState / CEntityPool offsets
 constexpr uintptr_t kExeTlsIndexRva      = 0x0334f560ULL;
 constexpr uintptr_t kTlsSThreadInfoInit  = 0x10630ULL;
 constexpr uintptr_t kTlsSThreadInfoMain  = 0x10648ULL;

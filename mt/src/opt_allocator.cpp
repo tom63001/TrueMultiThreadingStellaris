@@ -14,7 +14,7 @@ namespace mts {
 namespace {
 
 // ============================================================================
-// Audited Stellaris v4.6.1 (25d2) Hook Specification Table (7 targets)
+// Audited Stellaris v4.6.2 (9281) Hook Specification Table (7 targets)
 // ============================================================================
 // Ordered strictly consumers-first, then producers, then aligned pair.
 // Format matches mt/verify_all.py Pattern A for automatic static verification.
@@ -28,13 +28,13 @@ constexpr AllocatorHookSpec kAllocatorHooks[] = {
     { "_aligned_malloc",    0x02209fc4, {0x48,0x89,0x5c,0x24,0x08,0x57,0x48,0x83,0xec,0x20,0x33,0xdb}, 12 },
 };
 
-// Exact 5-byte null-check fast-return prefix immediately preceding _free_base+5 (0x0221699c):
-//   0x0221699c: 48 85 c9   test rcx, rcx
-//   0x0221699f: 74 37      je   0x022169d8 (ret)
+// Exact 5-byte null-check fast-return prefix immediately preceding _free_base+5 (0x02220cdc):
+//   0x02220cdc: 48 85 c9   test rcx, rcx
+//   0x02220cdf: 74 37      je   0x02220d18 (ret)
 constexpr uint8_t kFreeBaseNullPrefix[5] = { 0x48, 0x85, 0xc9, 0x74, 0x37 };
 
-// MSVC UCRT _HEAP_MAXREQ = (size_t)-0x20 (verified in _malloc_base 0x02216ac5,
-// _calloc_base 0x022169ef, _realloc_base 0x0221947b).
+// MSVC UCRT _HEAP_MAXREQ = (size_t)-0x20 (verified in _malloc_base 0x02220e05,
+// _calloc_base 0x02220d2f, _realloc_base 0x022237bb).
 constexpr size_t kMsvcHeapMaxReq = static_cast<size_t>(-0x20);
 
 // ============================================================================
@@ -218,7 +218,7 @@ static void* __cdecl hk_aligned_malloc(size_t size, size_t alignment) noexcept {
     if (!g_aligned_hooks_active.load(std::memory_order_acquire)) {
         return g_orig_aligned_malloc(size, alignment);
     }
-    // Validate alignment identically to MSVC _aligned_malloc (0x021ffc90..0x021ffc9c):
+    // Validate alignment identically to MSVC _aligned_malloc (0x02209fd0..0x02209fdc):
     // must be non-zero power of 2; invalid alignment forwards to orig (sets EINVAL + invalid_param).
     if (alignment == 0 || (alignment & (alignment - 1)) != 0) {
         return g_orig_aligned_malloc(size, alignment);

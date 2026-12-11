@@ -37,7 +37,7 @@ static inline double now_ms() {
     return static_cast<double>(t.QuadPart) * 1000.0 / static_cast<double>(freq.QuadPart);
 }
 
-// Reference single-pair Dijkstra matching vanilla 0x0083e140 / 0x0083ec10 exactly.
+// Reference single-pair Dijkstra matching vanilla 0x00841cf0 / 0x008427c0 exactly.
 mts::AiDistResult reference_dijkstra(
     const mts::AiHyperlaneGraphInput&             hgraph,
     const std::vector<mts::AiDirectedBypassEdge>& bypasses,
@@ -164,13 +164,13 @@ void test1_pe_signatures() {
 }
 
 void test2_fixed_point_costs() {
-    std::printf("[Test 2] Verifying exact 0x00850490 hyperlane & bypass cost arithmetic...\n");
+    std::printf("[Test 2] Verifying exact 0x00854040 hyperlane & bypass cost arithmetic...\n");
     // Normal range: base_cost = 1500000 (15.0), speed = 100000 (1.0), raw_weight = 800000 (8.0)
     // cost = (1500000 + 100000) + (800000 * 100000) / 100000 = 2400000
     check_cond(mts::ai_calc_hyperlane_travel_cost(800000LL, 1500000LL, 100000LL) == 2400000LL, "normal hyperlane cost");
     // Fractional speed = 120000 (1.2), raw = 900000 (9.0): 1600000 + 750000 = 2350000
     check_cond(mts::ai_calc_hyperlane_travel_cost(900000LL, 1500000LL, 120000LL) == 2350000LL, "fractional speed cost");
-    // Speed == 0 branch (0x008504e3): base_c + 0xFFFFFFFF
+    // Speed == 0 branch (0x00854093): base_c + 0xFFFFFFFF
     check_cond(mts::ai_calc_hyperlane_travel_cost(500000LL, 100000LL, 0LL) == 200000LL + 0xFFFFFFFFLL, "zero speed branch");
     // Bypass cost: windup=10, winddown=5 -> (15 + 1) * 100000 = 1600000
     check_cond(mts::ai_calc_bypass_travel_cost(10, 5) == 1600000LL, "bypass windup+winddown cost");
@@ -489,7 +489,7 @@ void test5_mega5000_benchmark_and_verify() {
     }
     const double tf1 = now_ms();
 
-    // Benchmark 0x00d177a0 workload: 100 targets x 100 fleets = 10,000 weighted queries
+    // Benchmark 0x00d1ed60 workload: 100 targets x 100 fleets = 10,000 weighted queries
     const double tw0 = now_ms();
     volatile int64_t sink = 0;
     for (int t = 0; t < 100; ++t) {

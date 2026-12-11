@@ -169,9 +169,9 @@ CpuTopologyInfo query_cpu_topology() {
     return info;
 }
 
-// Verified RVAs for Stellaris v4.6.1 (25d2):
-//   0x0383c4b0 : CPdxTaskPool* g_TaskPool
-//   0x02a35708 : uint8_t       g_EnableTaskThreads
+// Verified RVAs for Stellaris v4.6.2 (9281):
+//   0x0384a800 : CPdxTaskPool* g_TaskPool
+//   0x02a42708 : uint8_t       g_EnableTaskThreads
 //   CPdxTaskPool worker counts:
 //     +0x3c8 : AboveNormal workers (prio 2)
 //     +0x6c8 : Normal workers      (prio 1)

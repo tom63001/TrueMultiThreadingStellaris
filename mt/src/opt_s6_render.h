@@ -11,12 +11,12 @@ namespace mts {
 // ============================================================================
 // Stage 6 + Stage 6.5 Render Pipeline & Interactive Smoothness Module
 // (MTS_OPT_S6_RENDER)
-// Target binary: Stellaris Corona Borealis v4.6.1 (25d2), ImageBase 0x140000000
+// Target binary: Stellaris Corona Borealis v4.6.2 (9281), ImageBase 0x140000000
 //
 // Strictly visual/UI/input pipeline optimizations — ZERO simulation state mutations:
 //   S6R1 / S6R1v3 (MTS_OPT_S6_RENDER_GUI + MTS_OPT_S6_RENDER_GUITREE):
-//     CGuiGraphics::CollectRenderObjects (0x01dc2d40) + 5 O(1) CGuiObject tree hooks
-//     (0x01ddfa60, 0x01ddfb40, 0x01ddfbc0, 0x01ddfc20, 0x01ddfc70):
+//     CGuiGraphics::CollectRenderObjects (0x01dcbca0) + 5 O(1) CGuiObject tree hooks
+//     (0x01de8a30, 0x01de8b10, 0x01de8b90, 0x01de8bf0, 0x01de8c40):
 //     Per-Parent Direct-Sibling Mirror: mirrors ONLY giant sibling containers (>=256 direct
 //     children, never the churning HUD root &gui_gfx->0xc0) with inline zero-extra-pass
 //     capture, O(1) 1-cache-line direct-parent invalidation (zero HUD-churn invalidations,
@@ -25,34 +25,34 @@ namespace mts {
 //     thread, re-entrancy epoch guard, devirtualized IsVisible/AreChildrenVisible/
 //     ShouldRender/PreCollect, hoisted mouse transform, and inline PushBack.
 //   S6R2a (MTS_OPT_S6_RENDER_CULLICONS):
-//     CMapIconManager::CullIcons (0x017742b0) persistent scratch reuse (eliminates
+//     CMapIconManager::CullIcons (0x0177b450) persistent scratch reuse (eliminates
 //     per-frame 4MB alloc+zero+free), single-pass 5-group bucketing (skips all 1000+
 //     grp==5 GalacticObjMapIcons in 1 call), 20B HotClusterBox L1-dense AABB overlap,
-//     and skips proven no-op singleton ApplyCluster (0x01772de0) 4KB __chkstk calls.
+//     and skips proven no-op singleton ApplyCluster (0x01779f80) 4KB __chkstk calls.
 //   S6R2b (MTS_OPT_S6_RENDER_MAPICONS):
-//     CMapIconManager::Update (0x017739b0) minimized skip (with instant 1-frame restore)
+//     CMapIconManager::Update (0x0177ab50) minimized skip (with instant 1-frame restore)
 //     and optional stationary Galaxy-View fast-forward throttling when MTS_RENDER_FAST_HZ>=0.
 //   S6R3 / S6R3b-v2 (MTS_OPT_S6_RENDER_INPUT):
-//     CGui::HandleInput (0x01dc63c0) minimized + idle-MidTickRender fast return, instant
+//     CGui::HandleInput (0x01dcf320) minimized + idle-MidTickRender fast return, instant
 //     event-driven native FPS wake on events->count > 0 (incl. WM_MOUSEWHEEL!), AND
-//     8-thread parallel read-only pre-filter in 0x01dc6a2e..0x01dc6a9b over 176k widgets
+//     8-thread parallel read-only pre-filter in 0x01dcf98e..0x01dcf9fb over 176k widgets
 //     (96.3% hidden/disabled -> 8-10x faster interactive frames!).
 //   S6R4 (MTS_OPT_S6_RENDER_DBLCLICK):
-//     IAT hook on USER32.dll!GetDoubleClickTime (0x023f2fb8) caching for 5s via
+//     IAT hook on USER32.dll!GetDoubleClickTime (0x023fdfb8) caching for 5s via
 //     1-cycle user-mode GetTickCount64().
 //   S6R5 (MTS_OPT_S6_RENDER_PACE):
-//     CApplication::UpdateOneFrame (0x01c05f50) + CInGameIdler::Render (0x00a363a0) +
-//     zero-hook MidTick pre-gate callback registered into opt_s5_daily (0x00a3fb80) &
-//     opt_scheduler (0x002e76d0) eliminating 200k+ wasted MidTickRender entries; window-
+//     CApplication::UpdateOneFrame (0x01c0e8c0) + CInGameIdler::Render (0x00a3b140) +
+//     zero-hook MidTick pre-gate callback registered into opt_s5_daily (0x00a44970) &
+//     opt_scheduler (0x002e8390) eliminating 200k+ wasted MidTickRender entries; window-
 //     scoped 16ms-throttled input detection (zero false background desktop wakeups and
 //     zero win32u syscall overhead!).
 //   S6R6 (MTS_OPT_S6_RENDER_GALICONS):
-//     CMapIconManager::UpdateGalacticObjIcons (0x01776a70) + UpdateIconArray (0x01778b40):
+//     CMapIconManager::UpdateGalacticObjIcons (0x0177dc10) + UpdateIconArray (0x0177fce0):
 //     instant 2ns return in Solar System View when empty, O(N) all_icons compaction on
 //     solar-system entry (kills ~80ms O(N^2) 12.5M-op freeze -> ~15us!), and off-screen
-//     viewport gating for 0x01790910/0x01790990 with frame-1 refresh flag on re-entry.
+//     viewport gating for 0x01797ab0/0x01797b30 with frame-1 refresh flag on re-entry.
 //   S6R7 (MTS_RENDER_SMOOTH_INTERACT):
-//     CInGameIdler::UpdateTickSpeed (0x00a3fc10): during an active zoom/pan/system-entry
+//     CInGameIdler::UpdateTickSpeed (0x00a44a00): during an active zoom/pan/system-entry
 //     burst (SP only, speed >= 3, !paused), enforces >=1 rendered frame & smooth tick
 //     budget (~50ms) so zoom/system-entry stays 60+ FPS with zero dropped ticks, 100%
 //     determinism, and 0 overhead 400ms after interaction stops.
@@ -106,13 +106,13 @@ constexpr uint32_t kPdxTaskPoolPtr        = 0x0384a800u; // CPdxTaskPool* (worke
 constexpr uint32_t kGameStatePtr          = 0x03359b98u; // CGameState* (+0x24 int32 num_players)
 constexpr uint32_t kGraphicsPtr           = 0x0339b050u; // CGraphics* (+0x90 uint8_t is_window_active)
 constexpr uint32_t kInGameIdlerPtr        = 0x0335a3d8u; // CInGameIdler*
-constexpr uint32_t kInMidTickRenderFlag   = 0x02a35848u; // uint8_t saved/set 1 in MidTickRender (0x002e77d0)
-constexpr uint32_t kInMidTickRenderFlag2  = 0x02a359c0u; // uint8_t saved/set 1 in MidTickRender (0x002e77f4)
-constexpr uint32_t kSdlVideoDevicePtr     = 0x02b21568u; // SDL_VideoDevice* (verified via 0x01f8ddf0)
-constexpr uint32_t kSdlDevWindowsOff      = 0x308u;      // SDL_Window* head (verified 0x01f64c43)
+constexpr uint32_t kInMidTickRenderFlag   = 0x02a35848u; // uint8_t saved/set 1 in MidTickRender (0x002e8490)
+constexpr uint32_t kInMidTickRenderFlag2  = 0x02a359c0u; // uint8_t saved/set 1 in MidTickRender (0x002e84b4)
+constexpr uint32_t kSdlVideoDevicePtr     = 0x02b21568u; // SDL_VideoDevice* (verified via 0x01f98130)
+constexpr uint32_t kSdlDevWindowsOff      = 0x308u;      // SDL_Window* head (verified 0x01f6ef83)
 constexpr uint32_t kSdlWinFlagsOff        = 0x40u;       // uint32_t SDL_WindowFlags (0x40 = SDL_WINDOW_MINIMIZED)
-constexpr uint32_t kSdlWinDriverDataOff   = 0xd8u;       // SDL_WindowData* (verified 0x01f64c50)
-constexpr uint32_t kSdlWinDataHwndOff     = 0x08u;       // HWND (verified 0x01f64c5c)
+constexpr uint32_t kSdlWinDriverDataOff   = 0xd8u;       // SDL_WindowData* (verified 0x01f6ef90)
+constexpr uint32_t kSdlWinDataHwndOff     = 0x08u;       // HWND (verified 0x01f6ef9c)
 
 // Verified CInGameIdler struct offsets
 constexpr uint32_t kIdlerCamVpOff         = 0x298u;      // float[16] (64B VP matrix)
@@ -214,8 +214,8 @@ struct S6CullIconsScratch {
 };
 
 struct S6CullIconsCallbacks {
-    uintptr_t fn_should_cull_fast = 0; // 0x0179a1d0 (movzx eax, [rcx+0x10])
-    uintptr_t fn_gal_group_fast   = 0; // 0x002c6fc0 (mov eax, 5)
+    uintptr_t fn_should_cull_fast = 0; // 0x017a1370 (movzx eax, [rcx+0x10])
+    uintptr_t fn_gal_group_fast   = 0; // 0x002c7c80 (mov eax, 5)
     void (__fastcall* apply_cluster)(S6IconCluster*) = nullptr;
 };
 
@@ -236,15 +236,15 @@ void s6_cull_icons_core(
 
 // S6R1 callbacks & metrics for unit testing without live exe_base
 struct S6GuiCollectCallbacks {
-    uintptr_t   fn_is_visible       = 0; // 0x00fcc600 -> byte[0xb9]
-    uintptr_t   fn_children_vis     = 0; // 0x00fcc4d0 -> byte[0x108]
-    uintptr_t   fn_ret_true         = 0; // 0x001c8a60 -> true
-    uintptr_t   fn_ret_false        = 0; // 0x0016e230 -> false
-    uintptr_t   fn_ret_zero32       = 0; // 0x0016e110 -> no-op
-    uintptr_t   fn_should_render_p  = 0; // 0x01e492a0 -> qword[0x178] != 0
+    uintptr_t   fn_is_visible       = 0; // 0x00fd36d0 -> byte[0xb9]
+    uintptr_t   fn_children_vis     = 0; // 0x00fd35a0 -> byte[0x108]
+    uintptr_t   fn_ret_true         = 0; // 0x001cbe70 -> true
+    uintptr_t   fn_ret_false        = 0; // 0x0016e4b0 -> false
+    uintptr_t   fn_ret_zero32       = 0; // 0x0016e390 -> no-op
+    uintptr_t   fn_should_render_p  = 0; // 0x01e52270 -> qword[0x178] != 0
     uint32_t*   visible_counter     = nullptr;
-    const void* hit_const_a         = nullptr; // 0x0335a080
-    const void* hit_const_b         = nullptr; // 0x0335a0c0 (12B)
+    const void* hit_const_a         = nullptr; // 0x03367290
+    const void* hit_const_b         = nullptr; // 0x033672d0 (12B)
     void (__fastcall* push_back_slow)(void* arr, void** elem) = nullptr;
 };
 
@@ -387,7 +387,7 @@ void s6_collect_render_objects_core(
     S6GuiCollectMetrics*         metrics,
     S6SiblingMirrorTable*        mirrors = nullptr);
 
-// S6R3 core: bit-exact widget update/focus loop (0x01dc6a2e..0x01dc6a9b)
+// S6R3 core: bit-exact widget update/focus loop (0x01dcf98e..0x01dcf9fb)
 void* s6_gui_update_elements_core(
     uint8_t* const* elems,
     int32_t         count,

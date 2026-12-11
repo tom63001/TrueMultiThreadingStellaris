@@ -8,7 +8,7 @@
 namespace mts {
 
 // ============================================================================
-// Audited Stellaris Corona Borealis v4.6.1 (25d2) Stage 4 MicroUpdate RVAs
+// Audited Stellaris Corona Borealis v4.6.2 (9281) Stage 4 MicroUpdate RVAs
 // (ImageBase 0x140000000; 0 collisions across all 78 Stage-3A/3B +
 //  12 opt_s4_daily + 13 opt_s4_ai sites = 110 total sites)
 // ============================================================================
@@ -16,21 +16,21 @@ namespace s4_micro_rva {
 
 // --- 7 Reserved Hook / Patch Targets ---
 // S4M1: Persistent 8T CCD0 CFleetMoveManager::MicroUpdate + Zero-Write Stationary + Compact CopyBack
-inline constexpr uint32_t kFleetMoveMgrMicro        = 0x00f55bb0u; // 5B detour, pdata=True (1 caller: 0x002ef3fd)
+inline constexpr uint32_t kFleetMoveMgrMicro        = 0x00f55bb0u; // 5B detour, pdata=True (1 caller: 0x002f00bd)
 
 // S4M2: Parallel CShipAuraManager::MicroUpdate + Fused Murmur3 Diff + Zero Full-Array Clear
-inline constexpr uint32_t kShipAuraMgrMicro         = 0x00eb37b0u; // 5B detour, pdata=True (2 callers: 0x002ef402, 0x002f4484)
+inline constexpr uint32_t kShipAuraMgrMicro         = 0x00eb37b0u; // 5B detour, pdata=True (2 callers: 0x002f00c2, 0x002f5144)
 
-// S4M3: Parallel Prefetched Ship Pointer Table Build (replaces 0x002ef37b..0x002ef3fb serial std::rotate loop)
-inline constexpr uint32_t kMicroPhase5ShipPtrPatch  = 0x002f003bu; // 23B mid-fn patch -> resumes at 0x002ef3fd
+// S4M3: Parallel Prefetched Ship Pointer Table Build (replaces 0x002f003b..0x002f00bb serial std::rotate loop)
+inline constexpr uint32_t kMicroPhase5ShipPtrPatch  = 0x002f003bu; // 23B mid-fn patch -> resumes at 0x002f00bd
 inline constexpr uint32_t kMicroPhase5ShipPtrResume = 0x002f00bdu;
 
 // S4M4: O(1) Stateless Counter-PRNG UpdateShipParallel (replaces 215KB stack alloc + 53k RNG loop + WaitGroup)
-inline constexpr uint32_t kUpdateShipParallelTop    = 0x002ef450u; // 5B detour, pdata=True (1 caller: 0x002ef407)
+inline constexpr uint32_t kUpdateShipParallelTop    = 0x002ef450u; // 5B detour, pdata=True (1 caller: 0x002f00c7)
 
 // S4M5: Fast Parallel CCombat::UpdateParallel + Early-Out CCombatSerial Loop
-inline constexpr uint32_t kCombatParDispatch        = 0x003486a0u; // 5B detour, pdata=True (1 caller: 0x002eebfb)
-inline constexpr uint32_t kMicroPhase3CombatPatch   = 0x002ef97fu; // 9B mid-fn patch -> resumes at 0x002eed65
+inline constexpr uint32_t kCombatParDispatch        = 0x003486a0u; // 5B detour, pdata=True (1 caller: 0x002ef8bb)
+inline constexpr uint32_t kMicroPhase3CombatPatch   = 0x002ef97fu; // 9B mid-fn patch -> resumes at 0x002efa25
 inline constexpr uint32_t kMicroPhase3CombatResume  = 0x002efa25u;
 
 // S4M6: Single-Pass AVX2 3-ID CHangar::MicroUpdate
@@ -96,11 +96,11 @@ inline constexpr uint32_t kRngCounterShadowGlobal   = 0x0339af80u; // uint32_t g
 inline constexpr uint32_t kInGameStateUpdateGlobal  = 0x0339b061u; // uint8_t g_bInGameStateUpdate
 inline constexpr uint32_t kRecordRngHistoryGlobal   = 0x0339b062u; // uint8_t g_bRecordRandomHistory
 inline constexpr uint32_t kLogRngGlobal             = 0x0339b063u; // uint8_t g_bLogRandom
-inline constexpr uint32_t kLogRngCallsGlobal        = 0x0339b400u; // uint8_t g_bLogRngCalls (checked @ 0x01c3590f)
+inline constexpr uint32_t kLogRngCallsGlobal        = 0x0339b400u; // uint8_t g_bLogRngCalls (checked @ 0x01c3e29f)
 inline constexpr uint32_t kS4M4LogFileStr           = 0x02538808u; // "C:\\mnt\\gsg\\stellaris\\...\\gamestate.cpp"
 inline constexpr uint32_t kS4M4LogFmtStr            = 0x02538db0u; // "UpdateShipParallel, created %d random values, last one is %d"
 inline constexpr uint32_t kModifierDbPtrGlobal      = 0x02a42d50u; // CModifierDatabase*
-inline constexpr uint32_t kPredVtable3391           = 0x025c50d0u; // vtable for order predicate passed to 0x00d820d0
+inline constexpr uint32_t kPredVtable3391           = 0x025c50d0u; // vtable for order predicate passed to 0x00d896e0
 inline constexpr uint32_t kVtablePdxArrayU32        = 0x024e8370u; // CPdxArray<uint32_t> vtable
 inline constexpr uint32_t kVtablePdxArrayTarget1    = 0x02537f10u; // CPdxArray<STargetInfo64> vtable
 inline constexpr uint32_t kVtablePdxArrayTarget2    = 0x02537ef0u; // CPdxArray<STargetAttr64> vtable
@@ -131,10 +131,10 @@ inline constexpr int64_t kS4FixedPiFold     = 314159LL; // 0x4cb2f
 inline constexpr int64_t kS4FixedPiWrap     = 314200LL; // 0x4cb58
 inline constexpr size_t  kS4SinLutSize      = 157081u;
 
-// Exact Stellaris stateless counter-PRNG matching 0x01c358b0 bit-for-bit.
+// Exact Stellaris stateless counter-PRNG matching 0x01c3e240 bit-for-bit.
 uint32_t s4_crandom_eval_exact(uint32_t seed, uint32_t counter);
 
-// Exact Stellaris MurmurHash3_x86_32 (seed=0) over uint32_t array matching 0x01cfdab0 bit-for-bit.
+// Exact Stellaris MurmurHash3_x86_32 (seed=0) over uint32_t array matching 0x01d06850 bit-for-bit.
 uint32_t s4_murmur3_u32_exact(const uint32_t* data, int32_t count);
 
 // Exact fixed-point multiply, divide, isqrt, sin/cos LUT, angle step, FNV-1a & Robin-Hood probe.
@@ -164,7 +164,7 @@ struct S4HangarModResult {
 S4HangarModResult s4_scan_hangar_mods_avx2(const uint32_t* ids, const uint8_t* vals_stride16, int32_t count);
 S4HangarModResult s4_scan_hangar_mods_scalar(const uint32_t* ids, const uint8_t* vals_stride16, int32_t count);
 
-// Exact non-combat CHangar::MicroUpdate arithmetic matching 0x0072e280 + 0x00bbdf40 bit-for-bit.
+// Exact non-combat CHangar::MicroUpdate arithmetic matching 0x0072ffd0 + 0x00bc3e40 bit-for-bit.
 struct S4HangarUpdateParams {
     int32_t base_count        = 0;     // [tmpl + 0x1170]
     int64_t base_regen        = 0;     // [tmpl + 0x1178]

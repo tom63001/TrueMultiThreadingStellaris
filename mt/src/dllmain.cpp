@@ -11,8 +11,8 @@
 
 namespace {
 
-// All 23 verified Stellaris Corona Borealis v4.6.1 (25d2) profiling targets.
-// Stage 3A: 5 high-frequency per-entity inner hooks (including ShipDailyRegen 0x00db1310)
+// All 23 verified Stellaris Corona Borealis v4.6.2 (9281) profiling targets.
+// Stage 3A: 5 high-frequency per-entity inner hooks (including ShipDailyRegen 0x00db8920)
 // carry kHookFlagInner so MTS_SKIP_INNER_HOOKS=1 leaves 18 outer stage hooks (<0.2% overhead).
 constexpr mts::HookSpec kStellarisHooks[] = {
     // Top-level simulation loop

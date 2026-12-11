@@ -28,7 +28,7 @@ void check(bool cond, const char* msg) {
     }
 }
 
-// Reference vanilla Stellaris Newton-Raphson idiv integer square root (exact match to 0x00db9301..0x00db933e)
+// Reference vanilla Stellaris Newton-Raphson idiv integer square root (exact match to 0x00dc0901..0x00dc093e)
 int64_t vanilla_isqrt64(int64_t n) {
     if (n <= 1) return n;
     int64_t x = n / 2;
@@ -39,7 +39,7 @@ int64_t vanilla_isqrt64(int64_t n) {
     }
 }
 
-// Independent reference for 0x01d04090 / 0x01d04140 using direct Taylor call
+// Independent reference for 0x01d0cdc0 / 0x01d0ce70 using direct Taylor call
 int64_t vanilla_sin(int64_t angle) {
     int64_t r = angle % 0x9965fLL;
     if (r < 0) r += 0x9965fLL;
@@ -80,14 +80,14 @@ void test_sin_lut() {
           "sin_quarter_taylor(157080) ~= 100452 (3-term Stellaris Taylor)");
     std::printf("  sin_quarter(157080) exact value = %d\n", lut[157080]);
 
-    // Execute REAL stellaris.exe machine code for 0x01d03ec0..0x01d041eb (0x32b bytes, 100% PIC, 0 external refs!)
+    // Execute REAL stellaris.exe machine code for 0x01d0cbf0..0x01d0cf1b (0x32b bytes, 100% PIC, 0 external refs!)
     // and cross-verify EVERY SINGLE ONE of the 157,081 LUT entries + 50,022 full-domain Sin/Cos values!
     uint8_t* real_trig = static_cast<uint8_t*>(VirtualAlloc(nullptr, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
     check(real_trig != nullptr, "VirtualAlloc RWX for real stellaris.exe trig cross-check");
     if (real_trig) {
         const char* kExe = "D:\\SteamLibrary\\steamapps\\common\\Stellaris\\stellaris.exe";
         const bool loaded = read_pe_rva_bytes(kExe, 0x01d0cbf0u, real_trig, 0x32bu);
-        check(loaded, "Loaded real stellaris.exe bytes 0x01d03ec0..0x01d041eb");
+        check(loaded, "Loaded real stellaris.exe bytes 0x01d0cbf0..0x01d0cf1b");
         if (loaded) {
             FlushInstructionCache(GetCurrentProcess(), real_trig, 0x32bu);
             using TrigFn = int64_t* (__fastcall*)(int64_t*, const int64_t*);
@@ -103,7 +103,7 @@ void test_sin_lut() {
                 real_qsin(&out_v, &in_v);
                 if (out_v != static_cast<int64_t>(lut[i])) ++real_q_mm;
             }
-            check(real_q_mm == 0, "0 / 157,081 mismatches vs REAL stellaris.exe 0x01d03ec0 machine code!");
+            check(real_q_mm == 0, "0 / 157,081 mismatches vs REAL stellaris.exe 0x01d0cbf0 machine code!");
 
             int real_sc_mm = 0;
             std::mt19937_64 r2(0x123456789ABCDEF0ULL);
@@ -115,7 +115,7 @@ void test_sin_lut() {
                 if (mts::fixed_sin_lut(a, lut.data()) != s_real) ++real_sc_mm;
                 if (mts::fixed_cos_lut(a, lut.data()) != c_real) ++real_sc_mm;
             }
-            check(real_sc_mm == 0, "0 / 40,000 Sin/Cos mismatches vs REAL stellaris.exe 0x01d04090 & 0x01d04140!");
+            check(real_sc_mm == 0, "0 / 40,000 Sin/Cos mismatches vs REAL stellaris.exe 0x01d0cdc0 & 0x01d0ce70!");
         }
         VirtualFree(real_trig, 0, MEM_RELEASE);
     }
@@ -235,14 +235,14 @@ void test_fixed_math_and_angle_step() {
     const int64_t wrap_step = mts::compute_angle_step_exact(-300000, 300000, 50000, kTwoPi, kTurnDiv);
     check(wrap_step > 0 && wrap_step <= 28318, "angle wrap takes shortest path across +-pi");
 
-    // Cross-verify fixed_mul_exact & fixed_div_exact against REAL stellaris.exe 0x003e1540 & 0x003e16b0 machine code!
+    // Cross-verify fixed_mul_exact & fixed_div_exact against REAL stellaris.exe 0x003e2220 & 0x003e2390 machine code!
     uint8_t* real_math = static_cast<uint8_t*>(VirtualAlloc(nullptr, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
     check(real_math != nullptr, "VirtualAlloc RWX for real stellaris.exe fixed math cross-check");
     if (real_math) {
         const char* kExe = "D:\\SteamLibrary\\steamapps\\common\\Stellaris\\stellaris.exe";
-        // 0x003e1540..0x003e1882 covers both vec_mul (0x003e1540) and vec_div (0x003e16b0), 0x342 bytes, 0 calls, 0 RIP refs!
+        // 0x003e2220..0x003e2562 covers both vec_mul (0x003e2220) and vec_div (0x003e2390), 0x342 bytes, 0 calls, 0 RIP refs!
         const bool ok = read_pe_rva_bytes(kExe, 0x003e2220u, real_math, 0x342u);
-        check(ok, "Loaded real stellaris.exe 0x003e1540..0x003e1882");
+        check(ok, "Loaded real stellaris.exe 0x003e2220..0x003e2562");
         if (ok) {
             FlushInstructionCache(GetCurrentProcess(), real_math, 0x342u);
             using VecMulFn = int64_t* (__fastcall*)(const int64_t* v, int64_t* out, const int64_t* s);
@@ -276,8 +276,8 @@ void test_fixed_math_and_angle_step() {
                 if (mts::fixed_div_exact(v[0], s) != out_d[0]) ++div_mm;
                 if (mts::fixed_div_exact(v[1], s) != out_d[1]) ++div_mm;
             }
-            check(mul_mm == 0, "0 / 20,000 fixed_mul_exact mismatches vs REAL stellaris.exe 0x003e1540!");
-            check(div_mm == 0, "0 / 20,000 fixed_div_exact mismatches vs REAL stellaris.exe 0x003e16b0!");
+            check(mul_mm == 0, "0 / 20,000 fixed_mul_exact mismatches vs REAL stellaris.exe 0x003e2220!");
+            check(div_mm == 0, "0 / 20,000 fixed_div_exact mismatches vs REAL stellaris.exe 0x003e2390!");
         }
         VirtualFree(real_math, 0, MEM_RELEASE);
     }

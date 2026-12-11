@@ -25,7 +25,7 @@ namespace {
 // Audited Hook & Mid-Function Patch Verification Table (12 clean sites)
 // ============================================================================
 // Every single RVA verified against D:\SteamLibrary\steamapps\common\Stellaris\stellaris.exe
-// v4.6.1 (25d2): 0 collisions with all 78 Stage 3A+3B sites and sibling Stage 4 modules.
+// v4.6.2 (9281): 0 collisions with all 78 Stage 3A+3B sites and sibling Stage 4 modules.
 constexpr uint8_t kSigAnyRelationTrigger[12]      = { 0x48,0x89,0x5c,0x24,0x08,0x48,0x89,0x74,0x24,0x18,0x55,0x57 };
 constexpr uint8_t kSigModNodeCollectDirty[12]     = { 0x48,0x8b,0xc4,0x41,0x54,0x48,0x81,0xec,0x80,0x00,0x00,0x00 };
 constexpr uint8_t kSigSensorPassWrapper[12]       = { 0x48,0x8b,0xc4,0x48,0x89,0x58,0x08,0x48,0x89,0x68,0x18,0x44 };
@@ -100,7 +100,7 @@ using BoolVfn0Fn             = uint8_t  (__fastcall*)(void* obj);
 using PtrVfn0Fn              = void*    (__fastcall*)(void* obj);
 using TriggerEvalChildFn     = uint8_t  (__fastcall*)(void* trig, void* scope);
 
-// Exact 16-byte NativeOpinionCache read by 0x01b12ea0 via PE TLS+0x10628
+// Exact 16-byte NativeOpinionCache read by 0x01b1b310 via PE TLS+0x10628
 struct S4NativeOpinionCache {
     uint32_t dim;
     uint32_t pad;
@@ -416,7 +416,7 @@ struct S4DailyState {
     MapShipSizeModIdFn     fn_map_ship_mod    = nullptr;
     ShipRegenCombineFn     fn_regen_combine   = nullptr;
 
-    // S4D3a/b: Per-DailyUpdate sensor-pass cache for 0x00641650 (system_blocks_sensors)
+    // S4D3a/b: Per-DailyUpdate sensor-pass cache for 0x00642ad0 (system_blocks_sensors)
     // Lock-free atomic state per system index: 0 = uncomputed, 1 = false, 2 = true.
     std::atomic<bool>      sys_blocks_cache_active{false};
     std::atomic<uint8_t>*  sys_blocks_states  = nullptr;
@@ -478,7 +478,7 @@ inline void* resolve_pool_obj(const uint8_t* pool, void* null_obj, uint32_t hand
 }
 
 // ============================================================================
-// S4D1: Parallel CAnyRelationTrigger::Evaluate (0x01a00ec0)
+// S4D1: Parallel CAnyRelationTrigger::Evaluate (0x01a092f0)
 // ============================================================================
 struct alignas(16) S4ChildEventScopeRaw {
     uint8_t bytes[0x180];
@@ -750,7 +750,7 @@ uint8_t __fastcall detour_any_relation_trigger(void* trig, void* parent_scope) {
 }
 
 // ============================================================================
-// S4D2: CModifierNodeManager::CollectDirtyNodesForType (0x00343600)
+// S4D2: CModifierNodeManager::CollectDirtyNodesForType (0x003445b0)
 // ============================================================================
 struct ModNodeOutVec {
     void**  data;
@@ -932,7 +932,7 @@ void __fastcall detour_modnode_collect_dirty(void* mgr_ptr, uint32_t type_idx) {
 // S4D3: Sensor & Visibility Pipeline Overhaul
 // ============================================================================
 
-// S4D3a: Bracket 0x00348dd0 (DailyUpdate parallel UpdateVisibleFleets pass)
+// S4D3a: Bracket 0x00349d80 (DailyUpdate parallel UpdateVisibleFleets pass)
 void __fastcall detour_sensor_pass_wrapper(void* ctx, uint32_t edx_val, uint32_t count, uint32_t r9_val) {
     S4ThreadStats* const st = get_tls_stats();
     ++st->sensor_pass_batches;
@@ -967,7 +967,7 @@ void __fastcall detour_sensor_pass_wrapper(void* ctx, uint32_t edx_val, uint32_t
     }
 }
 
-// S4D3b: 0x00641650 (CGameRuleManager::SystemBlocksSensors — country-independent!)
+// S4D3b: 0x00642ad0 (CGameRuleManager::SystemBlocksSensors — country-independent!)
 uint8_t __fastcall detour_sys_blocks_sensors(void* rule_mgr, void* sys) {
     if (!g_s4d.sys_blocks_cache_active.load(std::memory_order_acquire) || !sys) {
         return g_s4d.orig_sys_blocks(rule_mgr, sys);
@@ -1004,7 +1004,7 @@ uint8_t __fastcall detour_sys_blocks_sensors(void* rule_mgr, void* sys) {
     return res;
 }
 
-// S4D3c: 0x007e45b0 (CCountry::CanSeeFleet) — skip cloak-detect probe for non-cloaked fleets!
+// S4D3c: 0x007e71c0 (CCountry::CanSeeFleet) — skip cloak-detect probe for non-cloaked fleets!
 uint8_t __fastcall detour_country_can_see_fleet(void* country, void* fleet, uint8_t flag) {
     S4ThreadStats* const st = get_tls_stats();
     ++st->cansee_calls;
@@ -1111,7 +1111,7 @@ uint8_t __fastcall detour_country_can_see_fleet(void* country, void* fleet, uint
     return fast_res;
 }
 
-// S4D3d/e: 0x007bba80 + mid-fn patch at 0x007bc2ea (O(1) explored-systems lookup!)
+// S4D3d/e: 0x007be690 + mid-fn patch at 0x007beefa (O(1) explored-systems lookup!)
 struct ExploredSysTlsIndex {
     void*                 active_country = nullptr;
     bool                  has_collision  = false;
@@ -1230,8 +1230,8 @@ void __fastcall detour_sensor_vis_outer(void* country) {
 // S4D4: CFleet::DailyUpdateSerial Origin Reorder + CPlanetTimedEvent Fast-Reject
 // ============================================================================
 
-// S4D4a: Invoked from 8B mid-fn patch at 0x00d77b70 inside 0x00d77b40.
-// Returns 1 to skip the missing-origin MIA fallback (matching 0x00d77b7a: jne 0x140d77c04).
+// S4D4a: Invoked from 8B mid-fn patch at 0x00d7f180 inside 0x00d7f150.
+// Returns 1 to skip the missing-origin MIA fallback (matching 0x00d7f18a: jne 0x140d7f214).
 extern "C" uint8_t __fastcall s4_fleet_skip_origin_check(void* fleet) noexcept {
     S4ThreadStats* const st = get_tls_stats();
     if (!fleet) {
@@ -1256,14 +1256,14 @@ extern "C" uint8_t __fastcall s4_fleet_skip_origin_check(void* fleet) noexcept {
 
     if (origin_ok) {
         ++st->fleet_origin_fast_skips;
-        return 1u; // exact jump to 0x00d77c04 without scanning 53,680 ships!
+        return 1u; // exact jump to 0x00d7f214 without scanning 53,680 ships!
     }
 
     ++st->fleet_origin_slow_checks;
     return g_s4d.fn_fleet_special(fleet);
 }
 
-// S4D4b: 0x00b9b0a0 (CPlanetTimedEvent::CheckTriggerList) — inline empty-trigger fast-reject + prefetch!
+// S4D4b: 0x00ba0da0 (CPlanetTimedEvent::CheckTriggerList) — inline empty-trigger fast-reject + prefetch!
 void __fastcall detour_timed_mod_loop(void* mgr, void* arr_ptr) {
     S4ThreadStats* const st = get_tls_stats();
     ++st->timed_mod_loops;
@@ -1300,8 +1300,8 @@ void __fastcall detour_timed_mod_loop(void* mgr, void* arr_ptr) {
         if (!def_pp) continue;
 
         uint8_t* def_obj = *def_pp;
-        // Exact fast-reject matching 0x009f9bec..0x009f9c13 when script_profiler == 0:
-        // if [def_obj + 0x5b0] == nullptr or [[def_obj + 0x5b0] + 0x8c] == 0, 0x009f9a60 ALWAYS returns 0!
+        // Exact fast-reject matching 0x009fe59c..0x009fe5c3 when script_profiler == 0:
+        // if [def_obj + 0x5b0] == nullptr or [[def_obj + 0x5b0] + 0x8c] == 0, 0x009fe410 ALWAYS returns 0!
         const uint8_t* trig = *reinterpret_cast<const uint8_t* const*>(def_obj + 0x5b0u);
         if (!trig || *reinterpret_cast<const int32_t*>(trig + 0x8cu) == 0) {
             ++fast_skips;
@@ -1333,7 +1333,7 @@ void __fastcall detour_timed_mod_loop(void* mgr, void* arr_ptr) {
 }
 
 // ============================================================================
-// S4D5: Sector Multi-Destination Bounded BFS Cache (0x00a535c0 + 0x00a53e20)
+// S4D5: Sector Multi-Destination Bounded BFS Cache (0x00a583b0 + 0x00a58c10)
 // ============================================================================
 struct SectorReachEntry {
     const void*           sector_ptr  = nullptr;
@@ -1426,7 +1426,7 @@ struct SectorCountryCache {
 
 thread_local SectorCountryCache t_sector_cache;
 
-// Exact country sector_max_jumps modifier lookup matching 0x00a54065..0x00a540e2 & 0x00a5431c..0x00a54357
+// Exact country sector_max_jumps modifier lookup matching 0x00a58e55..0x00a58ed2 & 0x00a5910c..0x00a59147
 inline uint16_t compute_sector_max_jumps(const uint8_t* country, const uint8_t* sec_type) noexcept {
     int64_t bonus = 0;
     if (country) {
@@ -1530,7 +1530,7 @@ uint8_t __fastcall detour_sector_find_best(void* sector_list_ptr, void* dst_sys)
     for (int32_t i = 0; i < cnt; ++i) {
         const auto* sec = static_cast<const uint8_t*>(secs[i]);
         if (!sec) continue;
-        // Exact eligibility checks matching 0x00a53ffa..0x00a54022
+        // Exact eligibility checks matching 0x00a58dea..0x00a58e12
         if (*reinterpret_cast<const uint8_t*>(sec + 0x35cu) == 0u) continue;
         const uint8_t* sec_type = *reinterpret_cast<const uint8_t* const*>(sec + 0x170u);
         if (!sec_type) continue;
@@ -1541,12 +1541,12 @@ uint8_t __fastcall detour_sector_find_best(void* sector_list_ptr, void* dst_sys)
 
         const uint16_t max_jumps = compute_sector_max_jumps(country, sec_type);
         if (max_jumps == 0u) {
-            // Exact match to 0x00a540e2: max_jumps == 0 skips distance check (unconditionally eligible)
+            // Exact match to 0x00a58ed2: max_jumps == 0 skips distance check (unconditionally eligible)
             any_sector_can_reach = true;
             break;
         }
 
-        // Resolve sector capital system matching 0x00a540e8..0x00a54140
+        // Resolve sector capital system matching 0x00a58ed8..0x00a58f30
         const uint32_t cap_planet_h = *reinterpret_cast<const uint32_t*>(sec + 0x16cu);
         const uint8_t* cap_planet = static_cast<const uint8_t*>(
             resolve_pool_obj<0x10u>(ppool, nullp, cap_planet_h));
@@ -1606,7 +1606,7 @@ uint8_t __fastcall detour_sector_find_best(void* sector_list_ptr, void* dst_sys)
 }
 
 // ============================================================================
-// S4D6: CShip::CalcRegenStats Single-Pass Multi-ID AVX2 (0x00dcc860)
+// S4D6: CShip::CalcRegenStats Single-Pass Multi-ID AVX2 (0x00dd3e80)
 // ============================================================================
 struct ShipRegenDescRaw {
     uint8_t (__fastcall* sys_pred_fn)(void* sys_adj); // +0x00
@@ -1670,7 +1670,7 @@ int64_t* __fastcall detour_ship_calc_regen_stats(void* ship, int64_t* out_val, c
     }
     const auto* ship_size_b = static_cast<const uint8_t*>(ship_size);
 
-    // Resolve fleet ONCE (vanilla resolves fleet TWICE at 0x00dcc9dc and 0x00dccca5!)
+    // Resolve fleet ONCE (vanilla resolves fleet TWICE at 0x00dd3ffc and 0x00dd42c5!)
     const uint8_t* fleet_pool = read_global_ptr(s4_daily_rva::kFleetPoolPtr);
     void*          null_fleet = read_global_voidp(s4_daily_rva::kNullFleetPtr);
     const uint32_t fleet_h    = *reinterpret_cast<const uint32_t*>(sb + s4_daily_rva::kShipFleetHandleOff);
@@ -1782,7 +1782,7 @@ int64_t* __fastcall detour_ship_calc_regen_stats(void* ship, int64_t* out_val, c
 }
 
 // ============================================================================
-// Mid-Function Patch Installers (S4D3e @ 0x007bc2ea & S4D4a @ 0x00d77b70)
+// Mid-Function Patch Installers (S4D3e @ 0x007beefa & S4D4a @ 0x00d7f180)
 // ============================================================================
 bool install_s4d3e_explored_patch(uintptr_t exe_base) {
     const uintptr_t patch_addr  = exe_base + s4_daily_rva::kSensorVisExploredPatch;
@@ -2122,7 +2122,7 @@ size_t s4_sector_build_reach_set(
     while (head < t_bfs_q.size()) {
         const QItem cur = t_bfs_q[head++];
         // Expand edges only while cur.dist < max_jumps (so neighbors have dist <= max_jumps,
-        // matching 0x00a54173: cmp ax, r14w; ja reject).
+        // matching 0x00a58f63: cmp ax, r14w; ja reject).
         if (cur.dist >= max_jumps) continue;
 
         const auto* cur_b = static_cast<const uint8_t*>(cur.sys);

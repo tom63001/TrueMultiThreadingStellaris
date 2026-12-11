@@ -21,9 +21,9 @@ namespace mts {
 namespace {
 
 // ============================================================================
-// Audited Hook Specification (verified against stellaris.exe v4.6.1 / 25d2)
+// Audited Hook Specification (verified against stellaris.exe v4.6.2 / 9281)
 // ============================================================================
-// 0x00b4af80:
+// 0x00b4fc70:
 //   48 89 4C 24 08   mov  qword ptr [rsp + 8], rcx
 //   55               push rbp
 //   41 54            push r12
@@ -43,7 +43,7 @@ static_assert(kDistMatrixHookSpecs[0].rva == distmatrix_rva::kRecalcGalacticDist
 
 // Below 64 systems vanilla finishes in <1 ms; delegate cleanly to orig_fn.
 constexpr int32_t kMinFastPathSystems = 64;
-// Vanilla 0x00b4bdd0 uses int16_t node IDs (0..32767); also keeps M*(M-1)/2 < INT32_MAX.
+// Vanilla 0x00b50ac0 uses int16_t node IDs (0..32767); also keeps M*(M-1)/2 < INT32_MAX.
 constexpr int32_t kMaxSafeSystems     = 32767;
 // Upper bound on cumulative edge weight sum to guarantee zero int64 overflow during relaxation.
 constexpr int64_t kMaxSafeTotalWeight = (std::numeric_limits<int64_t>::max)() / 4;
@@ -131,9 +131,9 @@ inline uint64_t qpc_freq() {
 }
 
 // ============================================================================
-// Exact Stellaris CEntityPool (0x0334d190) Lookup Helper
+// Exact Stellaris CEntityPool (0x0335a398) Lookup Helper
 // ============================================================================
-// Matches 0x00b4b0d0..0x00b4b111 and 0x00b4c26b..0x00b4c2b8 verbatim:
+// Matches 0x00b4fdc0..0x00b4fe01 and 0x00b50f5b..0x00b50fa8 verbatim:
 //   idx = handle & 0xFFFFFF
 //   if (pool && idx < pool->capacity) {
 //       obj = *(void**)(pool->slots + idx * 16 + 8);
@@ -296,7 +296,7 @@ bool extract_and_validate_csr(
 
     int64_t total_weight_sum = 0;
 
-    // Pass 2: resolve every hyperlane target ONCE via CEntityPool 0x0334d190
+    // Pass 2: resolve every hyperlane target ONCE via CEntityPool 0x0335a398
     for (int32_t u = 0; u < M; ++u) {
         g.row_ptr[static_cast<size_t>(u)] = static_cast<uint32_t>(g.edges.size());
         if (!g.is_endpoint[static_cast<size_t>(u)]) continue;
@@ -316,7 +316,7 @@ bool extract_and_validate_csr(
                 e + distmatrix_rva::kHyperlaneWeightOffset);
 
             void* target_obj = resolve_galactic_object(pool, null_obj, target_handle);
-            // Match 0x00b4c2b8..0x00b4c2cc exactly: movsx rsi, word ptr [rcx + 8]; test si, si; js; cmp esi, M; jge
+            // Match 0x00b50fa8..0x00b50fbc exactly: movsx rsi, word ptr [rcx + 8]; test si, si; js; cmp esi, M; jge
             const uint32_t target_obj_handle = *reinterpret_cast<const uint32_t*>(
                 static_cast<const uint8_t*>(target_obj) + distmatrix_rva::kGalObjHandleOffset);
             const int16_t tid16 = static_cast<int16_t>(target_obj_handle & 0xFFFFu);
@@ -366,8 +366,8 @@ bool extract_and_validate_csr(
 
     // Pass 3: O(E log deg) symmetry check — verifies every directed edge (u -> v, w) has
     // an identical reverse edge (v -> u, w). Hyperlanes in Stellaris are always symmetric
-    // (0x00a9a97c isqrt), and confirming symmetry mathematically guarantees undirected
-    // connected components & exact equivalence with 0x00b4af80 subpath caching.
+    // (0x00a9f481 isqrt), and confirming symmetry mathematically guarantees undirected
+    // connected components & exact equivalence with 0x00b4fc70 subpath caching.
     bool symmetric = true;
     for (int32_t u = 0; u < M && symmetric; ++u) {
         const uint32_t begin_u = g.row_ptr[static_cast<size_t>(u)];
@@ -405,7 +405,7 @@ bool extract_and_validate_csr(
 }
 
 // ============================================================================
-// Detour for 0x00b4af80 (RecalcGalacticDistanceMatrix)
+// Detour for 0x00b4fc70 (RecalcGalacticDistanceMatrix)
 // ============================================================================
 void __fastcall detour_recalc_galactic_distance_matrix(
     void*                        self_rcx,
@@ -464,7 +464,7 @@ void __fastcall detour_recalc_galactic_distance_matrix(
         return;
     }
 
-    // Step 1: Resolve valid CGalacticObject* pointers identically to 0x00b4b0bd..0x00b4b135
+    // Step 1: Resolve valid CGalacticObject* pointers identically to 0x00b4fdad..0x00b4fe25
     std::vector<void*> systems(static_cast<size_t>(M), nullptr);
     const int32_t num_handles = system_ids_rdx->size;
     const uint32_t* handles   = system_ids_rdx->data;
@@ -488,8 +488,8 @@ void __fastcall detour_recalc_galactic_distance_matrix(
         return;
     }
 
-    // Step 3: Resize & sentinel-fill global dist_matrix (0x02a709b8) and hop_matrix (0x02a709e8)
-    // using Stellaris's own allocator helpers so ownership & destruction (0x0235ab10) are 100% native.
+    // Step 3: Resize & sentinel-fill global dist_matrix (0x02a7da98) and hop_matrix (0x02a7dac8)
+    // using Stellaris's own allocator helpers so ownership & destruction (0x02365730) are 100% native.
     auto* dist_mat = reinterpret_cast<PdxTriangularMatrixRaw<int64_t>*>(base + distmatrix_rva::kGlobalDistMatrix);
     auto* hop_mat  = reinterpret_cast<PdxTriangularMatrixRaw<uint16_t>*>(base + distmatrix_rva::kGlobalHopMatrix);
 
@@ -499,14 +499,14 @@ void __fastcall detour_recalc_galactic_distance_matrix(
     const auto fn_reserve_int64   = reinterpret_cast<ReserveInt64Fn>(base + distmatrix_rva::kReserveInt64Array);
     const auto fn_nearest_bypass  = reinterpret_cast<ComputeNearestBypassFn>(base + distmatrix_rva::kComputeNearestBypassDist);
 
-    // Distance matrix init (matches 0x00b4afbf..0x00b4affb verbatim)
+    // Distance matrix init (matches 0x00b4fcaf..0x00b4fceb verbatim)
     dist_mat->values.size      = 0;
     dist_mat->row_offsets.size = 0;
     const uint32_t total_dist  = fn_init_offsets(M, &dist_mat->row_offsets);
     const int64_t  dist_sent   = distmatrix_rva::kUnreachableDist;
     fn_resize_int64(&dist_mat->values, static_cast<int32_t>(total_dist), &dist_sent);
 
-    // Hop matrix init (matches 0x00b4b000..0x00b4b03b verbatim)
+    // Hop matrix init (matches 0x00b4fcf0..0x00b4fd2b verbatim)
     hop_mat->values.size       = 0;
     hop_mat->row_offsets.size  = 0;
     const uint32_t total_hops  = fn_init_offsets(M, &hop_mat->row_offsets);
@@ -525,8 +525,8 @@ void __fastcall detour_recalc_galactic_distance_matrix(
             &metrics);
     }
 
-    // Step 5: Compute nearest-bypass distance array (0x02a709a0) via Stellaris's own 0x00b4b370
-    // (matches 0x00b4b217..0x00b4b257 verbatim — O(M * num_bypasses), <1 ms).
+    // Step 5: Compute nearest-bypass distance array (0x02a7da80) via Stellaris's own 0x00b50060
+    // (matches 0x00b4ff07..0x00b4ff47 verbatim — O(M * num_bypasses), <1 ms).
     auto* nearest_bypass = reinterpret_cast<PdxArrayRaw<int64_t>*>(base + distmatrix_rva::kGlobalNearestBypassArr);
     if (bypass_arr_sz > nearest_bypass->size) {
         fn_reserve_int64(nearest_bypass, bypass_arr_sz);
@@ -558,7 +558,7 @@ void __fastcall detour_recalc_galactic_distance_matrix(
             metrics.threads_used,
             static_cast<double>(dt_us) / 1000.0);
 
-    // Step 7 (Optional): Live Byte-Exact Shadow Verification against vanilla orig_fn (0x00b4af80).
+    // Step 7 (Optional): Live Byte-Exact Shadow Verification against vanilla orig_fn (0x00b4fc70).
     // Zero overhead when MTS_DISTMATRIX_VERIFY is unset/0 (g_dm.verify_limit == 0).
     if (g_dm.verify_limit > 0 && g_dm.orig_recalc_fn) {
         uint64_t prev_started = g_dm.verify_calls_started.load(std::memory_order_relaxed);
@@ -597,7 +597,7 @@ void __fastcall detour_recalc_galactic_distance_matrix(
                 (f_byp_sz > 0 && nearest_bypass->data) ? nearest_bypass->data : nullptr,
                 (f_byp_sz > 0 && nearest_bypass->data) ? (nearest_bypass->data + f_byp_sz) : nullptr);
 
-            dm_logf("DISTMATRIX VERIFY #%llu: invoking vanilla orig_fn(0x00b4af80) for byte-exact shadow check "
+            dm_logf("DISTMATRIX VERIFY #%llu: invoking vanilla orig_fn(0x00b4fc70) for byte-exact shadow check "
                     "(M=%d, pairs=%d, bypass=%d)...",
                     static_cast<unsigned long long>(verify_idx), M, f_dval_sz, f_byp_sz);
 
@@ -1065,7 +1065,7 @@ DistMatrixVerifyReport compare_distmatrix_snapshots(
         rep.hop_mismatches += static_cast<uint64_t>(diff < 0 ? -diff : diff);
     }
 
-    // Compare 0x02a709a0 nearest-bypass array entry-by-entry
+    // Compare 0x02a7da80 nearest-bypass array entry-by-entry
     const int32_t common_bypass = (std::min)(fast_bypass_size, van_bypass_size);
     if (common_bypass > 0 && fast_bypass && van_bypass) {
         for (int32_t u = 0; u < common_bypass; ++u) {

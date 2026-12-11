@@ -8,7 +8,7 @@
 namespace mts {
 
 // ============================================================================
-// Verified Stellaris Corona Borealis v4.6.1 (25d2) Scheduler / Sync RVAs
+// Verified Stellaris Corona Borealis v4.6.2 (9281) Scheduler / Sync RVAs
 // (ImageBase 0x140000000; every prologue & patch byte statically audited)
 // ============================================================================
 namespace sched_rva {
@@ -41,11 +41,11 @@ constexpr uint32_t kSetThreadPriorityPdx   = 0x01d0a600u; // PdxSetThreadPriorit
 constexpr uint32_t kSpinWaitTask           = 0x00171e40u; // SpinWaitTask(STaskHandle*)
 
 // 5. MTS_OPT_TTAS (CModifierNode::MarkDirty & companion RW-spinlock in-place TTAS patches)
-constexpr uint32_t kTtasMarkDirty          = 0x002d2decu; // 20B in CModifierNode::MarkDirty (0x002d2070) [rcx]
-constexpr uint32_t kTtasModNodeCompanion   = 0x002ca29cu; // 20B in CModifierNode companion  (0x002c95b0) [rax]
-constexpr uint32_t kTtasRwLock81feae       = 0x0082393eu; // 18B in RWSpinLock writer        (0x0081feb0) [rax]
-constexpr uint32_t kTtasRwLock1e9b469      = 0x01ea4ff9u; // 23B in RWSpinLock writer        (0x01e9b3c0) [rax]
-constexpr uint32_t kTtasRwLock1e9b75d      = 0x01ea52edu; // 19B in RWSpinLock writer        (0x01e9b6a0) [rdi]
+constexpr uint32_t kTtasMarkDirty          = 0x002d2decu; // 20B in CModifierNode::MarkDirty (0x002d2d30) [rcx]
+constexpr uint32_t kTtasModNodeCompanion   = 0x002ca29cu; // 20B in CModifierNode companion  (0x002ca270) [rax]
+constexpr uint32_t kTtasRwLock81feae       = 0x0082393eu; // 18B in RWSpinLock writer        (0x00823920) [rax]
+constexpr uint32_t kTtasRwLock1e9b469      = 0x01ea4ff9u; // 23B in RWSpinLock writer        (0x01ea4f50) [rax]
+constexpr uint32_t kTtasRwLock1e9b75d      = 0x01ea52edu; // 19B in RWSpinLock writer        (0x01ea5230) [rdi]
 
 // 6. MTS_MIDTICK_RENDER_HZ (Mid-tick render throttling across all 57 sites)
 constexpr uint32_t kShouldRenderMidTick    = 0x002e8390u; // ShouldRenderMidTick(game_state, force)

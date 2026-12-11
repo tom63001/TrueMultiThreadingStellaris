@@ -10,23 +10,23 @@
 namespace mts {
 
 // ============================================================================
-// Audited Stellaris Corona Borealis v4.6.1 (25d2) AI Simulation RVAs
+// Audited Stellaris Corona Borealis v4.6.2 (9281) AI Simulation RVAs
 // (ImageBase 0x140000000; every prologue & struct offset machine-code verified)
 // ============================================================================
 // Live 200 Hz X-Ray profile on mega_5000star_2700.sav proved ~89.2% of ALL
 // non-idle worker compute inside UpdateAI (~18 s/mo, ~50% of the entire game!)
-// sits inside CCountry::GetSystemDistanceWeightedWithBypasses (0x00838d70 ->
-// 0x0083e140), plus sibling hop-count queries (0x00839060 -> 0x0083ec10) and
-// MonthlyUpdate's 47.3% hotspot (0x00839640 -> 0x00840170).
+// sits inside CCountry::GetSystemDistanceWeightedWithBypasses (0x0083c920 ->
+// 0x00841cf0), plus sibling hop-count queries (0x0083cc10 -> 0x008427c0) and
+// MonthlyUpdate's 47.3% hotspot (0x0083d1f0 -> 0x00843d20).
 //
-// Complete machine-code proof (0x0084a3e0, 0x0084a700, 0x00850490):
+// Complete machine-code proof (0x0084df90, 0x0084e2b0, 0x00854040):
 //   - Hyperlanes are UNCONDITIONALLY allowed for every country (0 border/sensor
 //     checks) with identical strictly-positive edge cost:
-//       Weighted (0x00850490): ([0x03389728] + 100000) + FixedDiv(len, [0x03389710])
-//       Hops (0x0083ec10 / 0x00840170): +100000 per edge
-//   - Only bypass edges depend on country->usable_bypasses ([country+0x3930],
-//     size [+0x3944]), with strictly-positive cost:
-//       Weighted (0x0085063e): (bp_dst->type->[+0x640] + [+0x644] + 1) * 100000
+//       Weighted (0x00854040): ([0x03396940] + 100000) + FixedDiv(len, [0x03396938])
+//       Hops (0x008427c0 / 0x00843d20): +100000 per edge
+//   - Only bypass edges depend on country->usable_bypasses ([country+0x3970],
+//     size [+0x3984]), with strictly-positive cost:
+//       Weighted (0x008541ee): (bp_dst->type->[+0x640] + [+0x644] + 1) * 100000
 //       Hops: +100000 per bypass edge
 //   - Tie-breaking: lexicographic minimum (int64_t dist, uint16_t hops).
 //   - Exact Portal-Decomposition Theorem:
@@ -40,7 +40,7 @@ namespace ai_rva {
 inline constexpr uint32_t kGetBypassDistWeighted = 0x0083c920u; // CCountry::GetSystemDistanceWeightedWithBypasses
 inline constexpr uint32_t kGetBypassDistHops     = 0x0083cc10u; // CCountry::GetSystemDistanceHopsWithBypasses
 inline constexpr uint32_t kGetBypassDistAlwaysBp = 0x0083d1f0u; // CCountry::GetSystemDistanceAlwaysBypassHops (47% Monthly!)
-inline constexpr uint32_t kComputeNearestBypass  = 0x00b50060u; // Topology epoch invalidation hook (end of 0x00b4af80)
+inline constexpr uint32_t kComputeNearestBypass  = 0x00b50060u; // Topology epoch invalidation hook (end of 0x00b4fc70)
 inline constexpr uint32_t kAiParallelDispatchTptN = 0x00c9a600u; // CAICountry::UpdateParallel ParallelFor (tpt != 1)
 inline constexpr uint32_t kAiParallelDispatchTpt1 = 0x00c9a6e0u; // CAICountry::UpdateParallel ParallelFor (tpt == 1)
 inline constexpr uint32_t kDiploParallelChunk     = 0x00ca0570u; // DiplomacyActionParallelChunk (TLS 0x10624 propagation)
@@ -59,9 +59,9 @@ inline constexpr uint32_t kHyperlaneBaseSpeedPtr = 0x03396938u; // int64_t base 
 inline constexpr uint32_t kGlobalAiOpinionCache  = 0x0339a030u; // SAiOpinionCache* (non-null during UpdateAI)
 inline constexpr uint32_t kExeTlsIndex           = 0x0334f560u; // PE .tls index
 
-// Verified PE .tls offsets (from 0x00a7a4b0, 0x00d51508, 0x00c9ef51)
+// Verified PE .tls offsets (from 0x00a7f2a0, 0x00d58ae8, 0x00ca5cc0)
 inline constexpr uint32_t kTlsOpinionInitFlag    = 0x10620u;    // uint32_t bit 0 = initialized
-inline constexpr uint32_t kTlsOpinionUseGlobal   = 0x10624u;    // uint8_t  1 = use g_AiCache_0338ce00
+inline constexpr uint32_t kTlsOpinionUseGlobal   = 0x10624u;    // uint8_t  1 = use g_AiCache_0339a030
 
 // Verified CEntityPool offsets
 inline constexpr size_t   kPoolSlotsOffset       = 0x18u;       // SlotEntry* (stride 16, ptr at +8)
@@ -78,7 +78,7 @@ inline constexpr size_t   kHyperlaneWeightOffset = 0x10u;       // int64_t raw l
 inline constexpr size_t   kGalObjBpDataOffset    = 0x670u;      // uint32_t* bypass handles
 inline constexpr size_t   kGalObjBpCntOffset     = 0x67cu;      // int32_t
 
-// Verified CBypass & CBypassType offsets (from 0x0084a4de, 0x0085063e, 0x0084a810)
+// Verified CBypass & CBypassType offsets (from 0x0084e08e, 0x008541ee, 0x0084e3c0)
 inline constexpr size_t   kBypassHandleOffset    = 0x08u;       // uint32_t
 inline constexpr size_t   kBypassConnDataOffset  = 0x40u;       // uint32_t* connected bypass handles (CPdxArray at +0x38)
 inline constexpr size_t   kBypassConnCntOffset   = 0x4cu;       // int32_t
@@ -86,19 +86,19 @@ inline constexpr size_t   kBypassTypePtrOffset   = 0x50u;       // CBypassType*
 inline constexpr size_t   kBypassSystemOffset    = 0x78u;       // uint32_t system handle
 inline constexpr size_t   kBpTypeWindupOffset    = 0x640u;      // int32_t
 inline constexpr size_t   kBpTypeWinddownOffset  = 0x644u;      // int32_t
-inline constexpr size_t   kBpTypeAlwaysFlagOff   = 0x666u;      // uint8_t (0x0084a814)
+inline constexpr size_t   kBpTypeAlwaysFlagOff   = 0x666u;      // uint8_t (0x0084e3c4)
 
-// Verified CGameState offsets (from 0x00826bc3)
+// Verified CGameState offsets (from 0x0082a673)
 inline constexpr size_t   kGameStateAllBpDataOff = 0x578u;      // uint32_t* all galaxy bypass handles
 inline constexpr size_t   kGameStateAllBpCntOff  = 0x584u;      // int32_t
 
-// Verified CCountry & CAICountry offsets (from 0x00c7b1be, 0x00cc3671, 0x00c7b32d, 0x00d131b1, 0x00838d9c)
+// Verified CCountry & CAICountry offsets (from 0x00c81c40, 0x00ccea06, 0x00c81c8d, 0x00d1a771, 0x0083c94c)
 inline constexpr size_t   kAiCountryHandleOffset = 0x3a0u;      // uint32_t country handle in CAICountry
 inline constexpr size_t   kCountryHandleOffset   = 0x20u;       // uint32_t handle in CCountry
-inline constexpr size_t   kCountryColoniesCntOff = 0x2b8cu;     // int32_t owned planets count (CPdxArray at +0x2b38)
+inline constexpr size_t   kCountryColoniesCntOff = 0x2b8cu;     // int32_t owned planets count (CPdxArray at +0x2b78)
 inline constexpr size_t   kCountryWarsCntOffset  = 0x307cu;     // int32_t active wars count
-inline constexpr size_t   kCountryFleetsCntOff   = 0x316cu;     // int32_t owned fleets count (CPdxArray at +0x3118)
-inline constexpr size_t   kCountryUsableBpData   = 0x3978u;     // uint32_t* sorted usable bypass handles (CPdxArray at +0x3930)
+inline constexpr size_t   kCountryFleetsCntOff   = 0x316cu;     // int32_t owned fleets count (CPdxArray at +0x3158)
+inline constexpr size_t   kCountryUsableBpData   = 0x3978u;     // uint32_t* sorted usable bypass handles (CPdxArray at +0x3970)
 inline constexpr size_t   kCountryUsableBpCnt    = 0x3984u;     // int32_t
 
 // Verified sentinels
@@ -109,7 +109,7 @@ inline constexpr int64_t  kInfDist               = (1LL << 60);
 
 } // namespace ai_rva
 
-// Exact 16-byte Stellaris SDistResult layout returned by 0x00838d70 / 0x00839060 / 0x00839640
+// Exact 16-byte Stellaris SDistResult layout returned by 0x0083c920 / 0x0083cc10 / 0x0083d1f0
 struct AiDistResult {
     int64_t  dist;
     uint16_t hops;
@@ -170,10 +170,10 @@ struct AiStatsSnapshot {
 inline constexpr uint32_t kAiMaxPortalSystems = 512u;
 inline constexpr int32_t  kAiMaxApspNodes     = 16384;
 
-// Bit-exact match to 0x00850490..0x008505c6 hyperlane travel cost calculation.
+// Bit-exact match to 0x00854040..0x00854176 hyperlane travel cost calculation.
 int64_t ai_calc_hyperlane_travel_cost(int64_t raw_weight, int64_t base_cost_global, int64_t base_speed_global);
 
-// Bit-exact match to 0x0085063e..0x00850659 bypass traversal cost calculation.
+// Bit-exact match to 0x008541ee..0x00854209 bypass traversal cost calculation.
 inline int64_t ai_calc_bypass_travel_cost(int32_t windup, int32_t winddown) {
     const int32_t sum = windup + winddown;
     return (static_cast<int64_t>(sum) + 1LL) * ai_rva::kFixedOne;
@@ -308,7 +308,7 @@ bool build_country_portal_snapshot(
     bool                                     build_weighted,
     CountryPortalSnapshot*                   out_snap);
 
-// Exact O(k) warm / O(k^2) cold weighted travel-time query (matches 0x00838d70 -> 0x0083e140).
+// Exact O(k) warm / O(k^2) cold weighted travel-time query (matches 0x0083c920 -> 0x00841cf0).
 AiDistResult query_portal_weighted(
     const GalaxyPortalGraph&     graph,
     const CountryPortalSnapshot& snap,
@@ -317,7 +317,7 @@ AiDistResult query_portal_weighted(
     AiThreadCache*               tls_cache,
     uint64_t                     tls_cache_gen);
 
-// Exact O(k) warm / O(k^2) cold unweighted hop query (matches 0x00839060 / 0x00839640).
+// Exact O(k) warm / O(k^2) cold unweighted hop query (matches 0x0083cc10 / 0x0083d1f0).
 AiDistResult query_portal_hops(
     const GalaxyPortalGraph&     graph,
     const CountryPortalSnapshot& snap,

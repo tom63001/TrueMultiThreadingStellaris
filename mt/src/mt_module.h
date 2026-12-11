@@ -78,7 +78,7 @@ int  mts_env_int(const wchar_t* name, int default_val);
 void mts_json_appendf(char* buf, size_t buf_cap, size_t* pos, const char* fmt, ...);
 
 // Optional zero-hook mid-tick render pre-gate (registered by opt_s6_render, queried by
-// opt_s5_daily's 0x00a3fb80 and opt_scheduler's 0x002e76d0 without cross-module link coupling).
+// opt_s5_daily's 0x00a44970 and opt_scheduler's 0x002e8390 without cross-module link coupling).
 using MidTickPreGateFn = bool (*)() noexcept;
 void mts_set_midtick_pregate(MidTickPreGateFn fn) noexcept;
 bool mts_check_midtick_pregate() noexcept;

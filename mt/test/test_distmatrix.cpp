@@ -50,7 +50,7 @@ inline uint64_t get_qpc_freq() {
     return static_cast<uint64_t>(li.QuadPart);
 }
 
-// Exact integer sqrt matching Stellaris 0x00a9a97c..0x00a9a9dc
+// Exact integer sqrt matching Stellaris 0x00a9f481..0x00a9f4c1
 int64_t stellaris_isqrt(int64_t n) {
     if (n <= 1) return n;
     int64_t x = n / 2;
@@ -146,10 +146,10 @@ void solve_reference_exact_dijkstra(
 }
 
 // ============================================================================
-// Reference Vanilla Stellaris Single-Pair A* + Subpath Caching (0x00b4bdd0 / 0x00b4cb40)
+// Reference Vanilla Stellaris Single-Pair A* + Subpath Caching (0x00b50ac0 / 0x00b51830)
 // ============================================================================
 // Mirrors Stellaris's exact algorithm (including 0.9*Euclidean heuristic & subpath
-// writeback) on small/medium graphs to prove bit-for-bit parity with 0x00b4af80.
+// writeback) on small/medium graphs to prove bit-for-bit parity with 0x00b4fc70.
 void solve_vanilla_astar_subpath_cache(
     int32_t                                  M,
     const std::vector<std::vector<RefEdge>>& adj,
@@ -221,7 +221,7 @@ void solve_vanilla_astar_subpath_cache(
                     } else {
                         bool better = (ng < g_cost[static_cast<size_t>(e.to)]);
                         if (!better && ng == g_cost[static_cast<size_t>(e.to)]) {
-                            // Exact 0x00b4c306..0x00b4c331 tie-break: fewest hops
+                            // Exact 0x00b50ff6..0x00b51021 tie-break: fewest hops
                             int32_t hc = 1;
                             for (int32_t p = cur; p != -1; p = parent[static_cast<size_t>(p)]) ++hc;
                             int32_t ho = 0;
@@ -238,7 +238,7 @@ void solve_vanilla_astar_subpath_cache(
             }
 
             if (found) {
-                // Exact 0x00b4cb40 subpath cache writeback
+                // Exact 0x00b51830 subpath cache writeback
                 path.clear();
                 for (int32_t p = v; p != -1; p = parent[static_cast<size_t>(p)]) {
                     path.push_back(p);
@@ -467,7 +467,7 @@ SyntheticGalaxy generate_stellaris_galaxy(int32_t num_slots, uint32_t seed) {
 // Test 1: Prologue Signature Verification against stellaris.exe
 // ============================================================================
 void test_stellaris_signature() {
-    std::printf("\n=== Test 1: Stellaris v4.6.1 Prologue Signature Verification ===\n");
+    std::printf("\n=== Test 1: Stellaris v4.6.2 Prologue Signature Verification ===\n");
     const char* exe_path = "D:\\SteamLibrary\\steamapps\\common\\Stellaris\\stellaris.exe";
     std::ifstream f(exe_path, std::ios::binary);
     if (!f.good()) {

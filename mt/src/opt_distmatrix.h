@@ -9,38 +9,38 @@
 namespace mts {
 
 // ============================================================================
-// Audited Stellaris Corona Borealis v4.6.1 (25d2) Distance Matrix RVAs
+// Audited Stellaris Corona Borealis v4.6.2 (9281) Distance Matrix RVAs
 // ============================================================================
 // Complete machine-code audit of D:\SteamLibrary\steamapps\common\Stellaris\stellaris.exe
 // (ImageBase 0x140000000):
 //
 //   Outer All-Pairs Galactic Distance Matrix Builder:
-//     0x00b4af80 .. 0x00b4b315 (size 0x395)
+//     0x00b4fc70 .. 0x00b50005 (size 0x395)
 //     Called from 4 sites (the ONLY writer of the global distance/hop matrices):
-//       1) 0x002e468f (in 0x002e4000, galaxy init / hyperlane rebuild)
-//       2) 0x009885f5 (in 0x00987810, galaxy generator)
-//       3) 0x00a103a9 (in 0x00a10380, called by RecalcCachedData 0x002f38e0 @ 0x002f3ddf)
-//       4) 0x00a9c500 (in 0x00a9c2b0, save-game loader)
+//       1) 0x002e534f (in 0x002e4cc0, galaxy init / hyperlane rebuild)
+//       2) 0x0098cd25 (in 0x0098bf40, galaxy generator)
+//       3) 0x00a15249 (in 0x00a15220, called by RecalcCachedData 0x002f45a0 @ 0x002f4a9f)
+//       4) 0x00aa0fe0 (in 0x00aa0d90, save-game loader)
 //
-//   Why vanilla 0x00b4af80 takes ~182 s on 5,000 stars and >30 min on 10,000 stars:
-//     Instead of running N single-source Dijkstras O(N * E log N), 0x00b4af80 invokes
-//     ParallelFor (0x00b4b8b0 -> 0x00b4d4e0 / 0x00b4baf0) over ALL O(N^2) pairs (u, v),
-//     running single-pair A* (0x00b4bdd0) with 3-hop CEntityPool (0x0334d190) lookups on
+//   Why vanilla 0x00b4fc70 takes ~182 s on 5,000 stars and >30 min on 10,000 stars:
+//     Instead of running N single-source Dijkstras O(N * E log N), 0x00b4fc70 invokes
+//     ParallelFor (0x00b505a0 -> 0x00b521d0 / 0x00b507e0) over ALL O(N^2) pairs (u, v),
+//     running single-pair A* (0x00b50ac0) with 3-hop CEntityPool (0x0335a398) lookups on
 //     every hyperlane edge, plus allocating & copying a transient second O(N^2)
 //     Euclidean heuristic cache matrix (100 MB @ 5k, 400 MB @ 10k).
 //
 //   Verified Global Output Layout (all in .data):
-//     0x02a709a0 : CPdxArray<int64_t>            Nearest bypass distance per system (via 0x00b4b370)
-//     0x02a709b8 : CTriangularMatrix<int64_t>    Upper-triangular hyperlane distances (CFixedPoint x100000)
+//     0x02a7da80 : CPdxArray<int64_t>            Nearest bypass distance per system (via 0x00b50060)
+//     0x02a7da98 : CTriangularMatrix<int64_t>    Upper-triangular hyperlane distances (CFixedPoint x100000)
 //                  - Unreachable sentinel: -100000 (0xfffffffffffe7960)
-//     0x02a709e8 : CTriangularMatrix<uint16_t>   Upper-triangular hyperlane hop counts along shortest path
+//     0x02a7dac8 : CTriangularMatrix<uint16_t>   Upper-triangular hyperlane hop counts along shortest path
 //                  - Unreachable sentinel: 0xFFFF (65535)
 //
-//   Exact Upper-Triangular Indexing (verified in 0x00b4b820, 0x00b4b320, 0x00b4af10):
+//   Exact Upper-Triangular Indexing (verified in 0x00b50510, 0x00b50010, 0x00b4fc00):
 //     M = CEntityPool::max_id + 1;  row_offsets.size = M - 1;  values.size = M * (M - 1) / 2
 //     For 0 <= u < v < M: index = row_offsets[u] + (v - u - 1)
 //
-//   Exact Tie-Breaking (verified in 0x00b4c2f0..0x00b4c336 & 0x00b4cb40):
+//   Exact Tie-Breaking (verified in 0x00b50fe0..0x00b51026 & 0x00b51830):
 //     Shortest weighted distance (sum of int64_t hyperlane weights at [edge+0x10]),
 //     tie-broken lexicographically by minimum hop count.
 namespace distmatrix_rva {
@@ -55,7 +55,7 @@ inline constexpr uint32_t kResizeFillUint16Array        = 0x00831130u;
 inline constexpr uint32_t kReserveInt64Array            = 0x0028e030u;
 inline constexpr uint32_t kComputeNearestBypassDist     = 0x00b50060u;
 
-// Audited single-pair A* (solely called by 0x00b4af80 via 0x00b4b8b0 -> 0x00b4baf0 / 0x00b4d4e0)
+// Audited single-pair A* (solely called by 0x00b4fc70 via 0x00b505a0 -> 0x00b507e0 / 0x00b521d0)
 inline constexpr uint32_t kSinglePairAStar              = 0x00b50ac0u;
 
 // Audited globals
@@ -189,7 +189,7 @@ struct CsrSolveMetrics {
     uint32_t threads_used   = 0;
 };
 
-// Helper: populate upper-triangular row_offsets[0..M-2] identically to 0x00b4b820.
+// Helper: populate upper-triangular row_offsets[0..M-2] identically to 0x00b50510.
 // Returns total upper-triangular entries M * (M - 1) / 2.
 uint32_t build_triangular_row_offsets(int32_t num_nodes, uint32_t* out_row_offsets);
 
@@ -198,7 +198,7 @@ uint32_t build_triangular_row_offsets(int32_t num_nodes, uint32_t* out_row_offse
 // Precondition:
 //   - dist_values[0..total-1] pre-initialized to distmatrix_rva::kUnreachableDist (-100000)
 //   - hop_values[0..total-1]  pre-initialized to distmatrix_rva::kUnreachableHops  (0xFFFF)
-//   - row_offsets[0..M-2]     populated via build_triangular_row_offsets / 0x00b4b820
+//   - row_offsets[0..M-2]     populated via build_triangular_row_offsets / 0x00b50510
 //   - graph.is_symmetric == true and all edge weights >= 0 (no overflow)
 // Returns true on success.
 bool solve_apsp_csr_parallel(
@@ -228,8 +228,8 @@ bool extract_and_validate_csr_from_pool(
 //   positive integer N                 -> N (verify first N fast calls)
 uint64_t parse_distmatrix_verify_limit(const wchar_t* value);
 
-// Byte-exact entry-by-entry comparison of fast CSR vs vanilla 0x00b4af80 snapshots
-// across all 3 global output arrays (0x02a709b8 dists, 0x02a709e8 hops, 0x02a709a0 bypass)
+// Byte-exact entry-by-entry comparison of fast CSR vs vanilla 0x00b4fc70 snapshots
+// across all 3 global output arrays (0x02a7da98 dists, 0x02a7dac8 hops, 0x02a7da80 bypass)
 // plus both triangular row_offsets tables. Records up to max_samples_per_kind mismatches per kind.
 DistMatrixVerifyReport compare_distmatrix_snapshots(
     int32_t                                num_nodes,
@@ -256,7 +256,7 @@ DistMatrixVerifyReport compare_distmatrix_snapshots(
     std::vector<DistMatrixMismatchSample>* out_samples,
     size_t                                 max_samples_per_kind = 10);
 
-// Inspect audited Stellaris hook spec table (1 entry: 0x00b4af80).
+// Inspect audited Stellaris hook spec table (1 entry: 0x00b4fc70).
 const DistMatrixHookSpec* get_stellaris_distmatrix_hook_specs(size_t* out_count);
 
 // Thread-safe snapshot of module telemetry.

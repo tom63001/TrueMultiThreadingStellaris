@@ -1487,7 +1487,7 @@ void __fastcall detour_gui_obj_insert_after(void* self, void* sibling) {
     g_s6.orig_gui_ins_after(self, sibling);
 }
 
-// S6R1 / S6R1v3: CGuiGraphics::CollectRenderObjects (0x01dc2d40)
+// S6R1 / S6R1v3: CGuiGraphics::CollectRenderObjects (0x01dcbca0)
 void __fastcall detour_collect_render_objects(
     void*          gui_gfx,
     const float*   parent_mat,
@@ -1519,7 +1519,7 @@ void __fastcall detour_collect_render_objects(
     g_s6.gui_nodes_emitted += m.nodes_emitted;
 }
 
-// S6R2a: CMapIconManager::CullIcons (0x017742b0)
+// S6R2a: CMapIconManager::CullIcons (0x0177b450)
 void __fastcall detour_cull_icons(void* mgr) {
     ++g_s6.cull_icons_calls;
     if (!mgr) return;
@@ -1545,7 +1545,7 @@ void __fastcall detour_cull_icons(void* mgr) {
     g_s6.cull_singletons_elided += met.singletons_elided;
 }
 
-// S6R2b: CMapIconManager::Update (0x017739b0)
+// S6R2b: CMapIconManager::Update (0x0177ab50)
 void __fastcall detour_map_icon_mgr_update(void* mgr) {
     ++g_s6.icon_mgr_calls;
     const int64_t now = s6_qpc_now();
@@ -1568,7 +1568,7 @@ void __fastcall detour_map_icon_mgr_update(void* mgr) {
     g_s6.pace_state.last_icon_update_qpc = s6_qpc_now();
 }
 
-// S6R6a: CMapIconManager::UpdateGalacticObjIcons (0x01776a70)
+// S6R6a: CMapIconManager::UpdateGalacticObjIcons (0x0177dc10)
 void __fastcall detour_update_gal_obj_icons(void* mgr) {
     ++g_s6.gal_icons_calls;
     if (mgr != nullptr) {
@@ -1588,7 +1588,7 @@ void __fastcall detour_update_gal_obj_icons(void* mgr) {
     g_s6.orig_update_gal_ic(mgr);
 }
 
-// S6R6b+c: UpdateIconArray<CGalacticObjectMapIcon> (0x01778b40)
+// S6R6b+c: UpdateIconArray<CGalacticObjectMapIcon> (0x0177fce0)
 void __fastcall detour_update_gal_icon_array(void* gal_icons_p, void* pool_p, void* all_icons_p) {
     if (!gal_icons_p || !pool_p || !all_icons_p) {
         g_s6.orig_update_gal_arr(gal_icons_p, pool_p, all_icons_p);
@@ -1655,7 +1655,7 @@ void __fastcall detour_update_gal_icon_array(void* gal_icons_p, void* pool_p, vo
                 const int32_t psz = *reinterpret_cast<const int32_t*>(pool_arr + 0x14u);
                 g_s6.fn_carray_insert_at(pool_p, psz, &icon);
                 g_s6.gal_removed_scratch.push_back(icon);
-                // Swap-remove from gal_icons (exact match to 0x01778c30..0x01778c4a)
+                // Swap-remove from gal_icons (exact match to 0x0177fdd0..0x0177fdea)
                 gal_data[i] = gal_data[gal_count - 1];
                 --gal_count;
                 *reinterpret_cast<int32_t*>(gal_arr + 0x14u) = gal_count;
@@ -1683,7 +1683,7 @@ void __fastcall detour_update_gal_icon_array(void* gal_icons_p, void* pool_p, vo
         return;
     }
 
-    // Phase 2: Off-screen viewport gating for parallel vfn+0x10 (0x01790910) & serial vfn+0x18 (0x01790990)
+    // Phase 2: Off-screen viewport gating for parallel vfn+0x10 (0x01797ab0) & serial vfn+0x18 (0x01797b30)
     const bool grid_active = (*reinterpret_cast<const int32_t*>(mgr + 0x274u) != 0);
     g_s6.gal_active_scratch.clear();
     if (g_s6.gal_active_scratch.capacity() < static_cast<size_t>(gal_count)) {
@@ -1712,7 +1712,7 @@ void __fastcall detour_update_gal_icon_array(void* gal_icons_p, void* pool_p, vo
         return;
     }
 
-    // Run engine's own parallel vfn+0x10 (0x0177b0e0) ONLY on the compact on-screen array!
+    // Run engine's own parallel vfn+0x10 (0x01782280) ONLY on the compact on-screen array!
     struct TempPdxArray {
         uint64_t vtable_pad;
         void**   data;
@@ -1745,7 +1745,7 @@ void __fastcall detour_update_gal_icon_array(void* gal_icons_p, void* pool_p, vo
     void* p_temp = &temp_arr;
     g_s6.fn_gal_icon_pfor(&desc, &p_temp, pdx_pool);
 
-    // Run serial vfn+0x18 (0x01790990) ONLY on the compact on-screen icons with byte[+0x8c] != 0
+    // Run serial vfn+0x18 (0x01797b30) ONLY on the compact on-screen icons with byte[+0x8c] != 0
     for (int32_t i = 0; i < active_cnt; ++i) {
         auto* const icon = static_cast<uint8_t*>(g_s6.gal_active_scratch[static_cast<size_t>(i)]);
         if (icon[0x8cu] != 0u) {
@@ -1756,7 +1756,7 @@ void __fastcall detour_update_gal_icon_array(void* gal_icons_p, void* pool_p, vo
     }
 }
 
-// S6R3a: CGui::HandleInput (0x01dc63c0) — instant event-driven wake + minimized/MidTick skip
+// S6R3a: CGui::HandleInput (0x01dcf320) — instant event-driven wake + minimized/MidTick skip
 void __fastcall detour_gui_handle_input(void* gui, void* mouse, void* arg3, void* events) {
     ++g_s6.handle_input_calls;
     const int32_t evt_count = events
@@ -1800,7 +1800,7 @@ void __fastcall detour_gui_handle_input(void* gui, void* mouse, void* arg3, void
     g_s6.orig_gui_handle_in(gui, mouse, arg3, events);
 }
 
-// S6R3b-v2: Mid-function replacement of CGui::HandleInput widget scan loop (0x01dc6a2e..0x01dc6a9b)
+// S6R3b-v2: Mid-function replacement of CGui::HandleInput widget scan loop (0x01dcf98e..0x01dcf9fb)
 extern "C" void* __fastcall s6_gui_update_elements_entry(void* gui_self, void* mouse) {
     ++g_s6.gui_loop_calls;
     if (!gui_self) return nullptr;
@@ -1864,7 +1864,7 @@ UINT WINAPI detour_get_double_click_time() {
     return static_cast<UINT>(res);
 }
 
-// S6R5a: CApplication::UpdateOneFrame (0x01c05f50) — ONLY pace genuine in-game mid-tick calls
+// S6R5a: CApplication::UpdateOneFrame (0x01c0e8c0) — ONLY pace genuine in-game mid-tick calls
 void __fastcall detour_app_update_one_frame(void* app, uint8_t b_outer_loop) {
     const bool in_midtick = (b_outer_loop == 0u) && s6_is_true_midtick_render();
 
@@ -1893,7 +1893,7 @@ void __fastcall detour_app_update_one_frame(void* app, uint8_t b_outer_loop) {
     g_s6.in_midtick_frame = prev_mid;
 }
 
-// S6R5b: CInGameIdler::Render (0x00a363a0) — preserves CGameIdler::Render (0x003cff10) alt-tab recovery!
+// S6R5b: CInGameIdler::Render (0x00a3b140) — preserves CGameIdler::Render (0x003d0e00) alt-tab recovery!
 // Never starves CInGameIdler::Render indefinitely: enforces a periodic D3D11/Gfx drain floor
 // (4 Hz minimized, 2 Hz when fast_hz==0) so GfxNewFrame & D3D11 flush queued updates and
 // prevent unbounded GPU/staging memory growth during long minimized or fast-forward runs.
@@ -1936,7 +1936,7 @@ void __fastcall detour_ingame_idler_render(void* idler, uint8_t b_allow_throttle
     ++g_s6.rendered_since_tick;
 }
 
-// S6R7: CInGameIdler::UpdateTickSpeed (0x00a3fc10) — smooth interactive zoom/pan/system-entry budget
+// S6R7: CInGameIdler::UpdateTickSpeed (0x00a44a00) — smooth interactive zoom/pan/system-entry budget
 uint8_t __fastcall detour_update_tick_speed(void* idler_p, float dt) {
     if (g_s6.enable_smooth_interact && idler_p != nullptr) {
         const int64_t now = s6_qpc_now();
@@ -2090,7 +2090,7 @@ bool s6_should_allow_midtick_render() noexcept {
     if (!g_s6.enabled || !g_s6.enable_render_pace || g_s6.in_outer_render) {
         return true;
     }
-    // 0.5 ms RDTSC fast-path: ShouldRenderMidTick (0x002e76d0) is polled ~50,000x/day inside
+    // 0.5 ms RDTSC fast-path: ShouldRenderMidTick (0x002e8390) is polled ~50,000x/day inside
     // tight simulation loops; caching negative decisions avoids 2M+ QPC & syscall polls!
     const uint64_t tsc = __rdtsc();
     if (!g_s6.pregate_cached_allow &&

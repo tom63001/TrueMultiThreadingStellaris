@@ -11,54 +11,54 @@ namespace mts {
 // Stage 4 Module: UpdateAI + MonthlyUpdate + Cross-Phase Optimization
 //                 (MTS_OPT_S4_AI)
 // ============================================================================
-// Audited against stellaris.exe Corona Borealis v4.6.1 (25d2), ImageBase 0x140000000.
+// Audited against stellaris.exe Corona Borealis v4.6.2 (9281), ImageBase 0x140000000.
 // Driven by Post-Stage-3B 200 Hz X-Ray profile on mega_5000star_2700.sav where:
-//   - UpdateAI      (0x00300820) = 21.96 s/yr (16.4% of remaining sim)
-//   - MonthlyUpdate (0x002fd760) =  9.52 s/yr ( 7.1% of remaining sim)
+//   - UpdateAI      (0x003015a0) = 21.96 s/yr (16.4% of remaining sim)
+//   - MonthlyUpdate (0x002fe420) =  9.52 s/yr ( 7.1% of remaining sim)
 //   - Cross-phase   CTrigger     = ~6.0+ s/yr & WorkerPopOrWait = 54.4% worker samples!
 //
 // Six surgical, 100.000% bit-exact optimizations (12 detours + 1 code patch = 13 sites,
 // ZERO collisions with all 78 Stage 3A+3B sites, all 12 opt_s4_daily sites, and all 7
 // opt_s4_micro sites):
 //
-//   S4A1 [~4-6 s/yr] Clausewitz Worker Sentinel Spin-Backoff Fix (0x01cfc500)
+//   S4A1 [~4-6 s/yr] Clausewitz Worker Sentinel Spin-Backoff Fix (0x01d052a0)
 //        - Eliminates 54.4% cross-CCD LOCK XADD livelock on [sq+0xc0] in WorkerPopOrWait
 //          when the sole sentinel worker loops while [sq+0x80] > 0. Holds the sentinel
 //          token across adaptive Zen 3 _mm_pause() + SwitchToThread() polling of read-only
 //          ring indices, preserving exact sleep/wakeup/shutdown state machine.
 //
 //   S4A2 [~4.5-6 s/yr] Resumable Dijkstra + Bypass/Passability Cache for AI Safe Path
-//        - 0x00cb6680 (AiFindSafePath) + 0x006ef480 (CBypass::CanCountryUse):
+//        - 0x00cbd3f0 (AiFindSafePath) + 0x006f11c0 (CBypass::CanCountryUse):
 //        - Eliminates 258 KB _alloca + 168 KB zeroing + TLS+0x378 O(K^2) bypass setup
 //          per call via per-thread generation-stamped scratch, O(1) hop-count tie-break,
 //          exact binary min-heap permutation, per-UpdateAI-epoch bypass/passability/cost
 //          caches, and incremental resumable Dijkstra across consecutive destinations
 //          from the same (src_sys, ctx).
 //
-//   S4A3 [~2-3.5 s/yr] Generation-Stamped & Resumable Fleet Pathfinding (0x00f7cb60, 0x00f7d620)
+//   S4A3 [~2-3.5 s/yr] Generation-Stamped & Resumable Fleet Pathfinding (0x00f83cf0, 0x00f847b0)
 //        - Replaces 258 KB stack _alloca + 168 KB clear + O(K^2) TLS+0x378 bypass scans in
 //          both FleetFindPath variants with per-thread generation-stamped Dijkstra, O(1)
 //          hop-count tie-break, direct bypass enumeration + exact cost math matching
-//          0x00f83090/0x00850490, and resumable cache when (epoch, src, ctx, extra) match.
+//          0x00f8a220/0x00854040, and resumable cache when (epoch, src, ctx, extra) match.
 //
-//   S4A4 [~1.5-2.5 s/yr] O(N) Distance-Key Precompute for AI Fleet Sort (0x00d38a70, 0x00d38970)
-//        - Replaces O(N log N) / O(N^2) repeated 0x007670a0 calls inside std::stable_sort
-//          comparator 0x00d17b20 with O(unique_systems) precompute + exact stable sort.
+//   S4A4 [~1.5-2.5 s/yr] O(N) Distance-Key Precompute for AI Fleet Sort (0x00d40030, 0x00d3ff30)
+//        - Replaces O(N log N) / O(N^2) repeated 0x00769020 calls inside std::stable_sort
+//          comparator 0x00d1f0e0 with O(unique_systems) precompute + exact stable sort.
 //
 //   S4A5 [~2-3 s/yr] MonthlyUpdate Planet-Job Modifier Hash Cache + Zero-Skip Economic Sum
-//        - 0x00c3e020 (NPlanetJobs_AvailPass) + 0x00efcc90 (CPlanet::GetAvailableJobSlots):
+//        - 0x00c44b70 (NPlanetJobs_AvailPass) + 0x00f03f80 (CPlanet::GetAvailableJobSlots):
 //          builds a tiny per-thread open-addressed hash table of planet+0x170 modifiers once
 //          per planet during NPlanetJobs availability passes (O(1) lookup for all ~60 jobs
 //          instead of ~180 linear scans), plus single-pass 3-ID AVX2/scalar scan outside.
-//        - 0x017cb4f0 (29B code patch inside CEconomicUnit::SumCountry 0x017ca630):
+//        - 0x017d25c0 (29B code patch inside CEconomicUnit::SumCountry 0x017d17c0):
 //          skips LOCK ADD when resource delta == 0 (~90%+ of slots), eliminating cross-core
 //          false-sharing cache-line ping-pong on country economy accumulators.
 //
 //   S4A6 [~3-4.5 s/yr] Cross-Phase CTrigger Devirtualizer & Iterative AST Evaluator
-//        - 0x003dbbc0 (CTrigger::Evaluate) + 0x003dda40 (CAndTrigger::EvalImpl) +
-//          0x01af3a20 (COrTrigger::EvalImpl):
-//        - Scans .rdata once at init for all CTrigger vtables (vt[2]==0x003dbbc0 &&
-//          vt[23]==0x003dc300) into an immutable read-only hash table caching (scope_mask,
+//        - 0x003dc8a0 (CTrigger::Evaluate) + 0x003de720 (CAndTrigger::EvalImpl) +
+//          0x01afbe50 (COrTrigger::EvalImpl):
+//        - Scans .rdata once at init for all CTrigger vtables (vt[2]==0x003dc8a0 &&
+//          vt[23]==0x003dcfe0) into an immutable read-only hash table caching (scope_mask,
 //          eval_impl_fn, kind). Evaluates AND/OR/Scripted/Leaf trees iteratively with lazy
 //          per-scope IsValid caching, zero shared hot-path writes (100% safe concurrently
 //          with Stellaris workers and opt_s4_daily S4D1 CreateThread workers!).
@@ -86,7 +86,7 @@ inline constexpr uint32_t kAiFleetStableSort       = 0x00d40030u; // S4A4a detou
 inline constexpr uint32_t kAiFleetInsertSort       = 0x00d3ff30u; // S4A4b detour
 inline constexpr uint32_t kPlanetGetAvailJobSlots  = 0x00f03f80u; // S4A5a detour
 inline constexpr uint32_t kNPlanetJobsAvailPass    = 0x00c44b70u; // S4A5b detour
-inline constexpr uint32_t kSumCountryLoopPatch     = 0x017d25c0u; // S4A5c 29B patch inside 0x017ca630
+inline constexpr uint32_t kSumCountryLoopPatch     = 0x017d25c0u; // S4A5c 29B patch inside 0x017d17c0
 inline constexpr uint32_t kTriggerEvaluate         = 0x003dc8a0u; // S4A6a detour
 inline constexpr uint32_t kAndTriggerEvalImpl      = 0x003de720u; // S4A6b detour
 inline constexpr uint32_t kOrTriggerEvalImpl       = 0x01afbe50u; // S4A6c detour
@@ -210,13 +210,13 @@ inline constexpr int64_t  kUnreachableCost         = -100000LL; // 0xfffffffffff
 
 } // namespace s4_ai_rva
 
-// Exact 32-byte path node layout directly compatible with Stellaris 0x00f825b0
+// Exact 32-byte path node layout directly compatible with Stellaris 0x00f89740
 struct S4AiPathNode32 {
     void*           sys_ptr;    // +0x00 CGalacticObject*
     S4AiPathNode32* parent;     // +0x08 parent node in path tree
     int64_t         g_cost;     // +0x10 accumulated path cost
     int32_t         is_bypass;  // +0x18 0 = hyperlane/start, 1 = bypass
-    uint32_t        hops;       // +0x1c O(1) hop count for exact tie-break (unread by 0x00f825b0)
+    uint32_t        hops;       // +0x1c O(1) hop count for exact tie-break (unread by 0x00f89740)
 };
 static_assert(sizeof(S4AiPathNode32) == 32, "S4AiPathNode32 must be 32 bytes");
 
@@ -304,10 +304,10 @@ struct S4AiStatsSnapshot {
 
 bool s4_ai_cpu_supports_avx2() noexcept;
 
-// S4A5: Exact Stellaris CFixedPoint multiply matching 0x00efcd17..0x00efce74 bit-for-bit.
+// S4A5: Exact Stellaris CFixedPoint multiply matching 0x00f04007..0x00f04164 bit-for-bit.
 int64_t s4_ai_fixed_mul_exact(int64_t a, int64_t b) noexcept;
 
-// S4A5: Single-pass 3-ID AVX2/scalar modifier lookup (exact match to 3x 0x002d3f00).
+// S4A5: Single-pass 3-ID AVX2/scalar modifier lookup (exact match to 3x 0x002d4bc0).
 void s4_ai_mod_lookup_3id(
     const int32_t* ids,
     const int64_t* vals_stride16_qwords,
@@ -339,8 +339,8 @@ struct S4AiPlanetModCache {
     int64_t lookup(int32_t mod_id) const noexcept;
 };
 
-// S4A2/S4A3: Exact vanilla binary min-heap operations (matching 0x00cb6990..0x00cb6a85
-// and 0x00cb6d20..0x00cb6d75 down to equal-cost child tie choice!).
+// S4A2/S4A3: Exact vanilla binary min-heap operations (matching 0x00cbd700..0x00cbd7f5
+// and 0x00cbda90..0x00cbdae5 down to equal-cost child tie choice!).
 struct S4AiMinHeap {
     S4AiHeapEntry* data     = nullptr;
     int16_t*       pos_map  = nullptr; // indexed by node_idx
@@ -376,7 +376,7 @@ struct S4AiTestDijkstraResult {
 
 bool s4_ai_run_resumable_dijkstra_selftest(uint32_t seed, uint32_t trials);
 
-// S4A4: Exact distance-key precompute + stable sort matching 0x00d38a70 / 0x00d38970.
+// S4A4: Exact distance-key precompute + stable sort matching 0x00d40030 / 0x00d3ff30.
 using S4AiDistKeyFn = int64_t (*)(void* item, void* user_ctx);
 void s4_ai_stable_sort_by_key(
     void**        first,
@@ -388,7 +388,7 @@ void s4_ai_stable_sort_by_key(
 bool s4_ai_decode_scope_mask_stub(const uint8_t* code, size_t max_len, uint64_t* out_mask) noexcept;
 
 // S4A6: Direct self-test of iterative trigger AST evaluator including CScopeTrigger
-// non-virtual base-class calls (0x01af7430 -> 0x003dbbc0), AND/OR short-circuit, Scripted bool.
+// non-virtual base-class calls (0x01aff860 -> 0x003dc8a0), AND/OR short-circuit, Scripted bool.
 bool s4_ai_run_trigger_dispatch_selftest();
 
 // S4A5c: Expose exact 29-byte expected & patched sequences for PE64 verification tests.

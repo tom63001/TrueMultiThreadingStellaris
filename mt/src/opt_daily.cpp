@@ -25,7 +25,7 @@ namespace {
 // Audited Hook Specification Table (10 clean RVAs, 0 collisions w/ existing 52)
 // ============================================================================
 // Every single RVA verified against D:\SteamLibrary\steamapps\common\Stellaris\stellaris.exe
-// v4.6.1 (25d2): pdata=True, clean 5-byte stolen prologue, zero short branches/rets.
+// v4.6.2 (9281): pdata=True, clean 5-byte stolen prologue, zero short branches/rets.
 constexpr DailyHookSpec kDailyHookSpecs[] = {
     { "SectorHopBFS_AllowUnassigned", 0x00a5be60u, {0x4c,0x89,0x4c,0x24,0x20,0x4c,0x89,0x44,0x24,0x18,0x48,0x89}, 12 },
     { "SectorHopBFS_StrictSector",    0x00a5b4c0u, {0x4c,0x89,0x4c,0x24,0x20,0x4c,0x89,0x44,0x24,0x18,0x48,0x89}, 12 },
@@ -85,7 +85,7 @@ using ScopeMapClearFn      = void (__fastcall*)(void* map);
 using CrtFreeFn            = void (__fastcall*)(void* ptr);
 using VirtualDeleteFn      = void (__fastcall*)(void* obj, uint32_t flags);
 
-// Exact 16-byte NativeOpinionCache read by 0x01b12ea0 (opinion_level trigger) via PE TLS+0x10628
+// Exact 16-byte NativeOpinionCache read by 0x01b1b7c0 (opinion_level trigger) via PE TLS+0x10628
 struct NativeOpinionCache {
     uint32_t dim;
     uint32_t pad;
@@ -593,7 +593,7 @@ uint16_t __fastcall detour_sector_hop(
 }
 
 // ============================================================================
-// D2: Parallel CShip::RecalculateStats Batch (0x0034a090 -> 0x00dd1bf0 -> 0x003447b0)
+// D2: Parallel CShip::RecalculateStats Batch (0x0034b040 -> 0x00dd9060 -> 0x00345760)
 // ============================================================================
 struct ShipBatchJobCtx {
     void* const*          ships;
@@ -632,7 +632,7 @@ void flush_deferred_ships() noexcept {
     if (raw_n == 0u) return;
 
     // Re-resolve every deferred ship handle through CEntityPool<CShip> to skip any ship
-    // destroyed/freed later during the serial 0x002fb740 CShip::DailyUpdate loop (prevents UAF @ 0x00baec5a!).
+    // destroyed/freed later during the serial 0x002fc400 CShip::DailyUpdate loop (prevents UAF @ 0x00bb4b5a!).
     const uint8_t* const ship_pool = read_global_ptr(daily_rva::kShipPoolPtr);
     void* const          null_ship = read_global_voidp(daily_rva::kNullShipPtr);
     g_daily.resolved_ships.clear();
@@ -691,8 +691,8 @@ void __fastcall detour_ship_pfor_pre(void* ctx, uint32_t edx_val, uint32_t count
     // Run vanilla parallel ship pre-pass first
     g_daily.orig_ship_pfor_pre(ctx, edx_val, count, r9_val);
 
-    // 0x0034a090 has exactly 1 caller (0x002fb70c, immediately before the 0x002fb740 serial ship loop).
-    // Open the defer window for CShip::DailyUpdate -> 0x00dd1bf0(ship, 0) calls.
+    // 0x0034b040 has exactly 1 caller (0x002fc3cc, immediately before the 0x002fc400 serial ship loop).
+    // Open the defer window for CShip::DailyUpdate -> 0x00dd9060(ship, 0) calls.
     if (g_daily.enable_ship) {
         g_daily.deferred_ship_handles.clear();
         if (count > 0u && g_daily.deferred_ship_handles.capacity() < count) {
@@ -711,7 +711,7 @@ void __fastcall detour_ship_recalc(void* ship, uint8_t autogen_design) {
         if (ret_rva == daily_rva::kRetAddrShipDailyRecalc && ship != nullptr) {
             // Exact safety gate: if the ship's fleet has bit 18 set in [fleet+0x1268]
             // (repairing fleet, which queries fleet->GetHullRatio/GetArmorRatio across sibling ships
-            // during CShip::DailyRegenImpl @ 0x00db4375), run inline for 100% bit-exactness.
+            // during CShip::DailyRegenImpl @ 0x00dbb985), run inline for 100% bit-exactness.
             const uint8_t* fleet_pool = read_global_ptr(daily_rva::kFleetPoolPtr);
             void*          null_fleet = read_global_voidp(daily_rva::kNullFleetPtr);
             const uint32_t fleet_h    = *reinterpret_cast<const uint32_t*>(
@@ -846,10 +846,10 @@ uint8_t __fastcall detour_ship_can_regen_hull(void* ship) {
 }
 
 // ============================================================================
-// D4: CCountry::UpdateSystemAccessCache (0x00820130) Memoization & Bitsets
+// D4: CCountry::UpdateSystemAccessCache (0x00823bc0) Memoization & Bitsets
 // ============================================================================
 // Per-call stack cache for owner -> 6-bit HasAccessTo mask (eliminates ~98% of
-// 5.6M/day calls to 0x007ec0b0) + thread-local bitsets for [country+0x2bd0] and [country+0xe0].
+// 5.6M/day calls to 0x007ef7c0) + thread-local bitsets for [country+0x2c10] and [country+0xe0].
 struct AccessOwnerCache {
     static constexpr size_t kCap  = 512u; // power of 2, handles up to 384+ distinct owners cleanly
     static constexpr size_t kMask = kCap - 1u;
@@ -997,7 +997,7 @@ void __fastcall detour_country_sys_access(void* country) {
     }
     const int32_t  dim     = *reinterpret_cast<const int32_t*>(gal_mgr + 0x10dcu) + 1;
 
-    // Exact resize + zeroing matching 0x00820165..0x0082019c
+    // Exact resize + zeroing matching 0x00823bf5..0x00823c2c
     out_arr->size = 0;
     if (dim > 0) {
         g_daily.fn_reserve_u16(out_arr, dim);
@@ -1024,7 +1024,7 @@ void __fastcall detour_country_sys_access(void* country) {
     const uint8_t* sb_pool      = read_global_ptr(daily_rva::kStarbasePoolPtr);
     void*          null_sb      = read_global_voidp(daily_rva::kNullStarbasePtr);
 
-    // Pre-index [country+0x2bd0] (blocked systems, 0x0081fbf0) and [country+0xe0] (restricted systems)
+    // Pre-index [country+0x2c10] (blocked systems, 0x00823680) and [country+0xe0] (restricted systems)
     // into O(1) generation-stamped lookup arrays, verifying exact 32-bit handle equality!
     t_access_bits.prepare(dim);
     const uint32_t gen = t_access_bits.cur_gen;
@@ -1096,11 +1096,11 @@ void __fastcall detour_country_sys_access(void* country) {
         auto* const s_bytes = static_cast<uint8_t*>(sys);
         const uint32_t sys_handle = *reinterpret_cast<const uint32_t*>(s_bytes + daily_rva::kGalObjHandleOff);
         const int32_t  sys_idx    = static_cast<int32_t>(sys_handle & 0x00FFFFFFu);
-        if (sys_idx > dim) continue; // exact `cmp eax, edi; jg skip` @ 0x0082022d
+        if (sys_idx > dim) continue; // exact `cmp eax, edi; jg skip` @ 0x00823cbd
         // Note: vanilla checks `sys_idx > dim` (though out_arr has size `dim`, real valid IDs are < dim)
         if (sys_idx < 0 || sys_idx >= dim) continue;
 
-        // Bit 0: exact 0x0081fbf0(country, sys)
+        // Bit 0: exact 0x00823680(country, sys)
         uint16_t flags = 0;
         const uint32_t sys_owner_h = *reinterpret_cast<const uint32_t*>(s_bytes + daily_rva::kGalObjOwnerHandleOff);
         void* sys_owner_resolved = resolve_pool_obj<daily_rva::kCountryHandleOff>(country_pool, null_country, sys_owner_h);
@@ -1114,7 +1114,7 @@ void __fastcall detour_country_sys_access(void* country) {
         void* cached_get_owner = nullptr;
         bool  get_owner_computed = false;
 
-        // Bit 1: hostile presence check (0x00820244..0x00820634)
+        // Bit 1: hostile presence check (0x00823cd4..0x008240c4)
         if (has_sensors) {
             vis = g_daily.fn_country_vis(country, sys);
             vis_computed = true;
@@ -1173,7 +1173,7 @@ void __fastcall detour_country_sys_access(void* country) {
             }
         }
 
-        // Bit 2: FOW unseen system check (0x00820634..0x00820651)
+        // Bit 2: FOW unseen system check (0x008240c4..0x008240e1)
         if (fow_mode) {
             if (!vis_computed) {
                 vis = g_daily.fn_country_vis(country, sys);
@@ -1183,12 +1183,12 @@ void __fastcall detour_country_sys_access(void* country) {
             }
         }
 
-        // Bit 3: restricted system check via O(1) bitset (0x00820651..0x00820690)
+        // Bit 3: restricted system check via O(1) bitset (0x008240e1..0x00824120)
         if (t_access_bits.restricted_gen[sys_idx] == gen) {
             flags |= 8u;
         }
 
-        // Bit 4: starbase type flag bit 3 (0x00820690..0x008206eb)
+        // Bit 4: starbase type flag bit 3 (0x00824120..0x0082417b)
         const uint32_t sb_h = *reinterpret_cast<const uint32_t*>(s_bytes + daily_rva::kGalObjStarbaseHandleOff);
         const uint8_t* sb = static_cast<const uint8_t*>(
             resolve_pool_obj<0x20u>(sb_pool, null_sb, sb_h));
@@ -1199,7 +1199,7 @@ void __fastcall detour_country_sys_access(void* country) {
             }
         }
 
-        // Bits 8..13: memoized 6x HasAccessTo(country, 0..5, owner, nullptr) (0x008206eb..0x00820726)
+        // Bits 8..13: memoized 6x HasAccessTo(country, 0..5, owner, nullptr) (0x0082417b..0x008241b6)
         void* owner = get_owner_computed ? cached_get_owner : g_daily.fn_galobj_owner(sys);
         uint8_t access_mask = 0;
         if (owner_cache.lookup(owner, &access_mask)) {
@@ -1221,7 +1221,7 @@ void __fastcall detour_country_sys_access(void* country) {
     ts->access_owner_cache_hits += local_hits;
     ts->access_owner_cache_miss += local_misses;
 
-    // Optional byte-exact shadow verification against vanilla 0x00820130
+    // Optional byte-exact shadow verification against vanilla 0x00823bc0
     if (g_daily.verify_enabled) {
         std::vector<uint16_t> fast_snap(out_data, out_data + dim);
         g_daily.orig_country_access(country);
@@ -1249,9 +1249,9 @@ void __fastcall detour_country_sys_access(void* country) {
 }
 
 // ============================================================================
-// D5: Parallel Country Focus Card Trigger Eval + NativeOpinionCache (0x00a77770)
+// D5: Parallel Country Focus Card Trigger Eval + NativeOpinionCache (0x00a7c560)
 // ============================================================================
-// Exact binary-compatible stack CEventScope built identically to 0x00a7779a..0x00a77912.
+// Exact binary-compatible stack CEventScope built identically to 0x00a7c58a..0x00a7c702.
 struct alignas(16) CountryEventScopeRaw {
     uint8_t bytes[0x180];
 
@@ -1310,7 +1310,7 @@ struct alignas(16) CountryEventScopeRaw {
 
 // Thread-local NativeOpinionCache bound into stellaris.exe's PE TLS+0x10628
 // during read-only CCountryFocusManager trigger evaluation (eliminating redundant
-// 0x007d4400 -> 0x007d4930 opinion recalculations inside opinion_level triggers!).
+// 0x007d7010 -> 0x007d7540 opinion recalculations inside opinion_level triggers!).
 struct ThreadOpinionCacheBuf {
     std::vector<int32_t> matrix;
     NativeOpinionCache   hdr{0, 0, nullptr};
@@ -1461,7 +1461,7 @@ void __fastcall detour_focus_daily(void* focus_mgr) {
         if (!card) continue;
         const uint8_t comp = *reinterpret_cast<const uint8_t*>(card + daily_rva::kFocusCardCompletedOff);
         if (comp != 0u) {
-            // Note: vanilla skips cards with comp != 0 (0x00a77971: cmp byte [rdi+0x20], 0; jne next)
+            // Note: vanilla skips cards with comp != 0 (0x00a7c761: cmp byte [rdi+0x20], 0; jne next)
             continue;
         }
         const uint8_t* card_type = *reinterpret_cast<const uint8_t* const*>(card + daily_rva::kFocusCardTypePtrOff);
@@ -1506,14 +1506,14 @@ void __fastcall detour_focus_daily(void* focus_mgr) {
     g_daily.pool.run_parallel(&focus_eval_worker_fn, &job, trig_count);
 
     // If ZERO cards evaluated true AND dismiss list is empty (~99.5% of calls),
-    // 0x00a77770 has zero mutations to perform and we return immediately (100% bit-exact!).
+    // 0x00a7c560 has zero mutations to perform and we return immediately (100% bit-exact!).
     if (job.any_true.load(std::memory_order_relaxed) == 0u && dismiss_cnt == 0) {
         ++ts->focus_parallel_fast;
         return;
     }
 
     // Rare path (<0.5%): at least one card finished (or dismissed cards need freeing) ->
-    // run vanilla 0x00a77770 on main thread for 100% exact card completion, events, and pool cleanup!
+    // run vanilla 0x00a7c560 on main thread for 100% exact card completion, events, and pool cleanup!
     ++ts->focus_fallback_finished;
     g_daily.orig_focus_daily(focus_mgr);
 }
@@ -1566,7 +1566,7 @@ uint16_t sector_hop_bfs_core(
         return daily_rva::kUnreachableHops;
     }
 
-    // Exact match to 0x00a574b2: src == dst returns 0 without modifying *out_err
+    // Exact match to 0x00a5c2a2: src == dst returns 0 without modifying *out_err
     if (src == dst) {
         if (stat_self_hit) ++(*stat_self_hit);
         return 0u;
@@ -1585,7 +1585,7 @@ uint16_t sector_hop_bfs_core(
         return daily_rva::kUnreachableHops;
     }
 
-    // Exact 100% admissible disconnected-component reject via global hyperlane hop matrix (0x02a709e8):
+    // Exact 100% admissible disconnected-component reject via global hyperlane hop matrix (0x02a7dac8):
     // hop_values[u, v] == 0xFFFF iff u and v have NO hyperlane path of any length in the galaxy.
     const uint32_t dst_idx = dst_handle & 0x00FFFFFFu;
     if (env.hop_values && env.hop_row_offsets && env.hop_row_offsets_size > 0) {
@@ -1603,7 +1603,7 @@ uint16_t sector_hop_bfs_core(
     }
 
     // Generation-stamped O(visited) unweighted BFS.
-    // Exact vanilla semantics (0x00a57576): edges from node at depth `cur_g` are expanded
+    // Exact vanilla semantics (0x00a5c366): edges from node at depth `cur_g` are expanded
     // iff `cur_g <= max_jumps`, yielding neighbor depth `cur_g + 1` (up to `max_jumps + 1`).
     if (stat_bfs_run) ++(*stat_bfs_run);
     t_sector_bfs.prepare(num_sys);
@@ -1621,7 +1621,7 @@ uint16_t sector_hop_bfs_core(
     while (head < t_sector_bfs.queue.size()) {
         const auto cur = t_sector_bfs.queue[head++];
         const uint16_t cur_g = cur.dist;
-        // Never expand edges if cur_g > max_jumps (matches 0x00a57576: cmp di, [r14]; ja skip)
+        // Never expand edges if cur_g > max_jumps (matches 0x00a5c366: cmp di, [r14]; ja skip)
         if (cur_g > max_jumps) continue;
 
         const auto* cur_b = static_cast<const uint8_t*>(cur.sys);
@@ -1640,7 +1640,7 @@ uint16_t sector_hop_bfs_core(
             const uint32_t nb_idx_s16 = static_cast<uint32_t>(static_cast<int32_t>(nb_s16));
             if (vgen[nb_idx_s16] == gen) continue;
 
-            // Resolve neighbor CGalacticObject* identically to 0x00a5751b..0x00a5754a
+            // Resolve neighbor CGalacticObject* identically to 0x00a5c30b..0x00a5c33a
             const void* nb_obj = env.null_gal;
             const uint32_t pool_idx = nb_handle & 0x00FFFFFFu;
             if (pool_idx < pool_cap && pool_slots) {
@@ -1652,7 +1652,7 @@ uint16_t sector_hop_bfs_core(
                 }
             }
 
-            // Mark visited (both admissible and inadmissible nodes are marked closed in vanilla 0x00a57971!)
+            // Mark visited (both admissible and inadmissible nodes are marked closed in vanilla 0x00a5c761!)
             vgen[nb_idx_s16] = gen;
             ++visited_cnt;
 

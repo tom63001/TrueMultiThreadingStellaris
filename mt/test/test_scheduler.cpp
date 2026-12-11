@@ -429,7 +429,7 @@ static void test_smart_wakeup_engine() {
 static void test_ttas_live_patch() {
     std::printf("\n[TEST 5] Live machine-code stress test of CModifierNode::MarkDirty TTAS patch\n");
 
-    // Exact 38 bytes from stellaris.exe 0x002d2125..0x002d214b + `ret` (0xC3)
+    // Exact 38 bytes from stellaris.exe 0x002d2de5..0x002d2e0b + `ret` (0xC3)
     static const uint8_t kOrigMarkDirtySpin[39] = {
         0xf0,0x0f,0xba,0x29,0x00,                   // +0:  lock bts dword ptr [rcx], 0
         0x73,0x14,                                  // +5:  jae +0x14 (-> +27)
@@ -456,7 +456,7 @@ static void test_ttas_live_patch() {
     size_t len = 0;
     mts::get_ttas_markdirty_patch(&exp, &pat, &len);
 
-    // Apply production mts_apply_code_patch at +7 (exact offset of 0x002d212c relative to 0x002d2125)
+    // Apply production mts_apply_code_patch at +7 (exact offset of 0x002d2dec relative to 0x002d2de5)
     bool patched = mts::mts_apply_code_patch(
         "Test_TTAS_MarkDirty",
         reinterpret_cast<uintptr_t>(code + 7),
@@ -627,7 +627,7 @@ static int __fastcall hk_rel32_test(void* a, void* b) {
 static void test_taskslab_free_rel32_detour() {
     std::printf("\n[TEST 8] Live mts_install_detour relocation of TaskSlab_Free 0F 84 rel32 prologue\n");
 
-    // Mirrors TaskSlab_Free (0x01d25760): test rdx, rdx; je +9 (return 0); mov eax, 42; ret; xor eax, eax; ret
+    // Mirrors TaskSlab_Free (0x01d2e7a0): test rdx, rdx; je +9 (return 0); mov eax, 42; ret; xor eax, eax; ret
     static const uint8_t kStub[] = {
         0x48, 0x85, 0xd2,                   // +0:  test rdx, rdx
         0x0f, 0x84, 0x06, 0x00, 0x00, 0x00, // +3:  je +6 (-> +15)

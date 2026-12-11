@@ -1,4 +1,4 @@
-// rip_profiler.cpp - Low-overhead Multi-Thread x64 Stack-Walk X-Ray Profiler for Stellaris v4.6.1 (25d2)
+// rip_profiler.cpp - Low-overhead Multi-Thread x64 Stack-Walk X-Ray Profiler for Stellaris v4.6.2 (9281)
 // Usage:
 //   rip_profiler.exe --pid <PID> --duration <sec> --hz <200> --out <report.json> [--md <summary.md>] [--exe <path>]
 //   rip_profiler.exe --selftest
@@ -45,19 +45,19 @@ constexpr size_t   kStackSnapBytes    = 32 * 1024;
 constexpr uint32_t kMaxWalkDepth      = 32;
 constexpr uint32_t kMaxHistWorkers    = 32;
 
-// Known Stellaris v4.6.1 (25d2) RVAs for phase detection, scheduler-wait classification, and annotations
-constexpr uint32_t kRvaAdvanceTick      = 0x002ed5d0u;
-constexpr uint32_t kRvaMicroUpdate      = 0x002eea90u;
-constexpr uint32_t kRvaDailyUpdate      = 0x002f8e00u;
-constexpr uint32_t kRvaMonthlyUpdate    = 0x002fd760u;
-constexpr uint32_t kRvaYearlyUpdate     = 0x002ff0a0u;
-constexpr uint32_t kRvaUpdateAI         = 0x00300820u;
+// Known Stellaris v4.6.2 (9281) RVAs for phase detection, scheduler-wait classification, and annotations
+constexpr uint32_t kRvaAdvanceTick      = 0x002ee290u;
+constexpr uint32_t kRvaMicroUpdate      = 0x002ef750u;
+constexpr uint32_t kRvaDailyUpdate      = 0x002f9ac0u;
+constexpr uint32_t kRvaMonthlyUpdate    = 0x002fe420u;
+constexpr uint32_t kRvaYearlyUpdate     = 0x002ffd60u;
+constexpr uint32_t kRvaUpdateAI         = 0x003015a0u;
 
-constexpr uint32_t kRvaWaitGroupWait    = 0x01cf9f80u;
-constexpr uint32_t kRvaSpinWaitTask     = 0x00171bc0u;
-constexpr uint32_t kRvaWorkerIdle       = 0x01cfcd80u;
-constexpr uint32_t kRvaWakeWorkers      = 0x01cfd500u;
-constexpr uint32_t kRvaWorkerTrampoline = 0x01cfb620u;
+constexpr uint32_t kRvaWaitGroupWait    = 0x01d02d20u;
+constexpr uint32_t kRvaSpinWaitTask     = 0x00171e40u;
+constexpr uint32_t kRvaWorkerIdle       = 0x01d05b20u;
+constexpr uint32_t kRvaWakeWorkers      = 0x01d062a0u;
+constexpr uint32_t kRvaWorkerTrampoline = 0x01d043c0u;
 
 struct KnownSymbol {
     uint32_t    rva;
@@ -65,53 +65,54 @@ struct KnownSymbol {
 };
 
 constexpr KnownSymbol kKnownStellarisSymbols[] = {
-    { 0x002ed5d0u, "AdvanceTick" },
-    { 0x002eea90u, "MicroUpdate" },
-    { 0x002f8e00u, "DailyUpdate" },
-    { 0x002fd760u, "MonthlyUpdate" },
-    { 0x002ff0a0u, "YearlyUpdate" },
-    { 0x00300820u, "UpdateAI" },
-    { 0x00300a40u, "UpdateAI::Flush" },
-    { 0x00c93650u, "CAICountry::UpdateParallel" },
-    { 0x00c93990u, "CAICountry::ParallelForDispatch" },
-    { 0x00c311e0u, "NPlanetJobs_Run" },
-    { 0x00ed78e0u, "ColonyMonthlyDemog" },
-    { 0x017d0660u, "CEconomicUnitManager::Update" },
-    { 0x002d1a20u, "CModifierNodeManager::Update" },
-    { 0x002d2070u, "CModifierNode::MarkDirty" },
-    { 0x007c3620u, "CCountry::MonthlyUpdate" },
-    { 0x00e905c0u, "CCombatSerial" },
-    { 0x00db5700u, "ShipMicroSerial" },
-    { 0x008e7e20u, "CMissile::MicroUpdateSerial" },
-    { 0x00db1310u, "ShipDailyRegen" },
-    { 0x007bf460u, "CloakDetect" },
-    { 0x00543ad0u, "COnAction::Fire" },
-    { 0x01cf9f80u, "WaitGroup::Wait" },
-    { 0x00171bc0u, "SpinWaitTask" },
-    { 0x01cfcd80u, "WorkerIdle" },
-    { 0x01cfd500u, "WakeWorkers" },
-    { 0x01cfb620u, "WorkerTrampoline" },
-    { 0x002e76d0u, "ShouldRenderMidTick" },
-    { 0x002e7760u, "MidTickRender" },
-    { 0x00f7c030u, "PathfindGeneral" },
-    { 0x00f7f8c0u, "PathfindFleet" },
-    { 0x0035b740u, "SubmitBatchTask" },
-    { 0x0016d5d0u, "SubmitSingleTask" },
-    { 0x0016d960u, "SharedRing::DrainOnWorkerSubmit" },
-    { 0x01cfa100u, "WaitGroup::MoveAssign" },
-    { 0x01cfa380u, "WaitGroup::AppendResize" },
-    { 0x01d25640u, "TaskSlab::Alloc" },
-    { 0x01d25760u, "TaskSlab::Free" },
-    { 0x00b4af80u, "RecalcGalacticDistanceMatrix" },
-    { 0x00b4bdd0u, "VanillaAStarSinglePair" },
-    { 0x002f38e0u, "RecalcCachedData" },
-    { 0x00a363a0u, "RenderFrame" },
-    { 0x02216abcu, "_malloc_base" },
-    { 0x0221699cu, "_free_base" },
-    { 0x022169dcu, "_calloc_base" },
-    { 0x02219450u, "_realloc_base" },
-    { 0x021ffc84u, "_aligned_malloc" },
-    { 0x021ffc68u, "_aligned_free" },
+    { 0x002ee290u, "AdvanceTick" },
+    { 0x002ef750u, "MicroUpdate" },
+    { 0x002f9ac0u, "DailyUpdate" },
+    { 0x002fe420u, "MonthlyUpdate" },
+    { 0x002ffd60u, "YearlyUpdate" },
+    { 0x003015a0u, "UpdateAI" },
+    { 0x00c9a3a0u, "CAICountry::UpdateParallel" },
+    { 0x00c9a6e0u, "CAICountry::ParallelForDispatch" },
+    { 0x00c37d30u, "NPlanetJobs_Run" },
+    { 0x00edec10u, "ColonyMonthlyDemog" },
+    { 0x017d78a0u, "CEconomicUnitManager::Update" },
+    { 0x002d26e0u, "CModifierNodeManager::Update" },
+    { 0x002d2d30u, "CModifierNode::MarkDirty" },
+    { 0x007c6230u, "CCountry::MonthlyUpdate" },
+    { 0x00e97860u, "CCombatSerial" },
+    { 0x00dbcd00u, "ShipMicroSerial" },
+    { 0x008ebb90u, "CMissile::MicroUpdateSerial" },
+    { 0x00db8920u, "ShipDailyRegen" },
+    { 0x007c2070u, "CloakDetect" },
+    { 0x00544ff0u, "COnAction::Fire" },
+    { 0x01d02d20u, "WaitGroup::Wait" },
+    { 0x00171e40u, "SpinWaitTask" },
+    { 0x01d052a0u, "WorkerPopOrWait" },
+    { 0x01d05840u, "WorkerLoop" },
+    { 0x01d05b20u, "WorkerIdle" },
+    { 0x01d062a0u, "WakeWorkers" },
+    { 0x01d043c0u, "WorkerTrampoline" },
+    { 0x002e8390u, "ShouldRenderMidTick" },
+    { 0x002e8420u, "MidTickRender" },
+    { 0x00f831c0u, "PathfindGeneral" },
+    { 0x00f86a50u, "PathfindFleet" },
+    { 0x0035c6f0u, "SubmitBatchTask" },
+    { 0x0016d850u, "SubmitSingleTask" },
+    { 0x0016dbe0u, "SharedRing::DrainOnWorkerSubmit" },
+    { 0x01d02ea0u, "WaitGroup::MoveAssign" },
+    { 0x01d03120u, "WaitGroup::AppendResize" },
+    { 0x01d2e680u, "TaskSlab::Alloc" },
+    { 0x01d2e7a0u, "TaskSlab::Free" },
+    { 0x00b4fc70u, "RecalcGalacticDistanceMatrix" },
+    { 0x00b50ac0u, "VanillaAStarSinglePair" },
+    { 0x002f45a0u, "RecalcCachedData" },
+    { 0x00a3b140u, "RenderFrame" },
+    { 0x02220dfcu, "_malloc_base" },
+    { 0x02220cdcu, "_free_base" },
+    { 0x02220d1cu, "_calloc_base" },
+    { 0x02223790u, "_realloc_base" },
+    { 0x02209fc4u, "_aligned_malloc" },
+    { 0x02209fa8u, "_aligned_free" },
 };
 
 static std::unordered_map<uint32_t, std::string> build_known_symbol_map() {
@@ -1210,7 +1211,7 @@ static int run_profiler(const ProfilerConfig& cfg) {
             walked_stacks[i].resize(kMaxWalkDepth);
             walked_depths[i] = walk_captured_stack(captured[i], walked_stacks[i].data());
 
-            // Auto-confirm Main thread as the thread executing AdvanceTick (0x002ed5d0)
+            // Auto-confirm Main thread as the thread executing AdvanceTick (0x002ee290)
             if (!main_tid_confirmed_by_stack) {
                 for (uint32_t f = 0; f < walked_depths[i]; ++f) {
                     const auto& wf = walked_stacks[i][f];

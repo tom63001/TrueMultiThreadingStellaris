@@ -696,7 +696,7 @@ inline bool country_is_valid(void* country) noexcept {
 // S5A: Serial Fast-Skips & Dead-Code Elimination (7 sites)
 // ============================================================================
 
-// S5A1: CDelayedEvents::DailyUpdate (0x00b9ac90)
+// S5A1: CDelayedEvents::DailyUpdate (0x00ba0990)
 void __fastcall detour_delayed_events_daily(void* self) {
     S5ThreadStats* const st = get_s5_stats();
     if (self) {
@@ -721,12 +721,12 @@ void __fastcall detour_delayed_events_daily(void* self) {
     g_s5.orig_delayed_ev(self);
 }
 
-// S5A2: DeadCode_ShipArr (0x00d7e220) — 100% pure stack dead code
+// S5A2: DeadCode_ShipArr (0x00d85830) — 100% pure stack dead code
 void __fastcall detour_dead_ship_arr(void* /*fleet*/) {
     ++get_s5_stats()->dead_ship_arr_skips;
 }
 
-// S5A4: CFleet::SetShipsCloakVisible (0x00d9f3a0) — read-before-write + prefetch
+// S5A4: CFleet::SetShipsCloakVisible (0x00da69c0) — read-before-write + prefetch
 void __fastcall detour_fleet_set_ships_cloak_vis(void* fleet, uint8_t vis) {
     if (!fleet) {
         g_s5.orig_set_cloak_vis(fleet, vis);
@@ -774,7 +774,7 @@ void __fastcall detour_fleet_set_ships_cloak_vis(void* fleet, uint8_t vis) {
     st->cloak_vis_writes_done    += written;
 }
 
-// S5A5: CCloakDetectComp::Update (0x00fb34d0) — fast-return for non-starbase non-detector fleets
+// S5A5: CCloakDetectComp::Update (0x00fba670) — fast-return for non-starbase non-detector fleets
 void __fastcall detour_cloak_comp_update(void* comp, int32_t mode) {
     if (comp && mode != 1) {
         const auto* cb = static_cast<const uint8_t*>(comp);
@@ -789,7 +789,7 @@ void __fastcall detour_cloak_comp_update(void* comp, int32_t mode) {
     g_s5.orig_cloak_comp_upd(comp, mode);
 }
 
-// S5A6: CShip::DailyRegen (0x00db36a0) — healthy/non-repairing/non-starving fast-skip
+// S5A6: CShip::DailyRegen (0x00dbacb0) — healthy/non-repairing/non-starving fast-skip
 void __fastcall detour_ship_daily_regen(void* ship) {
     S5ThreadStats* const st = get_s5_stats();
     if (!ship) {
@@ -807,7 +807,7 @@ void __fastcall detour_ship_daily_regen(void* ship) {
     bool can_fast_skip = false;
     if (fleet) {
         const uint8_t fstate = fleet[s5_daily_rva::kFleetStateByteOff];
-        // Starvation check @ 0x00db373f..0x00db3755: only states 5, 6, 9 enter starvation
+        // Starvation check @ 0x00dbad4f..0x00dbad65: only states 5, 6, 9 enter starvation
         const bool maybe_starving = (((static_cast<uint8_t>(fstate - 5u) & 0xFAu) == 0u) && fstate != 0x0Au);
         const int32_t repair_timer = *reinterpret_cast<const int32_t*>(sb + s5_daily_rva::kShipRepairTimerOff);
 
@@ -864,7 +864,7 @@ void __fastcall detour_ship_daily_regen(void* ship) {
             ++st->ship_regen_idle_skips;
             return;
         }
-        // Exact match to epilogue @ 0x00db442b: when sil == 0 (no regen), clear bit 0 of [ship+0x510]
+        // Exact match to epilogue @ 0x00dbba3b: when sil == 0 (no regen), clear bit 0 of [ship+0x510]
         auto* flags_ptr = reinterpret_cast<uint32_t*>(sb + s5_daily_rva::kShipFlagsOff);
         const uint32_t f = *flags_ptr;
         if (f & 1u) {
@@ -883,7 +883,7 @@ void __fastcall detour_ship_daily_regen(void* ship) {
     g_s5.orig_ship_daily_regen(ship);
 }
 
-// S5A7: ShouldRenderMidTick (0x00a3fb80) — RDTSC 1ms throttle eliminates 3,204 QPC vcalls/day
+// S5A7: ShouldRenderMidTick (0x00a44970) — RDTSC 1ms throttle eliminates 3,204 QPC vcalls/day
 uint8_t __fastcall detour_should_render_midtick_qpc(void* app, float arg1) {
     S5ThreadStats* const st = get_s5_stats();
     const uint64_t now = __rdtsc();
@@ -901,7 +901,7 @@ uint8_t __fastcall detour_should_render_midtick_qpc(void* app, float arg1) {
 }
 
 // ============================================================================
-// S5B: Fused Ship Regen (0x00dd1a70) & Power/MaxHP Carry-Over (0x00baeba0 + 3x)
+// S5B: Fused Ship Regen (0x00dd8ee0) & Power/MaxHP Carry-Over (0x00bb4aa0 + 3x)
 // ============================================================================
 
 inline int64_t clamp_mod_val_s5(int64_t val, int32_t mod_id, const uint8_t* defs) noexcept {
@@ -1073,7 +1073,7 @@ struct S5TlsModLut {
 
 thread_local S5TlsModLut t_s5_mod_lut;
 
-// S5B1: Fused 3-in-1 CShip::CalcRegenAll (0x00dd1a70)
+// S5B1: Fused 3-in-1 CShip::CalcRegenAll (0x00dd8ee0)
 void __fastcall detour_ship_calc_regen_all(void* ship) {
     S5ThreadStats* const st = get_s5_stats();
     if (!ship) {
@@ -1265,7 +1265,7 @@ struct S5TlsHsaCarry {
 
 thread_local S5TlsHsaCarry t_s5_hsa_carry;
 
-// S5B2: Fused CShip::CalcPower (0x00baeba0) + HSA carry-over + RecalcStats epoch stamp
+// S5B2: Fused CShip::CalcPower (0x00bb4aa0) + HSA carry-over + RecalcStats epoch stamp
 int64_t* __fastcall detour_ship_calc_power(int64_t* out, void* ship) {
     S5ThreadStats* const st = get_s5_stats();
     if (!out || !ship) {
@@ -1273,7 +1273,7 @@ int64_t* __fastcall detour_ship_calc_power(int64_t* out, void* ship) {
         return g_s5.orig_calc_power(out, ship);
     }
 
-    // Check if called directly from CShip::RecalculateStats (0x00dd1c37 -> ret 0x00dd1c3c)
+    // Check if called directly from CShip::RecalculateStats (0x00dd90a7 -> ret 0x00dd90ac)
     const uintptr_t ret_addr = reinterpret_cast<uintptr_t>(_ReturnAddress());
     const bool from_recalc = (ret_addr == (g_s5.exe_base + s5_daily_rva::kShipRecalcCalcPowerRet));
 
@@ -1497,7 +1497,7 @@ int64_t* __fastcall detour_ship_calc_power(int64_t* out, void* ship) {
     return out;
 }
 
-// S5B3: CShipDesign::CalcMaxHull (0x00bb63a0)
+// S5B3: CShipDesign::CalcMaxHull (0x00bbc2a0)
 int64_t* __fastcall detour_calc_max_hull(int64_t* out, void* design, const void* mod, void* fleet, void* tooltip) {
     S5ThreadStats* const st = get_s5_stats();
     if (!tooltip && (t_s5_hsa_carry.mask & 1u) != 0u &&
@@ -1524,7 +1524,7 @@ int64_t* __fastcall detour_calc_max_hull(int64_t* out, void* design, const void*
     return g_s5.orig_calc_max_hull(out, design, mod, fleet, tooltip);
 }
 
-// S5B4: CShipDesign::CalcMaxShield (0x00bb6c20)
+// S5B4: CShipDesign::CalcMaxShield (0x00bbcb20)
 int64_t* __fastcall detour_calc_max_shield(int64_t* out, void* design, const void* mod, void* fleet, void* tooltip) {
     S5ThreadStats* const st = get_s5_stats();
     if (!tooltip && (t_s5_hsa_carry.mask & 2u) != 0u &&
@@ -1551,7 +1551,7 @@ int64_t* __fastcall detour_calc_max_shield(int64_t* out, void* design, const voi
     return g_s5.orig_calc_max_shield(out, design, mod, fleet, tooltip);
 }
 
-// S5B5: CShipDesign::CalcMaxArmor (0x00bb7610)
+// S5B5: CShipDesign::CalcMaxArmor (0x00bbd510)
 int64_t* __fastcall detour_calc_max_armor(int64_t* out, void* design, const void* mod, void* fleet, void* tooltip) {
     S5ThreadStats* const st = get_s5_stats();
     if (!tooltip && (t_s5_hsa_carry.mask & 4u) != 0u &&
@@ -1582,7 +1582,7 @@ int64_t* __fastcall detour_calc_max_armor(int64_t* out, void* design, const void
 // S5C: Fleet Parallel LPT + Duplicate Ship Recalc Dedup
 // ============================================================================
 
-// S5C1: CModifierNodeManager::Update (0x0033c5a0)
+// S5C1: CModifierNodeManager::Update (0x0033d380)
 void __fastcall detour_modnode_mgr_update(void* mgr) {
     g_s5.orig_modnode_mgr_upd(mgr);
     // Advance epoch after modifier recomputation completes (never wraps to 0)
@@ -1631,7 +1631,7 @@ void s5_fleet_par_worker(void* raw_ctx, uint32_t /*wi*/, uint32_t /*nw*/) {
     get_s5_stats()->fleet_par_fleets_run += local_run;
 }
 
-// S5C2: CFleet::DailyParWrapper (0x0034a300) — exact 8-arg ABI
+// S5C2: CFleet::DailyParWrapper (0x0034b2b0) — exact 8-arg ABI
 void __fastcall detour_fleet_daily_par_wrapper(
     void*    rcx,
     void*    rdx,
@@ -1691,7 +1691,7 @@ void __fastcall detour_fleet_daily_par_wrapper(
     size_t heavy_count = 0;
     s5_build_lpt_bucket_order(t_weights.data(), begin, end, 40u, 8u, t_order, &heavy_count);
 
-    // Preserve exact vanilla ParallelFor guard flag [exe + 0x02a35688]
+    // Preserve exact vanilla ParallelFor guard flag [exe + 0x02a42688]
     auto* const guard_ptr = reinterpret_cast<uint8_t*>(g_s5.exe_base + s5_daily_rva::kParallelForGuardFlag);
     const uint8_t old_guard = *guard_ptr;
     *guard_ptr = 1u;
@@ -1719,7 +1719,7 @@ void __fastcall detour_fleet_daily_par_wrapper(
     g_s5.pool.release_dispatch();
 }
 
-// S5C3: CFleet::UpdateShipStats (0x00d83ee0) — epoch-guarded skip of redundant 2nd CShip::RecalculateStats
+// S5C3: CFleet::UpdateShipStats (0x00d8b4f0) — epoch-guarded skip of redundant 2nd CShip::RecalculateStats
 void __fastcall detour_fleet_update_ship_stats(void* fleet, uint8_t skip_recalc, uint8_t r8b) {
     if (!fleet || !g_s5.in_daily_fleet_par.load(std::memory_order_acquire) ||
         skip_recalc != 0u || r8b != 1u || !g_s5.ship_recalc_epoch)
@@ -1729,7 +1729,7 @@ void __fastcall detour_fleet_update_ship_stats(void* fleet, uint8_t skip_recalc,
     }
 
     auto* const fb = static_cast<uint8_t*>(fleet);
-    // Exact zeroing of [fleet + 0x1340..0x134c] matching 0x00d83ef9..0x00d83f04
+    // Exact zeroing of [fleet + 0x1340..0x134c] matching 0x00d8b509..0x00d8b514
     *reinterpret_cast<uint64_t*>(fb + 0x1340u) = 0ULL;
     *reinterpret_cast<uint64_t*>(fb + 0x1348u) = 0ULL;
 
@@ -1861,7 +1861,7 @@ inline void append_mod_entry_direct(uint8_t* dst, int32_t id, int64_t val, uint8
     mark_mod_def_used_norfo(def_entry);
 }
 
-// S5D1: CModifier::AddModifier (0x002c93b0)
+// S5D1: CModifier::AddModifier (0x002ca070)
 void __fastcall detour_mod_add_modifier(
     void*        dst_ptr,
     const void*  src_ptr,
@@ -1945,7 +1945,7 @@ void __fastcall detour_mod_add_modifier(
     }
 }
 
-// S5D2: CModifier::AddEntryUnscaled (0x002c8f30)
+// S5D2: CModifier::AddEntryUnscaled (0x002c9bf0)
 void __fastcall detour_mod_add_entry_unscaled(void* dst_ptr, const void* entry_ptr) {
     ++get_s5_stats()->mod_entry_calls;
     if (!dst_ptr || !entry_ptr) {
@@ -1970,7 +1970,7 @@ void __fastcall detour_mod_add_entry_unscaled(void* dst_ptr, const void* entry_p
     }
 }
 
-// S5D3: CModifier::AddEntryScaled (0x002c9170)
+// S5D3: CModifier::AddEntryScaled (0x002c9e30)
 void __fastcall detour_mod_add_entry_scaled(void* dst_ptr, const void* entry_ptr, int64_t scale) {
     ++get_s5_stats()->mod_entry_calls;
     if (!dst_ptr || !entry_ptr) {
@@ -1996,7 +1996,7 @@ void __fastcall detour_mod_add_entry_scaled(void* dst_ptr, const void* entry_ptr
     }
 }
 
-// S5D4: CModifier::CopyScaled (0x002d72a0) — single Reserve + branch-hoisted direct write
+// S5D4: CModifier::CopyScaled (0x002d7f60) — single Reserve + branch-hoisted direct write
 void __fastcall detour_mod_copy_scaled(void* dst_ptr, const void* src_ptr, int64_t scale) {
     ++get_s5_stats()->mod_copy_scaled_calls;
     if (!dst_ptr || !src_ptr) {
@@ -2073,7 +2073,7 @@ void __fastcall detour_mod_copy_scaled(void* dst_ptr, const void* src_ptr, int64
     *reinterpret_cast<int32_t*>(dst + 0x44u) = out_n;
 }
 
-// S5D5: CModifier::CloneChildren (0x002d7a10) — single Reserve + direct array write
+// S5D5: CModifier::CloneChildren (0x002d86d0) — single Reserve + direct array write
 void __fastcall detour_mod_clone_children(void* dst_arr_ptr, const void* src_arr_ptr, void* freelist) {
     ++get_s5_stats()->mod_clone_children_calls;
     if (!dst_arr_ptr || !src_arr_ptr) {
@@ -2116,7 +2116,7 @@ void __fastcall detour_mod_clone_children(void* dst_arr_ptr, const void* src_arr
     *reinterpret_cast<int32_t*>(dst_arr + 0x14u) = need;
 }
 
-// S5D6: CModifierNode::MarkDirtyEntry (0x002d3380) — leaf fast-path skipping 0x002d2070!
+// S5D6: CModifierNode::MarkDirtyEntry (0x002d4040) — leaf fast-path skipping 0x002d2d30!
 uint8_t __fastcall detour_mod_node_mark_dirty_entry(void* node_ptr, uint32_t cat_mask) {
     if (!node_ptr) {
         return g_s5.orig_mod_mark_dirty_e(node_ptr, cat_mask);
@@ -2134,11 +2134,11 @@ uint8_t __fastcall detour_mod_node_mark_dirty_entry(void* node_ptr, uint32_t cat
         }
     }
 
-    // Exact atomic byte exchange matching 0x002d33b2: xchg byte ptr [node+0x108], 1
+    // Exact atomic byte exchange matching 0x002d4072: xchg byte ptr [node+0x108], 1
     _InterlockedExchange8(reinterpret_cast<volatile char*>(node + 0x108u), 1);
 
     // Leaf fast-path: if children_count == 0 and no writer holds RW-spinlock [node+0x124],
-    // 0x002d2070 does zero work (verified 0x002d2152..0x002d23e3)!
+    // 0x002d2d30 does zero work (verified 0x002d2e12..0x002d30a3)!
     const uint32_t child_cnt = *reinterpret_cast<const volatile uint32_t*>(node + 0x138u);
     const uint32_t rw_lock   = *reinterpret_cast<const volatile uint32_t*>(node + 0x124u);
     S5ThreadStats* const st  = get_s5_stats();
@@ -2222,19 +2222,19 @@ inline void mark_cloak_shadow_dirty(void* cloak_det) noexcept {
     }
 }
 
-// S5E1c: CCloakDetection::InitOwnMap (0x00bfb480)
+// S5E1c: CCloakDetection::InitOwnMap (0x00c01fd0)
 void __fastcall detour_cloak_init_own(void* cloak_det) {
     g_s5.orig_cloak_init_own(cloak_det);
     mark_cloak_shadow_dirty(cloak_det);
 }
 
-// S5E1d: CCloakDetection::UpdateOwnBFS (0x00bfbc90) — exact 5-arg ABI
+// S5E1d: CCloakDetection::UpdateOwnBFS (0x00c027e0) — exact 5-arg ABI
 void __fastcall detour_cloak_upd_bfs(void* cloak_det, uint32_t sys_h, int32_t val, void* arg4, void* arg5) {
     g_s5.orig_cloak_upd_bfs(cloak_det, sys_h, val, arg4, arg5);
     mark_cloak_shadow_dirty(cloak_det);
 }
 
-// S5E1a: Pass1_Wrapper (0x00348d00) — sync dirty own_detection shadows once on main thread
+// S5E1a: Pass1_Wrapper (0x00349cb0) — sync dirty own_detection shadows once on main thread
 void __fastcall detour_pass1_wrapper(void* ctx, uint32_t edx_val, uint32_t count, uint32_t r9_val) {
     bool synced = false;
     if (g_s5.cloak_shadows) {
@@ -2294,7 +2294,7 @@ inline void cloak_eff_set_value(uint8_t* eff_map, uint32_t sys_h, int32_t val) n
     }
 }
 
-// S5E1b: CCloakDetection::Update (0x00bfaa30) — O(1) unchanged skip + sparse merge
+// S5E1b: CCloakDetection::Update (0x00c01580) — O(1) unchanged skip + sparse merge
 void __fastcall detour_cloak_detect_update(void* cloak_det) {
     S5ThreadStats* const st = get_s5_stats();
     if (!cloak_det || !g_s5.cloak_shadows || !g_s5.pass1_cloak_synced.load(std::memory_order_acquire)) {
@@ -2327,7 +2327,7 @@ void __fastcall detour_cloak_detect_update(void* cloak_det) {
         return;
     }
 
-    // Gather allies via exact 0x007e3ea0 using SBO stack buffer matching 0x00bfaa4b..0x00bfaac0
+    // Gather allies via exact 0x007e6ab0 using SBO stack buffer matching 0x00c0159b..0x00c01610
     void* sbo_buf[512];
     CloakAlliesArrayRaw allies{};
     allies.vtable  = g_s5.exe_base + s5_daily_rva::kCloakAlliesArrVtable;
@@ -2470,7 +2470,7 @@ void __fastcall detour_cloak_detect_update(void* cloak_det) {
 }
 
 // ============================================================================
-// S5E2: Pass2 Exact-Once Parallel 0x00641650 + Galaxy Fleet CSR + AVX2 vis>=3
+// S5E2: Pass2 Exact-Once Parallel 0x00642ad0 + Galaxy Fleet CSR + AVX2 vis>=3
 // ============================================================================
 
 struct S5SysBlocksJob {
@@ -2524,7 +2524,7 @@ void build_pass2_snapshot() {
     snap.max_fleet_id   = max_flt;
     snap.max_country_id = max_cntry;
 
-    // (a) Exact-once parallel 0x00641650 over all active systems (zero thundering herd!)
+    // (a) Exact-once parallel 0x00642ad0 over all active systems (zero thundering herd!)
     const uint32_t* sys_handles = *reinterpret_cast<const uint32_t* const*>(gs + 0x380u);
     const int32_t   sys_count   = *reinterpret_cast<const int32_t*>(gs + 0x38cu);
 
@@ -2678,7 +2678,7 @@ void build_pass2_snapshot() {
     snap.active.store(true, std::memory_order_release);
 }
 
-// S5E2a: Pass2_Dispatch (0x00361c80)
+// S5E2a: Pass2_Dispatch (0x00362c30)
 void __fastcall detour_pass2_dispatch(void* range_ctx, void* ctx_ptr, void* task_pool, void* r9) {
     ++get_s5_stats()->pass2_batches;
     build_pass2_snapshot();
@@ -2708,7 +2708,7 @@ inline void write_sorted_u32_pdx_arr(PdxU32ArrRaw* arr, const std::vector<uint32
     }
 }
 
-// S5E2b: CCountry::UpdateVisibleFleets (0x007e3180)
+// S5E2b: CCountry::UpdateVisibleFleets (0x007e5d90)
 void __fastcall detour_update_visible_fleets(void* country) {
     if (!country || !g_s5.pass2_snap.active.load(std::memory_order_acquire)) {
         g_s5.orig_upd_vis_fleets(country);
@@ -2954,7 +2954,7 @@ void __fastcall detour_update_visible_fleets(void* country) {
 }
 
 // ============================================================================
-// S5E3: Pass4 160 KB L2-Resident System Snapshot + Lazy Cloak-Detect (0x00361e50)
+// S5E3: Pass4 160 KB L2-Resident System Snapshot + Lazy Cloak-Detect (0x00362e00)
 // ============================================================================
 
 inline bool fleet_passes_static_hostile_filter(const uint8_t* fleet) noexcept {
@@ -3372,7 +3372,7 @@ void s5_pass4_worker(void* raw_ctx, uint32_t /*wi*/, uint32_t /*nw*/) {
     }
 }
 
-// S5E3: Pass4_Dispatch (0x00361e50)
+// S5E3: Pass4_Dispatch (0x00362e00)
 void __fastcall detour_pass4_dispatch(void* range_ctx, void* ctx_ptr, void* task_pool, void* r9) {
     if (!range_ctx || !ctx_ptr) {
         g_s5.orig_pass4_dispatch(range_ctx, ctx_ptr, task_pool, r9);
@@ -3787,7 +3787,7 @@ OptModuleResult init_opt_s5_daily(const MtContext& ctx) {
                            reinterpret_cast<void**>(&g_s5.orig_delayed_ev));
         install_detour_idx(1, reinterpret_cast<void*>(&detour_dead_ship_arr),
                            reinterpret_cast<void**>(&g_s5.orig_dead_ship_arr));
-        // S5A3: 2B dead-code skip patch (`eb 5a` + 10x NOP at 0x00d77cf9 -> 0x00d77d55)
+        // S5A3: 2B dead-code skip patch (`eb 5a` + 10x NOP at 0x00d7f309 -> 0x00d7f365)
         {
             const auto& e = kS5DailyVerifyTable[2];
             constexpr uint8_t kPatchDeadGetLeader[12] = {

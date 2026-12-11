@@ -77,7 +77,7 @@ struct MockEntityPool {
     }
 };
 
-// Literal reference translation of vanilla Stellaris 0x00a57070 / 0x00a566d0 A*
+// Literal reference translation of vanilla Stellaris 0x00a5be60 / 0x00a5b4c0 A*
 uint16_t vanilla_sector_astar_ref(
     const mts::SectorBfsEnv& env,
     const void*              src,
@@ -297,7 +297,7 @@ void test_d1_sector_bfs() {
     // Exact max_jumps = 0 boundary (1-hop neighbor returns 1, 2-hop returns 0xFFFF)
     err_out = 999u;
     d = mts::sector_hop_bfs_core(env, &objs[0], &objs[1], &err_out, kCountry, kSector, 0u, true);
-    CHECK(d == 1u && err_out == 999u, "max_jumps=0 finds 1-hop neighbor (matching vanilla 0x00a57576)");
+    CHECK(d == 1u && err_out == 999u, "max_jumps=0 finds 1-hop neighbor (matching vanilla 0x00a5c366)");
     err_out = 999u;
     d = mts::sector_hop_bfs_core(env, &objs[0], &objs[2], &err_out, kCountry, kSector, 0u, true);
     CHECK(d == 0xFFFFu && err_out == 0xFFFFu, "max_jumps=0 rejects 2-hop neighbor and writes 0xFFFF");

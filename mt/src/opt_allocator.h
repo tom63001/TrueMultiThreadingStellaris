@@ -8,36 +8,36 @@
 namespace mts {
 
 // ============================================================================
-// Audited Stellaris Corona Borealis v4.6.1 (25d2) Static UCRT Allocator RVAs
+// Audited Stellaris Corona Borealis v4.6.2 (9281) Static UCRT Allocator RVAs
 // ============================================================================
 // Complete static audit of D:\SteamLibrary\steamapps\common\Stellaris\stellaris.exe
-// (ImageBase 0x140000000, statically linked /MT UCRT, __acrt_heap at RVA 0x03343110):
+// (ImageBase 0x140000000, statically linked /MT UCRT, __acrt_heap at RVA 0x03350250):
 //
 // ALL C/C++/Clausewitz heap allocation paths funnel into exactly 5 UCRT base
 // functions + 2 aligned functions (zero _expand / _aligned_realloc / _aligned_msize
-// exist in the binary; the 3 non-UCRT HeapAlloc sites at 0x01e6a1c0, 0x01e6a4a0,
-// and 0x022278a0 are self-contained Win32 GDI/WinMain buffers that never cross CRT):
+// exist in the binary; the 3 non-UCRT HeapAlloc sites at 0x01e73d40, 0x01e74020,
+// and 0x02231be0 are self-contained Win32 GDI/WinMain buffers that never cross CRT):
 //
-//   - malloc (0x021f6f34), operator new (0x021e2a60), operator new[] (0x021e2aa4),
-//     operator new(nothrow) (0x021e3098), CPdxDefaultAllocator::Alloc (0x01cfb470)
-//       --> _malloc_base  (RVA 0x02216abc)
-//   - calloc (0x021f1870)
-//       --> _calloc_base  (RVA 0x022169dc)
-//   - realloc (0x021f6f3c), _recalloc_base (0x02216284)
-//       --> _realloc_base (RVA 0x02219450)
-//   - free (0x021f17c4), CString/delete thunk (0x01d23cd0), operator delete (0x021e2a9c),
-//     operator delete[] (0x021e3910), CPdxDefaultAllocator::Free (0x01cfb460)
-//       --> _free_base    (RVA 0x0221699c; non-null entry +5 at RVA 0x022169a1)
-//         NOTE: 0x0221699c begins with `test rcx, rcx; je +0x37` (short branch at +3).
-//         Hooking +5 (0x022169a1: `push rbx; sub rsp, 0x20; ...`) preserves the fast
+//   - malloc (0x02201274), operator new (0x021ecda0), operator new[] (0x021ecde4),
+//     operator new(nothrow) (0x021ed3d8), CPdxDefaultAllocator::Alloc (0x01d04210)
+//       --> _malloc_base  (RVA 0x02220dfc)
+//   - calloc (0x021fbbb0)
+//       --> _calloc_base  (RVA 0x02220d1c)
+//   - realloc (0x0220127c), _recalloc_base (0x022205c4)
+//       --> _realloc_base (RVA 0x02223790)
+//   - free (0x021fbb04), CString/delete thunk (0x01d2cd10), operator delete (0x021ecddc),
+//     operator delete[] (0x021edc50), CPdxDefaultAllocator::Free (0x01d04200)
+//       --> _free_base    (RVA 0x02220cdc; non-null entry +5 at RVA 0x02220ce1)
+//         NOTE: 0x02220cdc begins with `test rcx, rcx; je +0x37` (short branch at +3).
+//         Hooking +5 (0x02220ce1: `push rbx; sub rsp, 0x20; ...`) preserves the fast
 //         inline null-return, guarantees non-null RCX at exact x64 entry ABI, and has
 //         zero short branches in the first 17 bytes.
-//   - _recalloc_base (0x02216284)
-//       --> _msize_base   (RVA 0x0220d1f0)
-//   - operator new(size, align_val_t) (0x021e3120), aligned alloc thunk (0x01ee4930)
-//       --> _aligned_malloc (RVA 0x021ffc84)
-//   - operator delete(ptr, align_val_t) (0x021e3cd8), aligned free thunk (0x01ee4920)
-//       --> _aligned_free   (RVA 0x021ffc68)
+//   - _recalloc_base (0x022205c4)
+//       --> _msize_base   (RVA 0x02217530)
+//   - operator new(size, align_val_t) (0x021ed460), aligned alloc thunk (0x01eeec70)
+//       --> _aligned_malloc (RVA 0x02209fc4)
+//   - operator delete(ptr, align_val_t) (0x021ee018), aligned free thunk (0x01eeec60)
+//       --> _aligned_free   (RVA 0x02209fa8)
 namespace allocator_rva {
 
 inline constexpr uint32_t kAcrtHeapGlobal   = 0x03350250u;

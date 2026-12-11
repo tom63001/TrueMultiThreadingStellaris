@@ -53,7 +53,7 @@ struct GalaxyEntitySnapshot {
     int32_t  game_day     = 0;
     int32_t  systems      = -1; // CGameState+0x38c (CGalacticObject active array)
     int32_t  countries    = -1; // CGameState+0x35c (CCountry active array)
-    int32_t  planets      = -1; // CPlanet CEntityPool (0x0334d180) active non-null slots
+    int32_t  planets      = -1; // CPlanet CEntityPool (0x0335a388) active non-null slots
     int32_t  colonies     = -1; // CGameState+0x3ac (CPlanetManager+0x14 active colonies)
     int32_t  pop_groups   = -1; // CGameState+0x43c (CPopGroup active array)
     int32_t  fleets       = -1; // CGameState+0x2fc (CFleet active array)
@@ -68,7 +68,7 @@ struct ProbeConfig {
     bool      bg_silent             = false;
     bool      stop_after_bench      = false;
     bool      only_perf_run         = false; // MTS_PROBE_ONLY_PERF_RUN=1: gate & reset on CGameState+0x95c
-    bool      skip_inner_hooks      = false; // MTS_SKIP_INNER_HOOKS=1: skip 4 per-entity inner hooks
+    bool      skip_inner_hooks      = false; // MTS_SKIP_INNER_HOOKS=1: skip 5 per-entity inner hooks
     bool      allow_gamestate_read  = false; // Internal/test override for CGameState+0x95c/entity reads
     wchar_t   out_json_path[MAX_PATH] = {};
     wchar_t   log_path[MAX_PATH]      = {};

@@ -10,55 +10,55 @@ namespace mts {
 // ============================================================================
 // Stage 4 Module: Deep DailyUpdate Optimization & Parallelization (MTS_OPT_S4_DAILY)
 // ============================================================================
-// Audited against stellaris.exe Corona Borealis v4.6.1 (25d2), ImageBase 0x140000000.
+// Audited against stellaris.exe Corona Borealis v4.6.2 (9281), ImageBase 0x140000000.
 // Driven by Post-Stage-3B 200 Hz X-Ray profile on mega_5000star_2700.sav where
-// DailyUpdate (0x002f8e00) remained the #1 bottleneck at 75.45 s/yr (56.5% of sim).
+// DailyUpdate (0x002f9ac0) remained the #1 bottleneck at 75.45 s/yr (56.5% of sim).
 //
 // Six surgical, 100.000% bit-exact optimizations (10 detours + 2 mid-fn patches = 12 sites,
 // ZERO collisions with all 78 Stage 3A+3B sites and sibling Stage 4 modules):
 //
-//   S4D1 [~11-14 s/yr] Parallel CAnyRelationTrigger::Evaluate (0x01a00ec0)
+//   S4D1 [~11-14 s/yr] Parallel CAnyRelationTrigger::Evaluate (0x01a092f0)
 //        - Fans out pure read-only `any_relation` scans (~180 relations/country) across
 //          a persistent CCD0-pinned CreateThread pool (PE TLS initialized) with atomic
-//          early-exit, per-worker CEventScope (0x0042c180/0x002cf380), and per-worker
+//          early-exit, per-worker CEventScope (0x0042d000/0x002d0040), and per-worker
 //          NativeOpinionCache bound to exe PE TLS+0x10628.
 //
-//   S4D2 [~6-8 s/yr] CModifierNodeManager::CollectDirtyNodesForType (0x00343600)
+//   S4D2 [~6-8 s/yr] CModifierNodeManager::CollectDirtyNodesForType (0x003445b0)
 //        - Fixes vanilla's empty-table scan bug: both per-thread dirty Robin-Hood sets
 //          and the merged main dirty set linearly scanned all `mask+max_psl` empty 8B
 //          buckets even when `count == 0`. Adds O(1) count==0 skip + AVX2 4-bucket scan
 //          with `seen == count` early-exit and single-pass clear.
 //
 //   S4D3 [~5-7 s/yr] Sensor & Visibility Pipeline Overhaul
-//        - S4D3a/b: 0x00348dd0 + 0x00641650 (CGameRuleManager::SystemBlocksSensors):
-//          0x00641650 takes ZERO country parameter — caches per-system boolean once
+//        - S4D3a/b: 0x00349d80 + 0x00642ad0 (CGameRuleManager::SystemBlocksSensors):
+//          0x00642ad0 takes ZERO country parameter — caches per-system boolean once
 //          across all 188 countries per DailyUpdate sensor pass (~188x fewer calls).
-//        - S4D3c: 0x007e45b0 (CCountry::CanSeeFleet): skips 0x00f94030 + 0x00bfb320
+//        - S4D3c: 0x007e71c0 (CCountry::CanSeeFleet): skips 0x00f9b1c0 + 0x00c01e70
 //          (GetCloakDetection) whenever fleet is non-cloaked (`bit 13 == 0`, 99%+ of fleets)
 //          and inlines non-hyperjump system-visibility fast check.
-//        - S4D3d/e: 0x007bba80 + 0x007bc2ea (mid-fn patch inside 0x007bc250):
-//          replaces O(N^2) linear scan over [country->0x2c88+0x50] explored systems
+//        - S4D3d/e: 0x007be690 + 0x007beefa (mid-fn patch inside 0x007bee60):
+//          replaces O(N^2) linear scan over [country->0x2cc8+0x50] explored systems
 //          with a per-thread O(1) generation-stamped lookup table (~500x faster).
 //
 //   S4D4 [~4-6 s/yr] CFleet::DailyUpdateSerial & CPlanetTimedEvent Fast Paths
-//        - S4D4a: 0x00d77b70 (8B mid-fn patch inside 0x00d77b40): checks the 2-ns
-//          origin-validity predicate BEFORE the 53,680-ship 0x00d909b0 scan, eliminating
+//        - S4D4a: 0x00d7f180 (8B mid-fn patch inside 0x00d7f150): checks the 2-ns
+//          origin-validity predicate BEFORE the 53,680-ship 0x00d97fd0 scan, eliminating
 //          99.9999% of redundant ship-array walks.
-//        - S4D4b: 0x00b9b0a0 (CPlanetTimedEvent::CheckTriggerList): inlines the
+//        - S4D4b: 0x00ba0da0 (CPlanetTimedEvent::CheckTriggerList): inlines the
 //          `script_profiler==0 && (trig==null || trig->count_0x8c==0)` fast-reject of
-//          0x009f9a60 with software prefetching (eliminating 0xE0 frame + TLS overhead).
+//          0x009fe410 with software prefetching (eliminating 0xE0 frame + TLS overhead).
 //
 //   S4D5 [~4-5 s/yr] Sector Multi-Destination Bounded BFS Cache
-//        - 0x00a535c0 (CSectorManager::UpdateCountrySectors) +
-//          0x00a53e20 (CSectorManager::FindBestSectorForSystem):
+//        - 0x00a583b0 (CSectorManager::UpdateCountrySectors) +
+//          0x00a58c10 (CSectorManager::FindBestSectorForSystem):
 //          caches bounded multi-destination BFS reachability per sector capital for the
-//          duration of 0x00a535c0 (invalidated immediately if any system is assigned),
+//          duration of 0x00a583b0 (invalidated immediately if any system is assigned),
 //          rejecting unreachable frontier systems in O(1) (~100x fewer BFS runs).
 //
-//   S4D6 [~3-5 s/yr] CShip::CalcRegenStats Single-Pass Multi-ID AVX2 (0x00dcc860)
-//        - Replaces 6 separate modifier scans (4x 0x00e427f0 + 2x 0x002d3f00) and
+//   S4D6 [~3-5 s/yr] CShip::CalcRegenStats Single-Pass Multi-ID AVX2 (0x00dd3e80)
+//        - Replaces 6 separate modifier scans (4x 0x00e49a80 + 2x 0x002d4bc0) and
 //          duplicate fleet-pool lookups with a single-pass AVX2 multi-ID scan over
-//          [ship+0x40] + exact fixed-point math matching 0x00dcc860 bit-for-bit.
+//          [ship+0x40] + exact fixed-point math matching 0x00dd3e80 bit-for-bit.
 //
 // Env toggles:
 //   MTS_OPT_S4_DAILY=1            (master switch, default 0 -> zero overhead when off)
@@ -81,9 +81,9 @@ inline constexpr uint32_t kSensorPassWrapper          = 0x00349d80u; // S4D3a de
 inline constexpr uint32_t kSysBlocksSensors           = 0x00642ad0u; // S4D3b detour
 inline constexpr uint32_t kCountryCanSeeFleet         = 0x007e71c0u; // S4D3c detour
 inline constexpr uint32_t kSensorVisOuter             = 0x007be690u; // S4D3d detour
-inline constexpr uint32_t kSensorVisExploredPatch     = 0x007beefau; // S4D3e patch inside 0x007bc250
+inline constexpr uint32_t kSensorVisExploredPatch     = 0x007beefau; // S4D3e patch inside 0x007bee60
 inline constexpr uint32_t kSensorVisExploredResume    = 0x007bef3fu; // S4D3e resume target
-inline constexpr uint32_t kFleetOriginReorderPatch    = 0x00d7f180u; // S4D4a patch inside 0x00d77b40
+inline constexpr uint32_t kFleetOriginReorderPatch    = 0x00d7f180u; // S4D4a patch inside 0x00d7f150
 inline constexpr uint32_t kTimedModLoop               = 0x00ba0da0u; // S4D4b detour
 inline constexpr uint32_t kSectorUpdateCountry        = 0x00a583b0u; // S4D5a detour
 inline constexpr uint32_t kSectorFindBest             = 0x00a58c10u; // S4D5b detour
@@ -269,7 +269,7 @@ size_t s4_robinhood_drain_u32(
     size_t    out_cap,
     bool      use_avx2);
 
-// S4D2: Exact FNV-1a 32-bit hash matching 0x0034369c..0x003436e4 & 0x007e468d..0x007e46c8.
+// S4D2: Exact FNV-1a 32-bit hash matching 0x0034464c..0x00344694 & 0x007e729d..0x007e72d8.
 inline uint32_t s4_fnv1a_u32(uint32_t key) noexcept {
     uint32_t h = 0x811c9dc5u;
     h = (h ^ (key & 0xFFu)) * 0x01000193u;
@@ -279,14 +279,14 @@ inline uint32_t s4_fnv1a_u32(uint32_t key) noexcept {
     return h;
 }
 
-// S4D3c: Exact Robin-Hood u32 set membership matching 0x007e4680..0x007e470d.
+// S4D3c: Exact Robin-Hood u32 set membership matching 0x007e7290..0x007e731d.
 bool s4_robinhood_contains_u32(
     const uint8_t* buckets,
     uint32_t       mask,
     uint8_t        max_psl,
     uint32_t       key) noexcept;
 
-// S4D6: Exact Stellaris CFixedPoint multiply matching 0x00dcc93b..0x00dcc9d9 bit-for-bit.
+// S4D6: Exact Stellaris CFixedPoint multiply matching 0x00dd3f5b..0x00dd3ff9 bit-for-bit.
 int64_t s4_fixed_mul_exact(int64_t a, int64_t b) noexcept;
 
 // S4D6: Single-pass AVX2 / scalar multi-ID modifier lookup (up to 10 target IDs in 1 scan).

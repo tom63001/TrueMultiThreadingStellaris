@@ -3,8 +3,8 @@
 Static & binary verification for stellaris_mt.dll against Stellaris v4.6.2 (9281).
 Verifies:
   1. All 23 probe hook RVAs, 12-byte signatures, 5-inner/18-outer partition, and CGameState/TLS/pool constants.
-  2. Every RVA + expected signature / patch byte pattern declared across opt_distmatrix, opt_allocator, opt_scheduler.
-  3. ZERO RVA overlap across optimization modules (and confirms SubmitBatchTask 0x0035b740 is guarded against double-hook).
+  2. Every RVA + expected signature / patch byte pattern declared across all 11 optimization modules (130 sites + 23 probe hooks = 153 total).
+  3. ZERO RVA overlap across optimization modules (and confirms SubmitBatchTask 0x0035c6f0 is guarded against double-hook).
   4. Capstone disassembly safety (no short branches or rets in stolen bytes) for every hooked RVA.
   5. Compiled mt/build/stellaris_mt.dll PE headers, 17/17 version.dll forwarder exports, and clean import table.
 """
@@ -58,7 +58,7 @@ def extract_opt_module_hooks(src_path: str):
     clean = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
     clean = re.sub(r"//[^\n]*", "", clean)
 
-    # Collect named hex constants (e.g. constexpr uint32_t kFoo = 0x00b4bdd0u;)
+    # Collect named hex constants (e.g. constexpr uint32_t kFoo = 0x00b50ac0u;)
     const_rvas = {}
     for m in re.finditer(r'\b(?:constexpr\s+|const\s+)?(?:uint32_t|uintptr_t|uint64_t|size_t)\s+(\w+)\s*=\s*(0x[0-9a-fA-F]+)[uUlL]*\s*;', clean):
         val = int(m.group(2), 16)
@@ -228,7 +228,7 @@ def main() -> int:
             else:
                 opt_rva_owners[rva] = (mod_name, name)
 
-            # Check collision against probe hook table (allowed ONLY for SubmitBatchTask 0x0035b740, which dllmain guards!)
+            # Check collision against probe hook table (allowed ONLY for SubmitBatchTask 0x0035c6f0, which dllmain guards!)
             if rva in probe_rva_map and rva != 0x0035c6f0:
                 print(f"  [WARN] Opt site {mod_name}:{name} @ 0x{rva:08x} overlaps probe hook {probe_rva_map[rva]} (probe will auto-skip via mts_is_target_detoured)")
 

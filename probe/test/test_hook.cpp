@@ -276,20 +276,45 @@ int main() {
 
     // 10. Test CPU topology query & JSON flush
     mts::CpuTopologyInfo topo = mts::query_cpu_topology();
-    std::printf("  Host Topology: %s | phys=%u logical=%u l3_groups=%u cores_per_ccd=%u asym=%d\n",
-                topo.cpu_brand, topo.physical_cores, topo.logical_processors,
-                topo.l3_group_count, topo.cores_per_ccd, topo.is_asymmetric_vcache ? 1 : 0);
+    std::printf("  Host Topology: %s (vendor=%s amd=%d) | phys=%u logical=%u l3_groups=%u cores_per_ccd=%u asym=%d vcache_mask=0x%llx other_mask=0x%llx\n",
+                topo.cpu_brand, topo.cpu_vendor, topo.is_amd_cpu ? 1 : 0,
+                topo.physical_cores, topo.logical_processors,
+                topo.l3_group_count, topo.cores_per_ccd, topo.is_asymmetric_vcache ? 1 : 0,
+                static_cast<unsigned long long>(topo.vcache_ccd_mask),
+                static_cast<unsigned long long>(topo.other_ccd_mask));
     for (uint32_t i = 0; i < topo.l3_group_count; ++i) {
         std::printf("    L3[%u]: %.1f MB, phys=%u, logical=%u, mask=0x%llx\n",
                     i, static_cast<double>(topo.l3_groups[i].l3_size_bytes) / (1024.0 * 1024.0),
                     topo.l3_groups[i].physical_cores, topo.l3_groups[i].logical_count,
                     static_cast<unsigned long long>(topo.l3_groups[i].logical_mask));
     }
-    CHECK(topo.physical_cores > 0 && topo.logical_processors >= topo.physical_cores && topo.l3_group_count > 0,
-          "CPU topology query returned valid cores & L3 cache groups");
+    CHECK(topo.physical_cores > 0 && topo.logical_processors >= topo.physical_cores &&
+          topo.l3_group_count > 0 && topo.vcache_ccd_mask != 0 && topo.cpu_vendor[0] != '\0',
+          "CPU topology query returned valid cores, L3 cache groups & vcache_ccd_mask");
     CHECK(mts::probe_flush_json("selftest", true), "probe_flush_json wrote build\\selftest_probe.json");
+    {
+        FILE* jf = nullptr;
+        fopen_s(&jf, "build\\selftest_probe.json", "rb");
+        std::vector<char> jbuf;
+        if (jf) {
+            std::fseek(jf, 0, SEEK_END);
+            long jsz = std::ftell(jf);
+            std::fseek(jf, 0, SEEK_SET);
+            if (jsz > 0) {
+                jbuf.resize(static_cast<size_t>(jsz) + 1, '\0');
+                std::fread(jbuf.data(), 1, static_cast<size_t>(jsz), jf);
+            }
+            std::fclose(jf);
+        }
+        const char* js = jbuf.empty() ? "" : jbuf.data();
+        CHECK(std::strstr(js, "\"schema_version\": 3") != nullptr &&
+              std::strstr(js, "\"dll\": \"stellaris_probe\"") != nullptr &&
+              std::strstr(js, "\"opt_modules\": {}") != nullptr &&
+              std::strstr(js, "\"vcache_ccd_mask\":") != nullptr,
+              "build\\selftest_probe.json contains schema_version 3, dll=stellaris_probe, opt_modules & vcache_ccd_mask");
+    }
 
-    // 10b. Verify C++ decode_x64_insn matches Capstone stolen lengths 23/23 on exact Stellaris v4.6.1 prologues
+    // 10b. Verify C++ decode_x64_insn matches Capstone stolen lengths 23/23 on exact Stellaris v4.6.2 prologues
     {
         struct StellarisPrologCase {
             const char* name;
@@ -305,7 +330,7 @@ int main() {
             { "YearlyUpdate",                 5, {0x40,0x55,0x53,0x56,0x57,0x41,0x54,0x41,0x55,0x41,0x56,0x41} },
             { "NPlanetJobs_Run",              5, {0x48,0x89,0x5c,0x24,0x10,0x48,0x89,0x6c,0x24,0x18,0x48,0x89} },
             { "ColonyMonthlyDemog",           7, {0x48,0x8b,0xc4,0x48,0x89,0x48,0x08,0x55,0x53,0x56,0x57,0x41} },
-            { "CEconomicUnitManager::Update", 5, {0x48,0x89,0x5c,0x24,0x10,0x48,0x89,0x74,0x24,0x18,0x55,0x57} },
+            { "CEconomicUnitManager::Update", 5, {0x48,0x89,0x5c,0x24,0x10,0x48,0x89,0x74,0x24,0x18,0x48,0x89} },
             { "CModifierNodeManager::Update", 5, {0x48,0x89,0x5c,0x24,0x08,0x57,0x48,0x83,0xec,0x30,0x48,0x8b} },
             { "CAICountry::UpdateParallel",   5, {0x48,0x89,0x5c,0x24,0x10,0x55,0x56,0x57,0x41,0x56,0x41,0x57} },
             { "CCountry::MonthlyUpdate",      5, {0x40,0x55,0x53,0x56,0x57,0x41,0x54,0x41,0x55,0x41,0x56,0x41} },
@@ -416,9 +441,9 @@ int main() {
         uint8_t skipped_orig[16] = {};
         std::memcpy(skipped_orig, reinterpret_cast<const void*>(&fn_stage2b_skipped_inner), sizeof(skipped_orig));
 
-        int id_adv   = mts::probe_register_and_install_hook("AdvanceTick",       0x002ed5d0, reinterpret_cast<uintptr_t>(&fn_stage2b_advance_tick),  mts::kHookFlagAdvanceTick, nullptr, 0, &s1);
-        int id_work  = mts::probe_register_and_install_hook("OuterStage",        0x002eea90, reinterpret_cast<uintptr_t>(&fn_stage2b_inner_work),    mts::kHookFlagNone,        nullptr, 0, &s2);
-        int id_skip  = mts::probe_register_and_install_hook("ShipMicroSerial",   0x00db5700, reinterpret_cast<uintptr_t>(&fn_stage2b_skipped_inner), mts::kHookFlagInner,       nullptr, 0, &s3);
+        int id_adv   = mts::probe_register_and_install_hook("AdvanceTick",       0x002ee290, reinterpret_cast<uintptr_t>(&fn_stage2b_advance_tick),  mts::kHookFlagAdvanceTick, nullptr, 0, &s1);
+        int id_work  = mts::probe_register_and_install_hook("OuterStage",        0x002ef750, reinterpret_cast<uintptr_t>(&fn_stage2b_inner_work),    mts::kHookFlagNone,        nullptr, 0, &s2);
+        int id_skip  = mts::probe_register_and_install_hook("ShipDailyRegen",    0x00db8920, reinterpret_cast<uintptr_t>(&fn_stage2b_skipped_inner), mts::kHookFlagInner,       nullptr, 0, &s3);
 
         CHECK(s1 == mts::HookStatus::Ok && id_adv >= 0,  "Stage 2B: AdvanceTick hook installed");
         CHECK(s2 == mts::HookStatus::Ok && id_work >= 0, "Stage 2B: OuterStage hook installed");

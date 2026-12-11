@@ -61,18 +61,18 @@ bool read_pe_rva_bytes(const char* exe_path, uint32_t rva, uint8_t* out, size_t 
 constexpr const char* kStellarisExe = "D:\\SteamLibrary\\steamapps\\common\\Stellaris\\stellaris.exe";
 
 // ============================================================================
-// [Test 1] S4M4 Stateless Counter-PRNG vs REAL stellaris.exe 0x01c359ab..0x01c359f7
+// [Test 1] S4M4 Stateless Counter-PRNG vs REAL stellaris.exe 0x01c3e33b..0x01c3e387
 // ============================================================================
 void test_crandom_exact() {
-    std::printf("[Test 1] S4M4 Counter-PRNG vs REAL stellaris.exe 0x01c358b0 machine code (100,000 pairs)...\n");
+    std::printf("[Test 1] S4M4 Counter-PRNG vs REAL stellaris.exe 0x01c3e240 machine code (100,000 pairs)...\n");
 
     uint8_t* exec_mem = static_cast<uint8_t*>(VirtualAlloc(nullptr, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
     check(exec_mem != nullptr, "VirtualAlloc RWX for real CRandom hash kernel");
     if (!exec_mem) return;
 
     // Extract real stellaris.exe machine code:
-    //   0x01c359ab (7B): imul eax, r8d, 0x4ad685b3
-    //   0x01c359c3 (52B): sub ecx, eax ... btr edi, 0x1f (ends at 0x01c359f7)
+    //   0x01c3e33b (7B): imul eax, r8d, 0x4ad685b3
+    //   0x01c3e353 (52B): sub ecx, eax ... btr edi, 0x1f (ends at 0x01c3e387)
     uint8_t part1[7]  = {};
     uint8_t part2[52] = {};
     const bool ok1 = read_pe_rva_bytes(kStellarisExe, 0x01c3e33bu, part1, sizeof(part1));
@@ -126,21 +126,21 @@ void test_crandom_exact() {
 }
 
 // ============================================================================
-// [Test 2] S4M2 Murmur3 Hash vs REAL stellaris.exe 0x01cfd910..0x01cfdb36
+// [Test 2] S4M2 Murmur3 Hash vs REAL stellaris.exe 0x01d066b0..0x01d068d6
 // ============================================================================
 void test_murmur3_exact() {
-    std::printf("[Test 2] S4M2 Murmur3 vs REAL stellaris.exe 0x01cfdab0 machine code (10,000 vectors)...\n");
+    std::printf("[Test 2] S4M2 Murmur3 vs REAL stellaris.exe 0x01d06850 machine code (10,000 vectors)...\n");
 
     uint8_t* exec_mem = static_cast<uint8_t*>(VirtualAlloc(nullptr, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
     check(exec_mem != nullptr, "VirtualAlloc RWX for real Murmur3");
     if (!exec_mem) return;
 
-    // 0x01cfd910..0x01cfdb36 (0x226 bytes): 100% PIC, 0 external refs (0x01cfdab0 calls 0x01cfd910 via rel32!)
+    // 0x01d066b0..0x01d068d6 (0x226 bytes): 100% PIC, 0 external refs (0x01d06850 calls 0x01d066b0 via rel32!)
     constexpr uint32_t kStartRva = 0x01d066b0u;
     constexpr uint32_t kHashRva  = 0x01d06850u;
     constexpr size_t   kLen      = 0x226u;
     const bool loaded = read_pe_rva_bytes(kStellarisExe, kStartRva, exec_mem, kLen);
-    check(loaded, "Loaded real stellaris.exe Murmur3 bytes 0x01cfd910..0x01cfdb36");
+    check(loaded, "Loaded real stellaris.exe Murmur3 bytes 0x01d066b0..0x01d068d6");
 
     if (loaded) {
         FlushInstructionCache(GetCurrentProcess(), exec_mem, kLen);
@@ -172,14 +172,14 @@ void test_murmur3_exact() {
             const uint32_t real_h = real_murmur(0u, buf.data(), sz * 4);
             if (fast_h != real_h) ++mismatches;
         }
-        check(mismatches == 0, "0 / 10,015 Murmur3 mismatches vs REAL stellaris.exe 0x01cfdab0!");
+        check(mismatches == 0, "0 / 10,015 Murmur3 mismatches vs REAL stellaris.exe 0x01d06850!");
     }
 
     VirtualFree(exec_mem, 0, MEM_RELEASE);
 }
 
 // ============================================================================
-// [Test 3] S4M1 Sin_QuarterTurn LUT & Fixed-Point Math vs REAL stellaris.exe 0x01d03ec0
+// [Test 3] S4M1 Sin_QuarterTurn LUT & Fixed-Point Math vs REAL stellaris.exe 0x01d0cbf0
 // ============================================================================
 void test_sin_lut_and_math() {
     std::printf("[Test 3] S4M1 Sin_QuarterTurn LUT (157,081) + isqrt64 + fixed mul/div...\n");
@@ -190,7 +190,7 @@ void test_sin_lut_and_math() {
     check(exec_mem != nullptr, "VirtualAlloc RWX for real Sin_QuarterTurn");
     if (exec_mem) {
         const bool loaded = read_pe_rva_bytes(kStellarisExe, 0x01d0cbf0u, exec_mem, 0x32bu);
-        check(loaded, "Loaded real stellaris.exe 0x01d03ec0..0x01d041eb");
+        check(loaded, "Loaded real stellaris.exe 0x01d0cbf0..0x01d0cf1b");
         if (loaded) {
             FlushInstructionCache(GetCurrentProcess(), exec_mem, 0x32bu);
             using QSinFn = int64_t* (__fastcall*)(int64_t*, const int64_t*);
@@ -202,7 +202,7 @@ void test_sin_lut_and_math() {
                 real_qsin(&out_v, &in_v);
                 if (out_v != static_cast<int64_t>(lut[i])) ++mm;
             }
-            check(mm == 0, "0 / 157,081 mismatches vs REAL stellaris.exe 0x01d03ec0!");
+            check(mm == 0, "0 / 157,081 mismatches vs REAL stellaris.exe 0x01d0cbf0!");
         }
         VirtualFree(exec_mem, 0, MEM_RELEASE);
     }
@@ -351,7 +351,7 @@ void test_hangar_avx2_and_math() {
         mr.val_1c0       = -1LL; // scaled = -1 -> floor(-1/100000) = -1 -> -100000
         p.cur_craft      = 0LL;
         mts::s4_compute_hangar_update_exact(p, mr, &out_c, &out_cd);
-        check(out_c == -100000LL, "hangar negative floor division exact match to 0x00bbe0c6");
+        check(out_c == -100000LL, "hangar negative floor division exact match to 0x00bc3fc6");
     }
 }
 

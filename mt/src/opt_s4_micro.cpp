@@ -18,7 +18,7 @@ namespace mts {
 // ============================================================================
 
 uint32_t s4_crandom_eval_exact(uint32_t seed, uint32_t counter) {
-    // Exact bit-for-bit match of Stellaris 0x01c3599e..0x01c359f3 (CRandom::GenerateBatch).
+    // Exact bit-for-bit match of Stellaris 0x01c3e32e..0x01c3e383 (CRandom::GenerateBatch).
     uint32_t x = seed - counter * 0x4ad685b3u;
     x ^= (x >> 8);
     x += 0x68e31da4u;
@@ -31,7 +31,7 @@ uint32_t s4_crandom_eval_exact(uint32_t seed, uint32_t counter) {
 }
 
 uint32_t s4_murmur3_u32_exact(const uint32_t* data, int32_t count) {
-    // Exact bit-for-bit match of Stellaris 0x01cfdab0(seed=0, data, count*4) -> 0x01cfd910.
+    // Exact bit-for-bit match of Stellaris 0x01d06850(seed=0, data, count*4) -> 0x01d066b0.
     if (count <= 0 || !data) return 0u;
     uint32_t h = 0u;
     for (int32_t i = 0; i < count; ++i) {
@@ -284,7 +284,7 @@ void s4_compute_hangar_update_exact(const S4HangarUpdateParams& p,
                                     const S4HangarModResult& mods,
                                     int64_t* out_craft,
                                     int64_t* out_cooldown) {
-    // 1. Regen rate per micro-tick (matches 0x0072e329..0x0072e4ec)
+    // 1. Regen rate per micro-tick (matches 0x00730079..0x0073023c)
     int64_t v_1bf = 0;
     if (mods.found_1bf) {
         v_1bf = mods.val_1bf;
@@ -297,7 +297,7 @@ void s4_compute_hangar_update_exact(const S4HangarUpdateParams& p,
     const int64_t regen_day  = s4m_fixed_mul_exact(regen_mult, p.base_regen);
     const int64_t regen_tick = s4_fixed_div_exact(regen_day, 1000000LL); // / 10.0 fixed
 
-    // 2. Max strike craft count (matches 0x00bbdf40..0x00bbe102)
+    // 2. Max strike craft count (matches 0x00bc3e40..0x00bc4002)
     int64_t v_1c1 = 0;
     if (mods.found_1c1) {
         v_1c1 = mods.val_1c1;
@@ -321,7 +321,7 @@ void s4_compute_hangar_update_exact(const S4HangarUpdateParams& p,
     }
     scaled += v_1c0;
 
-    // Exact floor(scaled / 100000) matching 0x00bbe0c6..0x00bbe0f5
+    // Exact floor(scaled / 100000) matching 0x00bc3fc6..0x00bc3ff5
     int64_t q = scaled / kS4FixedScale;
     if ((scaled - q * kS4FixedScale) != 0 && scaled < 0) {
         --q;
@@ -360,13 +360,13 @@ constexpr uint8_t kSigHangarMicroUpdate[12] = {
     0x48, 0x89, 0x5c, 0x24, 0x18, 0x48, 0x89, 0x6c, 0x24, 0x20, 0x57, 0x41
 };
 
-// 2 Verified mid-function patch blocks inside CGameState::MicroUpdate (0x002eea90)
-// S4M5 @ 0x002eecbf (9B): test r15d, r15d; jle 0x1402eed65
+// 2 Verified mid-function patch blocks inside CGameState::MicroUpdate (0x002ef750)
+// S4M5 @ 0x002ef97f (9B): test r15d, r15d; jle 0x1402efa25
 constexpr uint8_t kPatchExpPhase3Combat[9] = {
     0x45, 0x85, 0xff,
     0x0f, 0x8e, 0x9d, 0x00, 0x00, 0x00
 };
-// S4M3 @ 0x002ef37b (23B): mov rdi, [r13+0x338]; movsxd rax, [r13+0x344]; lea r15, [rdi+rax*4]; cmp rdi, r15; je 0x1402ef3fd
+// S4M3 @ 0x002f003b (23B): mov rdi, [r13+0x338]; movsxd rax, [r13+0x344]; lea r15, [rdi+rax*4]; cmp rdi, r15; je 0x1402f00bd
 constexpr uint8_t kPatchExpPhase5ShipPtr[23] = {
     0x49, 0x8b, 0xbd, 0x38, 0x03, 0x00, 0x00,
     0x49, 0x63, 0x85, 0x44, 0x03, 0x00, 0x00,
@@ -958,14 +958,14 @@ inline bool is_fleet_in_combat_ship_check(const uint8_t* fleet) {
     return (*reinterpret_cast<const int32_t*>(fleet + 0x7b4) != 0);
 }
 
-// Exact inline of CFleet::IsInactiveOrDead (0x00d90aa0)
+// Exact inline of CFleet::IsInactiveOrDead (0x00d980c0)
 inline bool is_fleet_inactive_inline(const uint8_t* fleet, const uint8_t* country_pool, uint8_t* null_country) {
     if (((*reinterpret_cast<const uint32_t*>(fleet + 0x1268) >> 21) & 1u) != 0u) return true;
     const int32_t nships = *reinterpret_cast<const int32_t*>(fleet + 0x32c);
     if (nships == 0) return true;
     if (*reinterpret_cast<const int32_t*>(fleet + 0x1340) == nships) return true;
     const uint8_t ftype = fleet[0x1280];
-    // Exact check from 0x00d90aca..0x00d90ad4: (ftype - 5) & 0xFA == 0 && ftype != 0xA -> active (types 5, 6, 9)
+    // Exact check from 0x00d980ea..0x00d980f4: (ftype - 5) & 0xFA == 0 && ftype != 0xA -> active (types 5, 6, 9)
     if ((((static_cast<uint8_t>(ftype - 5u)) & 0xFAu) == 0u) && (ftype != 0xAu)) {
         return false;
     }
@@ -1057,7 +1057,7 @@ inline void normalize_angle_to_dir_exact(int64_t angle, int64_t* out_dx, int64_t
 }
 
 // ============================================================================
-// S4M1: Persistent 8T CCD0 CFleetMoveManager::MicroUpdate (0x00f4ea20)
+// S4M1: Persistent 8T CCD0 CFleetMoveManager::MicroUpdate (0x00f55bb0)
 // ============================================================================
 struct S4M1FleetCtx {
     const uint32_t* handles;
@@ -1125,7 +1125,7 @@ void s4m1_f1_worker(uint32_t tid, uint32_t nthreads, void* user_ctx) {
         uint8_t* const fm    = fleet + 0x510;
         fleet_moves[i] = fm;
 
-        // Exact order-queue check from 0x00f5146e..0x00f514c4
+        // Exact order-queue check from 0x00f585fe..0x00f58654
         uint8_t* ord = *reinterpret_cast<uint8_t**>(fleet + 0x2c8);
         bool has_move_ord = false;
         if (ord) {
@@ -1225,7 +1225,7 @@ void s4m1_f2_worker(uint32_t tid, uint32_t nthreads, void* user_ctx) {
             continue;
         }
 
-        // Active movable fleet: run vanilla FleetMove P2 (0x00f52280) and schedule for ordered F3.
+        // Active movable fleet: run vanilla FleetMove P2 (0x00f59410) and schedule for ordered F3.
         g_s4m.fn_fleet_move_p2(fm);
         f3_vec.push_back(static_cast<uint32_t>(i));
         ++f2_act;
@@ -1370,7 +1370,7 @@ inline void s4_move_towards_formation_shadow(uint8_t* ship, int64_t two_pi, int6
         return;
     }
 
-    // Far path (exact match of 0x00db951a..0x00db98f9)
+    // Far path (exact match of 0x00dc0b1a..0x00dc0ef9)
     int64_t atan_out = 0;
     g_s4m.fn_fixed_atan2(&atan_out, &dy, &dx);
     const int64_t target_ang = atan_out - 0x265acLL;
@@ -1475,7 +1475,7 @@ void s4m1_f4_worker(uint32_t tid, uint32_t nthreads, void* user_ctx) {
             if ((((sflags >> 5) & 1u) != 0u) || (((sflags >> 8) & 1u) != 0u)) {
                 if (s[0x1320] != 0) s[0x1320] = 0;
             } else {
-                // Short-circuit combat move check: only invoke 0x00d82250/0x00d820d0 on ~0.6% in-combat ships!
+                // Short-circuit combat move check: only invoke 0x00d89860/0x00d896e0 on ~0.6% in-combat ships!
                 const uint8_t* behavior = *reinterpret_cast<const uint8_t* const*>(s + 0xa28);
                 const uint8_t  b100     = behavior[0x100];
                 bool use_combat = false;
@@ -1552,7 +1552,7 @@ void s4m1_f4_worker(uint32_t tid, uint32_t nthreads, void* user_ctx) {
             }
         }
 
-        // Exact thruster glow update from 0x00f5d949..0x00f5d9a1 (skip store when unchanged!)
+        // Exact thruster glow update from 0x00f64ad9..0x00f64b31 (skip store when unchanged!)
         const int32_t eb0      = *reinterpret_cast<const int32_t*>(s + 0xeb0);
         const int64_t old_glow = *reinterpret_cast<const int64_t*>(s + 0x1318);
         int64_t new_glow       = (eb0 == 1) ? (old_glow + glow_step) : (old_glow - glow_step);
@@ -1635,7 +1635,7 @@ void __fastcall detour_fleet_move_mgr(void* a1, void* a2) {
             s4m1_f1_worker(0u, 1u, &fctx);
         }
 
-        // F2 (with debug tracker bit 1 parity matching 0x00f4eb42..0x00f4ebf7)
+        // F2 (with debug tracker bit 1 parity matching 0x00f55cd2..0x00f55d87)
         *pmask_ptr = 0x800u;
         void* const tracker = g_s4m.fn_get_dbg_tracker();
         const uint32_t old_dbg_flags = *reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(tracker) + 0x38);
@@ -1732,7 +1732,7 @@ void __fastcall detour_fleet_move_mgr(void* a1, void* a2) {
 }
 
 // ============================================================================
-// S4M2: Parallel CShipAuraManager::MicroUpdate (0x00eac510) + Fused Murmur3 Diff
+// S4M2: Parallel CShipAuraManager::MicroUpdate (0x00eb37b0) + Fused Murmur3 Diff
 // ============================================================================
 inline void push_u32_aura_arr(uint8_t* arr_hdr, uint32_t val) {
     const int32_t cap  = *reinterpret_cast<const int32_t*>(arr_hdr + 0x10);
@@ -1898,7 +1898,7 @@ void s4m2_aura_p1_and_diff_worker(uint32_t tid, uint32_t nthreads, void* user_ct
         }
         *reinterpret_cast<int32_t*>(aura_out + 0x90) = aura_sum;
 
-        // 3. Fused Murmur3 + Disjoint fleet+0x1318..0x1330 Diff (exact match of 0x00d9f450!)
+        // 3. Fused Murmur3 + Disjoint fleet+0x1318..0x1330 Diff (exact match of 0x00da6a70!)
         const int32_t n0 = *reinterpret_cast<const int32_t*>(aura_out + 0x14);
         const int32_t n1 = *reinterpret_cast<const int32_t*>(aura_out + 0x44);
         const int32_t n2 = *reinterpret_cast<const int32_t*>(aura_out + 0x74);
@@ -1952,7 +1952,7 @@ void s4m2_aura_p1_and_diff_worker(uint32_t tid, uint32_t nthreads, void* user_ct
     ctx->fleets_changed[tid] = changed;
 }
 
-// Exact layout of pfor_cfg passed to 0x00eaebd0 (matches 0x00eac926..0x00eac995)
+// Exact layout of pfor_cfg passed to 0x00eb5e70 (matches 0x00eb3bc6..0x00eb3c35)
 struct S4PForCfg {
     void*    task_pool;
     int32_t  prio;
@@ -1968,7 +1968,7 @@ struct S4AuraP2Ctx {
 };
 
 void __fastcall detour_ship_aura_mgr() {
-    // First call initializes MSVC static guards (0x0373b080/84/88) & atexit destructors safely
+    // First call initializes MSVC static guards (0x037493d0/d4/d8) & atexit destructors safely
     if (!g_s4m.aura_statics_ready) {
         g_s4m.orig_ship_aura_mgr();
         g_s4m.aura_statics_ready = true;
@@ -2097,8 +2097,8 @@ void __fastcall detour_ship_aura_mgr() {
 
     g_s4m.m2_p2_ships_applied += static_cast<uint64_t>(ndirty);
 
-    // Phase 2 calls CShip::ApplyAuras (0x00dd2f20) -> CModifierNode::AddModifier -> MarkDirty!
-    // MUST run on main thread (for small batches < 64) or Clausewitz's own pool (0x00eaebd0 for >= 64)
+    // Phase 2 calls CShip::ApplyAuras (0x00dda310) -> CModifierNode::AddModifier -> MarkDirty!
+    // MUST run on main thread (for small batches < 64) or Clausewitz's own pool (0x00eb5e70 for >= 64)
     // so CModifierNode::MarkDirty ALWAYS writes to a valid Clausewitz thread dirty slot!
     if (ndirty < 64) {
         uint8_t* const aura_base = actx.aura_data_base;
@@ -2110,7 +2110,7 @@ void __fastcall detour_ship_aura_mgr() {
             g_s4m.fn_ship_aura_p2(s, entry + 0x00, entry + 0x60, entry + 0x30, sum);
         }
     } else {
-        // Populate g_AuraDirtyShips cleanly and dispatch via vanilla 0x00eaebd0
+        // Populate g_AuraDirtyShips cleanly and dispatch via vanilla 0x00eb5e70
         uint8_t* const dirty_arr = reinterpret_cast<uint8_t*>(b + s4_micro_rva::kAuraDirtyShipsArr);
         const int32_t cap = *reinterpret_cast<const int32_t*>(dirty_arr + 0x10);
         if (cap >= ndirty) {
@@ -2166,7 +2166,7 @@ void __fastcall detour_ship_aura_mgr() {
 }
 
 // ============================================================================
-// S4M3: Parallel Prefetched Ship Pointer Table Build (0x002ef37b -> 0x002ef3fd)
+// S4M3: Parallel Prefetched Ship Pointer Table Build (0x002f003b -> 0x002f00bd)
 // ============================================================================
 struct S4M3ShipPtrCtx {
     const uint32_t* handles;
@@ -2216,7 +2216,7 @@ extern "C" void __fastcall micro_s4_build_ship_ptrs(uint8_t* game_state) {
     uint8_t* const arr_hdr = reinterpret_cast<uint8_t*>(b + s4_micro_rva::kStaticShipPtrArr);
     uint8_t** const dst    = *reinterpret_cast<uint8_t***>(arr_hdr + 0x08);
     const int32_t   cap    = *reinterpret_cast<const int32_t*>(arr_hdr + 0x10);
-    if (!dst || cap < count) return; // Vanilla 0x002ef2f5..0x002ef375 guarantees cap >= count
+    if (!dst || cap < count) return; // Vanilla 0x002effb5..0x002f0035 guarantees cap >= count
 
     g_s4m.pool.set_keep_warm(true);
 
@@ -2251,7 +2251,7 @@ extern "C" void __fastcall micro_s4_build_ship_ptrs(uint8_t* game_state) {
 }
 
 // ============================================================================
-// S4M4: O(1) Stateless Counter-PRNG UpdateShipParallel (0x002ee790)
+// S4M4: O(1) Stateless Counter-PRNG UpdateShipParallel (0x002ef450)
 // ============================================================================
 struct S4M4ShipParCtx {
     uint8_t**      ships;
@@ -2314,11 +2314,11 @@ void __fastcall detour_update_ship_par_top(void* a1, void* a2) {
         return;
     }
 
-    // Fallback to vanilla ONLY if random history ring-buffer recording (0x0338de22) is active.
-    // Verified @ 0x01c3590f..0x01c35984: 0x0338e1b8 is g_bMainThreadInitialized (always 1), 0x0338de21 is
+    // Fallback to vanilla ONLY if random history ring-buffer recording (0x0339b062) is active.
+    // Verified @ 0x01c3e29f..0x01c3e314: 0x0339b400 is g_bMainThreadInitialized (always 1), 0x0339b061 is
     // g_bSuppressMainThreadWarning (always 0 on main thread because TLS+0x10648==1 skips it), and vanilla
-    // 0x002ee83c..0x002ee92b clears tracker+0x38 bit 0 before CRandom::GenerateBatch and logs only rng[n-1]
-    // once via 0x01d02da0 if bit 0 was set; we mirror that in O(1) below!
+    // 0x002ef4fc..0x002ef5eb clears tracker+0x38 bit 0 before CRandom::GenerateBatch and logs only rng[n-1]
+    // once via 0x01d0bad0 if bit 0 was set; we mirror that in O(1) below!
     const uint8_t rec_hist = *reinterpret_cast<const uint8_t*>(b + s4_micro_rva::kRecordRngHistoryGlobal);
     if (rec_hist != 0) {
         g_s4m.pool.set_keep_warm(false);
@@ -2330,14 +2330,14 @@ void __fastcall detour_update_ship_par_top(void* a1, void* a2) {
     void* const tracker    = g_s4m.fn_get_dbg_tracker();
     const uint32_t dbg_flg = *reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(tracker) + 0x38);
 
-    // O(1) Stateless Counter-PRNG Advance (identical to 0x01c358b0 for count=n!)
+    // O(1) Stateless Counter-PRNG Advance (identical to 0x01c3e240 for count=n!)
     auto* const rng_cnt_ptr = reinterpret_cast<uint32_t*>(b + s4_micro_rva::kRngCounterGlobal);
     auto* const rng_shd_ptr = reinterpret_cast<uint32_t*>(b + s4_micro_rva::kRngCounterShadowGlobal);
     const uint32_t counter0 = *rng_cnt_ptr;
     const uint32_t seed     = *reinterpret_cast<const uint32_t*>(b + s4_micro_rva::kRngSeedGlobal);
     const uint32_t counter1 = counter0 + static_cast<uint32_t>(n);
 
-    // One-time live shadow verification of s4_crandom_eval_exact vs real 0x01c358b0 when MTS_S4_MICRO_VERIFY=1!
+    // One-time live shadow verification of s4_crandom_eval_exact vs real 0x01c3e240 when MTS_S4_MICRO_VERIFY=1!
     if (g_s4m.verify_limit > 0 && g_s4m.verify_rng_checked == 0) {
         const uint32_t sample_n = static_cast<uint32_t>(std::min<int32_t>(n, 256));
         uint32_t real_buf[256] = {};
@@ -2384,7 +2384,7 @@ void __fastcall detour_update_ship_par_top(void* a1, void* a2) {
     g_s4m.m4_rng_o1_skipped += static_cast<uint64_t>(n);
 
     // Dispatch parallel scan over g_StaticShipPtrArr on S4MicroPool, then PARK pool immediately
-    // (S4M4 is the LAST S4MicroPool phase before Stage 3B M1's MicroWorkerPool runs at 0x002ef40c!)
+    // (S4M4 is the LAST S4MicroPool phase before Stage 3B M1's MicroWorkerPool runs at 0x002f00cc!)
     uint8_t** const ships = *reinterpret_cast<uint8_t***>(b + s4_micro_rva::kStaticShipPtrArr + 0x08);
     if (ships) {
         auto* const in_par_ptr = reinterpret_cast<uint8_t*>(b + s4_micro_rva::kInParallelFlagGlobal);
@@ -2422,7 +2422,7 @@ void __fastcall detour_update_ship_par_top(void* a1, void* a2) {
 }
 
 // ============================================================================
-// S4M5: Fast Parallel CCombat::UpdateParallel (0x003476f0) + Early-Out CCombatSerial (0x002eecbf)
+// S4M5: Fast Parallel CCombat::UpdateParallel (0x003486a0) + Early-Out CCombatSerial (0x002ef97f)
 // ============================================================================
 struct S4M5CombatParCtx {
     const uint32_t* handles;
@@ -2457,7 +2457,7 @@ void s4m5_combat_par_worker(uint32_t tid, uint32_t nthreads, void* user_ctx) {
             continue;
         }
         uint8_t* const c = fleet + 0x798;
-        // Fast check matching 0x00e8ed9c..0x00e8edec before full 0x00e8ed70 call:
+        // Fast check matching 0x00e9603c..0x00e9608c before full 0x00e96010 call:
         // zero c+0x154, c+0x16c, c+0x170 only if non-zero (avoids dirtying cache lines on idle fleets!)
         const uint32_t state = *reinterpret_cast<const uint32_t*>(fleet + 0x690);
         const bool bad_state = (state == 0u || state == 1u || state == 4u || state == 5u);
@@ -2561,7 +2561,7 @@ extern "C" void __fastcall micro_s4_phase3_combat_serial(int64_t fleet_count) {
                 continue;
             }
         }
-        // Proven in 0x00e905c0: skip 0x00d6fad0 cache-miss & call completely when no combat state exists!
+        // Proven in 0x00e97860: skip 0x00d770e0 cache-miss & call completely when no combat state exists!
         const uint32_t state = *reinterpret_cast<const uint32_t*>(fleet + 0x690);
         if (state == 0u || state == 1u || state == 4u || state == 5u) {
             ++skipped;
@@ -2586,7 +2586,7 @@ extern "C" void __fastcall micro_s4_phase3_combat_serial(int64_t fleet_count) {
 }
 
 // ============================================================================
-// S4M6: Single-Pass AVX2 3-ID CHangar::MicroUpdate (0x0072e280)
+// S4M6: Single-Pass AVX2 3-ID CHangar::MicroUpdate (0x0072ffd0)
 // ============================================================================
 void __fastcall detour_hangar_micro(uint8_t* hangar, const void* ctx_ptr) {
     const uint8_t* const ctx = static_cast<const uint8_t*>(ctx_ptr);
@@ -2715,8 +2715,8 @@ bool install_s4_midfn_stub(
 }
 
 bool install_s4m3_ship_ptr_patch(uintptr_t exe_base) {
-    // Entry @ 0x002ef37b: rsp%16==0, r13=CGameState*, r12=ship_count, rsi=0
-    // Call micro_s4_build_ship_ptrs(r13), then jmp 0x002ef3fd
+    // Entry @ 0x002f003b: rsp%16==0, r13=CGameState*, r12=ship_count, rsi=0
+    // Call micro_s4_build_ship_ptrs(r13), then jmp 0x002f00bd
     uint8_t stub[32];
     size_t p = 0;
     stub[p++] = 0x4Cu; stub[p++] = 0x89u; stub[p++] = 0xE9u;             // mov rcx, r13
@@ -2737,8 +2737,8 @@ bool install_s4m3_ship_ptr_patch(uintptr_t exe_base) {
 }
 
 bool install_s4m5_phase3_combat_patch(uintptr_t exe_base) {
-    // Entry @ 0x002eecbf: rsp%16==0, r15=fleet_count ([rsp+0x40] already written @ 0x002eecba), rsi=0, r13=CGameState*
-    // Call micro_s4_phase3_combat_serial(r15), then jmp 0x002eed65
+    // Entry @ 0x002ef97f: rsp%16==0, r15=fleet_count ([rsp+0x40] already written @ 0x002ef97a), rsi=0, r13=CGameState*
+    // Call micro_s4_phase3_combat_serial(r15), then jmp 0x002efa25
     uint8_t stub[32];
     size_t p = 0;
     stub[p++] = 0x4Cu; stub[p++] = 0x89u; stub[p++] = 0xF9u;             // mov rcx, r15

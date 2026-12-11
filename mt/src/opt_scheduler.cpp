@@ -8,7 +8,7 @@
 namespace mts {
 
 // ============================================================================
-// Verified Byte Signatures & In-Place TTAS Patches (Stellaris v4.6.1 / 25d2)
+// Verified Byte Signatures & In-Place TTAS Patches (Stellaris v4.6.2 / 9281)
 // ============================================================================
 namespace {
 
@@ -31,7 +31,7 @@ constexpr uint8_t kSigShouldRenderMidTick[12]  = {0x48,0x89,0x5c,0x24,0x08,0x48,
 constexpr uint8_t kSigMidTickRender[12]        = {0x48,0x89,0x5c,0x24,0x08,0x48,0x89,0x74,0x24,0x18,0x48,0x89};
 
 // Verified in-place TTAS patches replacing naive `pause; lock bts [reg], 0; jb` loops.
-// 1) CModifierNode::MarkDirty @ 0x002d212c (20 bytes, lock ptr in rcx):
+// 1) CModifierNode::MarkDirty @ 0x002d2dec (20 bytes, lock ptr in rcx):
 //    4x pause; test byte ptr [rcx], 1; jne -13; lock bts dword ptr [rcx], 0; jb -20
 constexpr uint8_t kExpTtasMarkDirty[20] = {
     0x0f,0x1f,0x40,0x00, 0xf3,0x90, 0xf0,0x0f,0xba,0x29,0x00, 0x72,0xf7,
@@ -43,7 +43,7 @@ constexpr uint8_t kPatTtasMarkDirty[20] = {
     0xf0,0x0f,0xba,0x29,0x00, 0x72,0xec
 };
 
-// 2) CModifierNode companion RW-spinlock @ 0x002c95dc (20 bytes, lock ptr in rax):
+// 2) CModifierNode companion RW-spinlock @ 0x002ca29c (20 bytes, lock ptr in rax):
 constexpr uint8_t kExpTtasModNodeComp[20] = {
     0x0f,0x1f,0x40,0x00, 0xf3,0x90, 0xf0,0x0f,0xba,0x28,0x00, 0x72,0xf7,
     0x0f,0x1f,0x80,0x00,0x00,0x00,0x00
@@ -54,7 +54,7 @@ constexpr uint8_t kPatTtasModNodeComp[20] = {
     0xf0,0x0f,0xba,0x28,0x00, 0x72,0xec
 };
 
-// 3) RWSpinLock @ 0x0081feae (18 bytes, lock ptr in rax, 3x pause TTAS):
+// 3) RWSpinLock @ 0x0082393e (18 bytes, lock ptr in rax, 3x pause TTAS):
 constexpr uint8_t kExpTtasRw81feae[18] = {
     0x66,0x90, 0xf3,0x90, 0xf0,0x0f,0xba,0x28,0x00, 0x72,0xf7,
     0x0f,0x1f,0x80,0x00,0x00,0x00,0x00
@@ -65,7 +65,7 @@ constexpr uint8_t kPatTtasRw81feae[18] = {
     0xf0,0x0f,0xba,0x28,0x00, 0x72,0xee
 };
 
-// 4) RWSpinLock @ 0x01e9b469 (23 bytes, lock ptr in rax, 4x pause TTAS + 3B nop):
+// 4) RWSpinLock @ 0x01ea4ff9 (23 bytes, lock ptr in rax, 4x pause TTAS + 3B nop):
 constexpr uint8_t kExpTtasRw1e9b469[23] = {
     0x0f,0x1f,0x80,0x00,0x00,0x00,0x00, 0xf3,0x90, 0xf0,0x0f,0xba,0x28,0x00, 0x72,0xf7,
     0x0f,0x1f,0x80,0x00,0x00,0x00,0x00
@@ -77,7 +77,7 @@ constexpr uint8_t kPatTtasRw1e9b469[23] = {
     0x0f,0x1f,0x00
 };
 
-// 5) RWSpinLock @ 0x01e9b75d (19 bytes, lock ptr in rdi, 3x pause TTAS + 1B nop):
+// 5) RWSpinLock @ 0x01ea52ed (19 bytes, lock ptr in rdi, 3x pause TTAS + 1B nop):
 constexpr uint8_t kExpTtasRw1e9b75d[19] = {
     0x0f,0x1f,0x00, 0xf3,0x90, 0xf0,0x0f,0xba,0x2f,0x00, 0x72,0xf7,
     0x0f,0x1f,0x80,0x00,0x00,0x00,0x00
@@ -439,7 +439,7 @@ uint64_t zen_spin_wait_state(volatile uint8_t* state_ptr, uint32_t max_outer_ite
     if (!state_ptr) {
         return 0;
     }
-    // Exact Stellaris completion predicate (0x00171be4): state == 2 (done) || state == 3 (destroying)
+    // Exact Stellaris completion predicate (0x00171e64): state == 2 (done) || state == 3 (destroying)
     if (static_cast<uint8_t>(*state_ptr - 2u) <= 1u) {
         return 0;
     }
@@ -528,7 +528,7 @@ bool MidTickRenderGate::try_acquire(int64_t now_qpc) {
 }
 
 // ============================================================================
-// Smart SubQueue Wakeup Engine (CPdxTaskSubQueue Layout Verified from 0x01cfd500)
+// Smart SubQueue Wakeup Engine (CPdxTaskSubQueue Layout Verified from 0x01d062a0)
 // ============================================================================
 
 void wake_subqueue_smart_impl(
@@ -622,8 +622,8 @@ void wake_subqueue_smart_impl(
 
     // Pass 1: Lock-free state scan (~5 ns in L1D).
     // On x86-64 TSO, observing state == 2 after ring push mathematically guarantees
-    // that worker cannot sleep before re-checking the ring (0x01cfd452 -> 0x01cfc500).
-    // Also inspect worker[0x14] (busy flag from WorkerLoop 0x01cfcb37) so Pass 3 prefers
+    // that worker cannot sleep before re-checking the ring (0x01d05ae6 -> 0x01d052a0).
+    // Also inspect worker[0x14] (busy flag from WorkerLoop 0x01d058c6) so Pass 3 prefers
     // idle/transitioning workers over long-running busy workers.
     int32_t ready = 0;
     int32_t sleep_idx[64];
@@ -1400,7 +1400,7 @@ OptModuleResult init_opt_scheduler(const MtContext& ctx) {
     }
 
     // ------------------------------------------------------------------------
-    // 6. MTS_MIDTICK_RENDER_HZ (+ S6R5c pre-gate on ShouldRenderMidTick 0x002e76d0)
+    // 6. MTS_MIDTICK_RENDER_HZ (+ S6R5c pre-gate on ShouldRenderMidTick 0x002e8390)
     // ------------------------------------------------------------------------
     if (g_sched.midtick_hz >= 0) {
         LARGE_INTEGER freq{};

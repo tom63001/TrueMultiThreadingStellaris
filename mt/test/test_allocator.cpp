@@ -84,7 +84,7 @@ static __declspec(noinline) void __cdecl sim_free_base_nonnull(void* ptr) {
 }
 
 static __declspec(noinline) void __cdecl sim_free_base(void* ptr) {
-    if (!ptr) return; // Mirrors 0x0221699c (test rcx, rcx; je ret) before +5 detour
+    if (!ptr) return; // Mirrors 0x02220cdc (test rcx, rcx; je ret) before +5 detour
     sim_free_base_nonnull(ptr);
 }
 
@@ -111,7 +111,7 @@ static __declspec(noinline) size_t __cdecl sim_msize_base(void* ptr) {
     return HeapSize(g_sim_heap, 0, ptr);
 }
 
-// Mirrors _recalloc_base (0x02216284): calls _msize_base + _realloc_base + memset
+// Mirrors _recalloc_base (0x022205c4): calls _msize_base + _realloc_base + memset
 static __declspec(noinline) void* __cdecl sim_recalloc_base(void* ptr, size_t count, size_t size) {
     if (count != 0 && (static_cast<size_t>(-0x20) / count) < size) {
         return nullptr;
@@ -125,7 +125,7 @@ static __declspec(noinline) void* __cdecl sim_recalloc_base(void* ptr, size_t co
     return out;
 }
 
-// Mirrors MSVC _aligned_malloc (0x021ffc84): allocates via sim_malloc_base + stores [aligned-8] = raw
+// Mirrors MSVC _aligned_malloc (0x02209fc4): allocates via sim_malloc_base + stores [aligned-8] = raw
 static __declspec(noinline) void* __cdecl sim_aligned_malloc(size_t size, size_t alignment) {
     g_noicf_tag = 6;
     if (alignment == 0 || (alignment & (alignment - 1)) != 0) {
@@ -144,7 +144,7 @@ static __declspec(noinline) void* __cdecl sim_aligned_malloc(size_t size, size_t
     return reinterpret_cast<void*>(aligned);
 }
 
-// Mirrors MSVC _aligned_free (0x021ffc68): loads [aligned-8] and calls sim_free_base
+// Mirrors MSVC _aligned_free (0x02209fa8): loads [aligned-8] and calls sim_free_base
 static __declspec(noinline) void __cdecl sim_aligned_free(void* ptr) {
     g_noicf_tag = 7;
     if (!ptr) return;
@@ -199,7 +199,7 @@ static size_t get_page_faults() {
 // Test 1: Verify All 7 Audited Stellaris Prologue Signatures Decode Cleanly
 // ============================================================================
 static void test_stellaris_prologue_decoding() {
-    std::printf("\n=== [Test 1] Audited Stellaris v4.6.1 Prologue Decode Check ===\n");
+    std::printf("\n=== [Test 1] Audited Stellaris v4.6.2 Prologue Decode Check ===\n");
     size_t count = 0;
     const mts::AllocatorHookSpec* specs = mts::get_stellaris_allocator_hook_specs(&count);
     CHECK(count == 7, "expected 7 audited Stellaris allocator hooks, got %zu", count);

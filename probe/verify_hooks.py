@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Static verifier for stellaris_probe.dll and all 23 Stellaris v4.6.1 hook targets.
+Static verifier for stellaris_probe.dll and all 23 Stellaris v4.6.2 (9281) hook targets.
 Read-only against D:\SteamLibrary\steamapps\common\Stellaris\stellaris.exe.
 Does NOT launch stellaris.exe.
 """
@@ -59,31 +59,31 @@ def verify_stellaris_targets(hooks):
                     break
                 pdata[b] = (e, u)
 
-    # Verify hardcoded Stellaris metadata RVAs
+    # Verify hardcoded Stellaris v4.6.2 (9281) metadata RVAs
     errors = 0
     tls_idx_rva = pe.DIRECTORY_ENTRY_TLS.struct.AddressOfIndex - ib
-    if tls_idx_rva != 0x03342420:
-        print(f"  [FAIL] TLS AddressOfIndex RVA mismatch: 0x{tls_idx_rva:08x} != 0x03342420")
+    if tls_idx_rva != 0x0334f560:
+        print(f"  [FAIL] TLS AddressOfIndex RVA mismatch: 0x{tls_idx_rva:08x} != 0x0334f560")
         errors += 1
     else:
         print(f"  [PASS] PE TLS AddressOfIndex RVA == 0x{tls_idx_rva:08x}")
 
     # Verify CGameState+0x95c perf-run check & clear inside AdvanceTick
-    check_bytes = pe.get_data(0x002edf8b, 7)
-    clear_bytes = pe.get_data(0x002ee058, 7)
+    check_bytes = pe.get_data(0x002eec4b, 7)
+    clear_bytes = pe.get_data(0x002eed18, 7)
     if check_bytes == bytes.fromhex("80be5c09000000") and clear_bytes == bytes.fromhex("c6865c09000000"):
-        print("  [PASS] AdvanceTick CGameState+0x95c perf-run check/clear opcodes verified (0x002edf8b / 0x002ee058)")
+        print("  [PASS] AdvanceTick CGameState+0x95c perf-run check/clear opcodes verified (0x002eec4b / 0x002eed18)")
     else:
         print(f"  [FAIL] AdvanceTick CGameState+0x95c bytes mismatch: {check_bytes.hex()} / {clear_bytes.hex()}")
         errors += 1
 
-    # Verify CPdxTaskPool global RVA 0x0383c4b0 in SetTaskPool (0x01cf9ef4)
+    # Verify CPdxTaskPool global RVA 0x0384a800 in SetTaskPool (0x01d02c94)
     md = Cs(CS_ARCH_X86, CS_MODE_64)
     md.detail = True
-    ins_pool = list(md.disasm(pe.get_data(0x01cf9ef4, 7), ib + 0x01cf9ef4))[0]
-    disp_pool = struct.unpack_from("<i", pe.get_data(0x01cf9ef4, 7), 3)[0]
-    pool_rva = (0x01cf9ef4 + ins_pool.size + disp_pool)
-    if pool_rva == 0x0383c4b0:
+    ins_pool = list(md.disasm(pe.get_data(0x01d02c94, 7), ib + 0x01d02c94))[0]
+    disp_pool = struct.unpack_from("<i", pe.get_data(0x01d02c94, 7), 3)[0]
+    pool_rva = (0x01d02c94 + ins_pool.size + disp_pool)
+    if pool_rva == 0x0384a800:
         print(f"  [PASS] CPdxTaskPool* global RVA == 0x{pool_rva:08x}")
     else:
         print(f"  [FAIL] CPdxTaskPool* global RVA mismatch: 0x{pool_rva:08x}")
@@ -91,21 +91,21 @@ def verify_stellaris_targets(hooks):
 
     # Verify Stage 2B CGameState entity count offsets & StartPerfRun / GetYear constants
     gs_checks = [
-        ("StartPerfRun sets CGameState+0x95c=1",  0x002f8cdd, bytes.fromhex("c6815c09000001")),
-        ("GetYear epoch 0x029c55c0",              0x00a63b07, bytes.fromhex("81eac0559c02")),
-        ("CGameState+0x2fc fleets (MicroUpdate)", 0x002eeae0, bytes.fromhex("4d63bd fc020000".replace(" ", ""))),
-        ("CGameState+0x344 ships (MicroUpdate)",  0x002ef2cd, bytes.fromhex("4d63a5 44030000".replace(" ", ""))),
-        ("CGameState+0x35c countries (UpdateAI)", 0x0030084b, bytes.fromhex("486381 5c030000".replace(" ", ""))),
-        ("CGameState+0x38c systems (DailyUpd)",   0x002fb05e, bytes.fromhex("418b9e 8c030000".replace(" ", ""))),
-        ("CGameState+0x398 CPlanetMgr (Monthly)", 0x002fe24f, None), # verified below via lea rcx, [r15+0x398]
-        ("CGameState+0x43c pop_groups (Daily)",   0x002fb2e8, bytes.fromhex("418bb6 3c040000".replace(" ", ""))),
-        ("CGameState+0x514 combats (DailyUpd)",   0x002fc0d9, bytes.fromhex("4963b6 14050000".replace(" ", ""))),
+        ("StartPerfRun sets CGameState+0x95c=1",  0x002f999d, bytes.fromhex("c6815c09000001")),
+        ("GetYear epoch 0x029c55c0",              0x00a68547, bytes.fromhex("81eac0559c02")),
+        ("CGameState+0x2fc fleets (MicroUpdate)", 0x002ef7a0, bytes.fromhex("4d63bd fc020000".replace(" ", ""))),
+        ("CGameState+0x344 ships (MicroUpdate)",  0x002eff8d, bytes.fromhex("4d63a5 44030000".replace(" ", ""))),
+        ("CGameState+0x35c countries (UpdateAI)", 0x003015cb, bytes.fromhex("486381 5c030000".replace(" ", ""))),
+        ("CGameState+0x38c systems (DailyUpd)",   0x002fbd1e, bytes.fromhex("418b9e 8c030000".replace(" ", ""))),
+        ("CGameState+0x398 CPlanetMgr (Monthly)", 0x002feeee, None), # verified below via lea rcx, [r14+0x398]
+        ("CGameState+0x43c pop_groups (Daily)",   0x002fbfa8, bytes.fromhex("418bb6 3c040000".replace(" ", ""))),
+        ("CGameState+0x514 combats (DailyUpd)",   0x002fcd99, bytes.fromhex("4963b6 14050000".replace(" ", ""))),
     ]
     for desc, rva, expected in gs_checks:
         if expected is None:
-            # Verify lea rcx, [r14+0x398] at 0x002fb187 and movsxd rax, [rsi+0x14] at 0x00f68892
-            b1 = pe.get_data(0x002fb187, 7)
-            b2 = pe.get_data(0x00f68892, 4)
+            # Verify lea rcx, [r14+0x398] at 0x002fbe47 and movsxd rax, [rsi+0x14] at 0x00f6fa22
+            b1 = pe.get_data(0x002fbe47, 7)
+            b2 = pe.get_data(0x00f6fa22, 4)
             ok = (b1 == bytes.fromhex("498d8e98030000") and b2 == bytes.fromhex("48634614"))
             print(f"  [{'PASS' if ok else 'FAIL'}] {desc} (+0x398+0x14 = +0x3ac colonies)")
             if not ok:
@@ -118,16 +118,17 @@ def verify_stellaris_targets(hooks):
                 print(f"         got={got.hex()} expected={expected.hex()}")
                 errors += 1
 
-    # Verify exact 4 inner hooks marked kHookFlagInner vs 19 outer hooks
+    # Verify exact 5 inner hooks marked kHookFlagInner vs 18 outer hooks
     inner_names = [name for name, _, flags_expr, _ in hooks if "kHookFlagInner" in flags_expr]
     expected_inner = [
         "CModifierNodeManager::Update",
         "CCombatSerial",
         "ShipMicroSerial",
         "CMissile::MicroUpdateSerial",
+        "ShipDailyRegen",
     ]
-    if inner_names == expected_inner and len(hooks) - len(inner_names) == 19:
-        print(f"  [PASS] MTS_SKIP_INNER_HOOKS partition verified: 4 inner ({inner_names}) / 19 outer")
+    if inner_names == expected_inner and len(hooks) - len(inner_names) == 18:
+        print(f"  [PASS] MTS_SKIP_INNER_HOOKS partition verified: 5 inner ({inner_names}) / 18 outer")
     else:
         print(f"  [FAIL] Unexpected inner hook partition: {inner_names}")
         errors += 1
