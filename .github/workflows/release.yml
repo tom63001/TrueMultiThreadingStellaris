@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - 'v*'
+  delete:
   workflow_dispatch:
     inputs:
       tag:
@@ -15,7 +16,23 @@ permissions:
   contents: write
 
 jobs:
+  delete-on-tag-removal:
+    if: github.event_name == 'delete' && github.event.ref_type == 'tag' && startsWith(github.event.ref, 'v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Delete GitHub Release matching deleted tag
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ github.event.ref }}
+        run: |
+          echo "Deleting release for deleted tag: $TAG"
+          gh release delete "$TAG" --repo "$REPO" --yes || true
+
   release:
+    if: github.event_name != 'delete'
     runs-on: windows-latest
     permissions:
       contents: write

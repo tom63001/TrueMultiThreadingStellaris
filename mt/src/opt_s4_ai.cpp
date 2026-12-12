@@ -1885,7 +1885,8 @@ static bool seh_probe_live_trigger_ptr(
     uintptr_t   text_lo,
     uintptr_t   text_hi,
     uintptr_t   va_eval,
-    uintptr_t   va_chk) noexcept
+    uintptr_t   va_chk,
+    uintptr_t   va_guard_sync) noexcept
 {
     const uintptr_t addr = reinterpret_cast<uintptr_t>(child);
     if (addr == 0u || (addr & 7u) != 0u) return false;
@@ -1899,8 +1900,9 @@ static bool seh_probe_live_trigger_ptr(
         if (va_eval != 0u && va_chk != 0u && vq[2] != va_eval && vq[23] != va_chk) {
             return false;
         }
-        if (text_lo != 0u && (vq[3] < text_lo || vq[3] >= text_hi || vq[25] < text_lo || vq[25] >= text_hi)) {
-            return false;
+        if (text_lo != 0u) {
+            if (vq[3] < text_lo || vq[3] >= text_hi) return false;
+            if (vq[25] != va_guard_sync && (vq[25] < text_lo || vq[25] >= text_hi)) return false;
         }
         // Abstract base ~CTrigger::vftable sets both pure-virtual slots vt[3] (EvalImpl)
         // and vt[14] (GetAllowedScopeMask) to _purecall.
@@ -1932,12 +1934,13 @@ uint8_t __fastcall hk_composite_check_synchronized(void* self) noexcept {
     void** const kids = *reinterpret_cast<void***>(tb + s4_ai_rva::kTrigChildrenDataOff);
     if (cnt <= 0 || kids == nullptr) return 1u;
 
+    const uintptr_t guard_va = reinterpret_cast<uintptr_t>(&hk_composite_check_synchronized);
     int32_t write_idx = 0;
     for (int32_t i = 0; i < cnt; ++i) {
         void* const child = kids[i];
         if (!seh_probe_live_trigger_ptr(
                 child, g_s4a.rdata_lo, g_s4a.rdata_hi, g_s4a.text_lo, g_s4a.text_hi,
-                g_s4a.va_trigger_eval, g_s4a.va_trigger_chk_scope))
+                g_s4a.va_trigger_eval, g_s4a.va_trigger_chk_scope, guard_va))
         {
             const uint32_t n = g_s4a.uaf_children_sanitized.fetch_add(1u, std::memory_order_relaxed);
             if (n < 16u) {
