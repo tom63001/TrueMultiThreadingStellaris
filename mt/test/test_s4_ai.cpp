@@ -391,9 +391,13 @@ bool rva_to_file_offset(const IMAGE_NT_HEADERS64* nt, uint32_t rva, size_t file_
 
 void test_live_pe64_stellaris() {
     std::printf("[Test 7] Live PE64 signature, 29B patch & .rdata CTrigger scan on stellaris.exe...\n");
-    const char* exe_path = "D:\\SteamLibrary\\steamapps\\common\\Stellaris\\stellaris.exe";
+    const char* exe_path = "D:\\SteamLibrary\\steamapps\\common\\Stellaris_4.6.2\\stellaris.exe";
     FILE* fp = nullptr;
     if (fopen_s(&fp, exe_path, "rb") != 0 || !fp) {
+        exe_path = "D:\\SteamLibrary\\steamapps\\common\\Stellaris\\stellaris.exe";
+        fopen_s(&fp, exe_path, "rb");
+    }
+    if (!fp) {
         std::printf("  [SKIP] stellaris.exe not found at %s\n", exe_path);
         return;
     }

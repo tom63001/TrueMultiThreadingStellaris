@@ -2923,29 +2923,72 @@ bool s4_ai_run_trigger_dispatch_selftest() {
     const uint8_t broken_res = eval_trigger_iterative(&broken_and, &sc, &sv2, ctx.ts, true);
 
     // Verify hk_composite_check_synchronized compacts out nullptr & mi_free-zeroed children in-place
+    // while PRESERVING nested composite children whose vt[25] was patched to &hk_composite_check_synchronized
+    // (outside [text_lo, text_hi) of stellaris.exe)!
+    const uintptr_t saved_text_lo  = g_s4a.text_lo;
+    const uintptr_t saved_text_hi  = g_s4a.text_hi;
+    const uintptr_t saved_rdata_lo = g_s4a.rdata_lo;
+    const uintptr_t saved_rdata_hi = g_s4a.rdata_hi;
+    const uintptr_t saved_va_chk   = g_s4a.va_trigger_chk_scope;
+
     auto stub_sync_true = [](void*) -> uint8_t { return 1u; };
-    void* vt_comp_sync[26]{};
-    vt_comp_sync[2]  = reinterpret_cast<void*>(0x11111111ULL);
-    vt_comp_sync[3]  = reinterpret_cast<void*>(static_cast<TriggerEvalFn>(leaf_eval_impl));
-    vt_comp_sync[14] = reinterpret_cast<void*>(static_cast<uint8_t (__fastcall*)(void*)>(stub_sync_true));
-    vt_comp_sync[24] = reinterpret_cast<void*>(static_cast<uint8_t (__fastcall*)(void*)>(stub_sync_true));
-    vt_comp_sync[25] = reinterpret_cast<void*>(static_cast<uint8_t (__fastcall*)(void*)>(stub_sync_true));
-    MockTrig sync_live{}; sync_live.vt = vt_comp_sync;
-    void* sync_kids[3] = { nullptr, &freed_child, &sync_live };
-    MockTrig sync_parent{}; sync_parent.vt = vt_comp_sync; sync_parent.children_80 = sync_kids; sync_parent.count_8c = 3;
+    const uintptr_t fn_eval_va = reinterpret_cast<uintptr_t>(static_cast<TriggerEvalFn>(leaf_eval_impl));
+    const uintptr_t fn_sync_va = reinterpret_cast<uintptr_t>(static_cast<uint8_t (__fastcall*)(void*)>(stub_sync_true));
+    const uintptr_t lo_fn = (fn_eval_va < fn_sync_va) ? fn_eval_va : fn_sync_va;
+    const uintptr_t hi_fn = (fn_eval_va > fn_sync_va) ? fn_eval_va : fn_sync_va;
+
+    void* vt_comp_leaf[26]{};
+    vt_comp_leaf[2]  = reinterpret_cast<void*>(0x11111111ULL);
+    vt_comp_leaf[3]  = reinterpret_cast<void*>(fn_eval_va);
+    vt_comp_leaf[14] = reinterpret_cast<void*>(fn_sync_va);
+    vt_comp_leaf[24] = reinterpret_cast<void*>(fn_sync_va);
+    vt_comp_leaf[25] = reinterpret_cast<void*>(fn_sync_va);
+
+    void* vt_comp_patched[26]{};
+    std::memcpy(vt_comp_patched, vt_comp_leaf, sizeof(vt_comp_leaf));
+    vt_comp_patched[25] = reinterpret_cast<void*>(&hk_composite_check_synchronized);
+
+    // Choose a fake [text_lo, text_hi) around [lo_fn, hi_fn+16) that EXCLUDES &hk_composite_check_synchronized!
+    const uintptr_t guard_va = reinterpret_cast<uintptr_t>(&hk_composite_check_synchronized);
+    uintptr_t fake_text_lo = lo_fn;
+    uintptr_t fake_text_hi = hi_fn + 16u;
+    if (guard_va >= fake_text_lo && guard_va < fake_text_hi) {
+        // Guaranteed impossible unless compiler merged identical lambdas across guard_va, handle cleanly:
+        fake_text_lo = fn_eval_va;
+        fake_text_hi = fn_eval_va + 8u;
+        vt_comp_leaf[25] = reinterpret_cast<void*>(fn_eval_va);
+    }
+
+    g_s4a.text_lo              = fake_text_lo;
+    g_s4a.text_hi              = fake_text_hi;
+    g_s4a.rdata_lo             = 0u;
+    g_s4a.rdata_hi             = 0u;
+    g_s4a.va_trigger_chk_scope = 0x22222222ULL;
+
+    MockTrig sync_live{}; sync_live.vt = vt_comp_leaf;
+    void* nested_kids[1] = { &sync_live };
+    MockTrig sync_nested_comp{}; sync_nested_comp.vt = vt_comp_patched; sync_nested_comp.children_80 = nested_kids; sync_nested_comp.count_8c = 1;
+    void* sync_kids[4] = { nullptr, &freed_child, &sync_nested_comp, &sync_live };
+    MockTrig sync_parent{}; sync_parent.vt = vt_comp_patched; sync_parent.children_80 = sync_kids; sync_parent.count_8c = 4;
     const uint8_t sync_ok = hk_composite_check_synchronized(&sync_parent);
 
     // Restore global state
     std::memcpy(g_s4a.trig_table, saved_tbl.data(), sizeof(g_s4a.trig_table));
-    g_s4a.orig_trigger_eval = saved_orig_eval;
-    g_s4a.va_trigger_eval   = saved_va_eval;
+    g_s4a.orig_trigger_eval    = saved_orig_eval;
+    g_s4a.va_trigger_eval      = saved_va_eval;
+    g_s4a.va_trigger_chk_scope = saved_va_chk;
+    g_s4a.text_lo              = saved_text_lo;
+    g_s4a.text_hi              = saved_text_hi;
+    g_s4a.rdata_lo             = saved_rdata_lo;
+    g_s4a.rdata_hi             = saved_rdata_hi;
     s_ctx = nullptr;
 
     return res == 1u &&
            broken_res == 0u &&
            sync_ok == 1u &&
-           sync_parent.count_8c == 1 &&
-           sync_kids[0] == &sync_live &&
+           sync_parent.count_8c == 2 &&
+           sync_kids[0] == &sync_nested_comp &&
+           sync_kids[1] == &sync_live &&
            ctx.scope_override_calls == 1 &&
            ctx.orig_base_calls == 1 &&
            leaf_t1.leaf_calls == 2 &&
