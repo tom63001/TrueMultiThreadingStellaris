@@ -1,0 +1,44 @@
+name: "⚡ 性能瓶颈反馈 / 新版本适配 (Performance / Patch Support)"
+description: "反馈特定大后期存档或重度 Mod 下的新卡顿热点、功能建议，或请求群星新补丁适配 / Report new bottlenecks, feature ideas, or new patch support"
+title: "[Perf/Feature] "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: category
+    attributes:
+      label: "反馈类型 / Request Type"
+      options:
+        - "群星新版本 / 新校验和适配请求 / New Stellaris patch & checksum support"
+        - "大后期 / 特定 Mod 下仍有明显卡顿热点 / Remaining late-game or modded lag hotspot"
+        - "新硬件架构 / 新优化建议 / Hardware tuning or optimization idea"
+        - "文档 / 配置易用性改进 / Documentation or configuration improvement"
+    validations:
+      required: true
+
+  - type: input
+    id: env_summary
+    attributes:
+      label: "游戏版本、CPU 型号与银河规模 / Game Version, CPU & Galaxy Scale"
+      placeholder: "例如：Stellaris v4.6.x (xxxx) | Ryzen 7 9800X3D | 2,500 星 2420 年 + 30 个 Mod"
+    validations:
+      required: true
+
+  - type: textarea
+    id: details
+    attributes:
+      label: "详细说明 / Detailed Context"
+      description: |
+        - 如果是**卡顿热点反馈**：请说明卡在哪个时机（如每月 1 号、每日停顿、打开某个巨型 UI 界面、自动舰船设计、保存读档等），如方便可附上存档或 `rip_profiler.exe` 采样报告。
+        - 如果是**新补丁适配请求**：请贴出新版本的正式版本号与主菜单左下角 4 位校验和。
+      placeholder: "请在此填写具体场景、开启插件前后的耗时对比或建议细节..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: log_or_profile
+    attributes:
+      label: "相关日志或采样数据（可选） / Logs or Profiler Output (Optional)"
+      description: "可选贴入 stellaris_mt.log 或 rip_profiler 生成的 Top 热点摘要"
+      render: text
+    validations:
+      required: false

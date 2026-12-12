@@ -1,0 +1,101 @@
+name: "🐛 Bug / 闪退 / Mod 冲突反馈 (Bug / Crash / Mod Conflict)"
+description: "反馈闪退、功能未生效、数值异常或特定 Mod 兼容问题 / Report crashes, hook failures, or mod conflicts"
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！提交前请先确认 `version.dll` 与 `stellaris_mt.ini` 直接放在 **`stellaris.exe` 同级目录**下（不要套子文件夹）。
+        Thanks for reporting! Before submitting, please ensure `version.dll` and `stellaris_mt.ini` sit directly next to **`stellaris.exe`** (not inside a subfolder).
+
+  - type: input
+    id: game_version
+    attributes:
+      label: "群星版本与 4 位校验和 / Stellaris Version & Checksum"
+      description: "可在游戏主菜单左下角查看（当前 v1.0.0 仅适配 v4.6.2 `9281`）/ Shown at the bottom-left of the main menu"
+      placeholder: "v4.6.2 (9281)"
+    validations:
+      required: true
+
+  - type: input
+    id: plugin_version
+    attributes:
+      label: "插件版本或来源 / Plugin Version or Commit"
+      description: "例如 Release v1.0.0，或自行编译的 git commit hash / e.g. Release v1.0.0 or git commit hash"
+      placeholder: "Release v1.0.0"
+    validations:
+      required: true
+
+  - type: input
+    id: cpu_os
+    attributes:
+      label: "CPU 型号与操作系统 / CPU Model & OS"
+      description: "例如 Ryzen 7 5800X3D + Windows 11 24H2，或 i9-14900K + Windows 10 / e.g. Ryzen 7 9800X3D, Win11"
+      placeholder: "AMD Ryzen 7 5800X3D / Windows 11"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: trigger_phase
+    attributes:
+      label: "问题发生时机 / When Does It Happen?"
+      options:
+        - "启动游戏时 / On game launch (before main menu)"
+        - "读取存档或新建银河时 / During save load or galaxy generation"
+        - "日常推演（日结算 / 微刻） / During daily / micro simulation"
+        - "月初 / 年初结算时 / On monthly or yearly tick"
+        - "缩放视角 / 进出恒星系 / 点击 UI 时 / During camera zoom, system entry, or UI click"
+        - "插件完全没生效（无日志生成） / Plugin did not activate (no stellaris_mt.log)"
+        - "其它 / Other"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: vanilla_repro
+    attributes:
+      label: "临时移走 version.dll 后原版是否同样出现？ / Does It Happen Without version.dll?"
+      options:
+        - "否 —— 移走 version.dll 后正常 / No — works fine when version.dll is removed"
+        - "是 —— 原版或纯 Mod 本身也会发生 / Yes — also happens in vanilla / mods alone"
+        - "尚未对比测试 / Not tested yet"
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: "问题详细描述与复现步骤 / Detailed Description & Reproduction Steps"
+      description: "请描述具体现象（闪退、卡死、显示异常等）、银河星系数与年份 / Describe what happened, galaxy size, and game year"
+      placeholder: |
+        1. 存档情况（如 1000 星、2380 年）：
+        2. 复现操作：
+        3. 实际表现：
+    validations:
+      required: true
+
+  - type: textarea
+    id: mt_log
+    attributes:
+      label: "stellaris_mt.log 日志内容 / Contents of stellaris_mt.log"
+      description: "请打开 stellaris.exe 同目录下的 stellaris_mt.log，完整复制粘贴到下方（若未生成该文件请注明）/ Paste full stellaris_mt.log from your Stellaris folder"
+      render: text
+      placeholder: |
+        [     0.05 ms][tid=...] stellaris_probe initialized ...
+        [     1.20 ms][tid=...] CONFIG: loaded ...
+        [     2.40 ms][tid=...] OPT MODULE ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: mods_and_bisect
+    attributes:
+      label: "启用的 Mod 列表 & 二分排查结果（可选） / Active Mods & Module Bisect (Optional)"
+      description: |
+        如有启用 Mod 请列出主要大型 Mod（如巨构、NSC3、UIOD 等）。
+        如果你在 `stellaris_mt.ini` 中尝试将某个模块（如 `MTS_OPT_S6_RENDER = 0`、`MTS_OPT_S5_DAILY = 0`、`MTS_OPT_ALLOCATOR = 0`）设为 `0` 后问题消失，请务必告诉我们，这能帮我们秒级定位！
+      placeholder: |
+        - 开启的主要 Mod：
+        - 修改过的 stellaris_mt.ini 项 / 单个模块关闭测试结果：
+    validations:
+      required: false
