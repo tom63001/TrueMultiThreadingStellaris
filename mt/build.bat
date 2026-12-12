@@ -106,6 +106,9 @@ link /nologo /DLL /OPT:REF /OPT:ICF /PDBALTPATH:%%_PDB%% ^
     kernel32.lib user32.lib advapi32.lib bcrypt.lib
 if errorlevel 1 exit /b 1
 
+copy /Y "%BUILD%\stellaris_mt.dll" "%BUILD%\version.dll" >nul
+if exist "%ROOT%dist\stellaris_mt.ini.example" copy /Y "%ROOT%dist\stellaris_mt.ini.example" "%BUILD%\stellaris_mt.ini" >nul
+
 echo [6/7] Building standalone self-test executables (12 suites)...
 cl /nologo /O2 /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
     /I"%ROOT%src" /Fo"%OBJ%\\" /Fe"%BUILD%\test_hook.exe" ^
@@ -242,7 +245,8 @@ if exist "%ROOT%tools\rip_profiler.cpp" (
 
 echo.
 echo [OK] Stage 3A+3B+4+5+6 Build Succeeded:
-echo   DLL  : %BUILD%\stellaris_mt.dll
+echo   DLL  : %BUILD%\version.dll (and %BUILD%\stellaris_mt.dll)
+echo   INI  : %BUILD%\stellaris_mt.ini
 echo   TOOL : %BUILD%\rip_profiler.exe
 echo   TESTS: test_hook, test_distmatrix, test_allocator, test_scheduler, test_ai, test_daily, test_micro, test_s4_daily, test_s4_micro, test_s4_ai, test_s5_daily, test_s6_render
 endlocal

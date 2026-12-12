@@ -1,6 +1,6 @@
 # Build outputs & binaries
+/build/
 mt/build/
-probe/build/
 /dist/
 *.obj
 *.o

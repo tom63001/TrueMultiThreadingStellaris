@@ -122,12 +122,15 @@ Close Stellaris and delete `version.dll`, `stellaris_mt.ini`, and `stellaris_mt.
 
 Requirements: **Visual Studio 2022** (C++ Desktop / MSVC x64 + MASM64 `ml64.exe`).
 
+Run `build.bat` in the repository root:
+
 ```bat
-mt\build.bat
+build.bat
 ```
 
 Outputs:
-- `mt\build\stellaris_mt.dll` (rename to `version.dll` to deploy)
+- `build\version.dll` & `build\stellaris_mt.ini` (ready to copy directly next to `stellaris.exe`)
+- `mt\build\stellaris_mt.dll` & `mt\build\version.dll`
 - `mt\build\rip_profiler.exe` (multi-thread x64 stack-walk sampling profiler)
 - `mt\build\test_*.exe` (12 standalone C++ unit test suites)
 

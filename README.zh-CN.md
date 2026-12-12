@@ -122,12 +122,15 @@ Stellaris/
 
 编译环境要求：**Visual Studio 2022**（使用 C++ 的桌面开发 / MSVC x64 + MASM64 `ml64.exe`）。
 
+直接在仓库根目录运行 `build.bat`：
+
 ```bat
-mt\build.bat
+build.bat
 ```
 
 编译产物：
-- `mt\build\stellaris_mt.dll`（部署时重命名为 `version.dll`）
+- `build\version.dll` 与 `build\stellaris_mt.ini`（已自动改好名，直接复制到 `stellaris.exe` 同级目录即可使用）
+- `mt\build\stellaris_mt.dll` 与 `mt\build\version.dll`
 - `mt\build\rip_profiler.exe`（多线程 x64 栈回溯采样性能分析器）
 - `mt\build\test_*.exe`（12 组独立 C++ 单元测试套件）
 
