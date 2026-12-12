@@ -468,8 +468,13 @@ SyntheticGalaxy generate_stellaris_galaxy(int32_t num_slots, uint32_t seed) {
 // ============================================================================
 void test_stellaris_signature() {
     std::printf("\n=== Test 1: Stellaris v4.6.2 Prologue Signature Verification ===\n");
-    const char* exe_path = "D:\\SteamLibrary\\steamapps\\common\\Stellaris\\stellaris.exe";
+    const char* exe_path = "D:\\SteamLibrary\\steamapps\\common\\Stellaris_4.6.2\\stellaris.exe";
     std::ifstream f(exe_path, std::ios::binary);
+    if (!f.good()) {
+        exe_path = "D:\\SteamLibrary\\steamapps\\common\\Stellaris\\stellaris.exe";
+        f.clear();
+        f.open(exe_path, std::ios::binary);
+    }
     if (!f.good()) {
         std::printf("  [SKIP] stellaris.exe not found at %s\n", exe_path);
         return;

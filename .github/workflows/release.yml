@@ -159,9 +159,10 @@ jobs:
 
           Plug-and-play native C++20 runtime performance & multi-threading optimizer for **Stellaris v4.6.2 "Corona Borealis" (checksum `9281`)** on Windows x64. Zero gameplay rule cuts, no checksum change, strict x64 machine-code signature verification across all **153 hook/patch sites** (11 optimization modules, Stages 3A–6.5), and **bit-exact SHA-256 gamestate parity**.
 
-          ### What's New in `__TAG__` (Hotfix Release)
+          ### What's New in `__TAG__` (Patch Release)
           - **Fixed Hover Tooltip / Popup Text Flickering ([#3](https://github.com/tom63001/TrueMultiThreadingStellaris/issues/3))**: Preserves `CGui::m_pTopHoveredElement` and `m_HoveredElements` across `MidTickRender` and paced frames so hover tooltips, nested lock-circle popups, and focused edit boxes remain 100% stable during unpaused simulation.
-          - **Fixed Modded Broken-Trigger Startup/Load Crash ([#2](https://github.com/tom63001/TrueMultiThreadingStellaris/issues/2))**: Added a zero-overhead `CCompositeTrigger::CheckSynchronized` UAF-child sanitizer and iterative `CTrigger` null/vtable guard protecting `mimalloc` against dangling child triggers left behind by broken Workshop script macros.
+          - **Fixed Modded Broken-Trigger Startup/Load Crash ([#2](https://github.com/tom63001/TrueMultiThreadingStellaris/issues/2), [#5](https://github.com/tom63001/TrueMultiThreadingStellaris/issues/5))**: Added a zero-overhead `CCompositeTrigger::CheckSynchronized` UAF-child sanitizer (preserving nested patched composite triggers across `.text`/DLL boundaries) and iterative `CTrigger` null/vtable guard protecting `mimalloc` against dangling child triggers left behind by broken Workshop script macros.
+          - **Improved Symmetric Dual-CCD Ryzen 9 Scheduling (`9900X` / `7900X` / `5900X` / `9950X`, [#5](https://github.com/tom63001/TrueMultiThreadingStellaris/issues/5))**: Offloads `BelowNormal` background workers onto CCD1 on all dual-CCD CPUs (`other_ccd_mask != 0`), avoids hard-pinning `S6Render` UI helper workers onto CCD0 on non-X3D systems, logs `ver=...` directly in `stellaris_mt.log`, and adds `[preset_dual_ccd_non_x3d]` to `stellaris_mt.ini`.
           - **Smoother Interactive Fast-Forward Pacing ([#1](https://github.com/tom63001/TrueMultiThreadingStellaris/issues/1))**: Restricted `S6R7` smooth-interaction frame budgeting strictly to active camera zoom/pan and galaxy/system transitions (`16 ms` / ~60 Hz budget), avoiding unintended tick throttling on simple cursor hover or Spacebar unpause.
           - **Hardened `build.bat` & CI Build**: Improved MSVC `vcvars64.bat` auto-detection across Visual Studio editions/drives, added clear interactive prompts when double-clicked without C++ Build Tools, and fixed standalone `test_hook` isolation.
 
@@ -171,6 +172,7 @@ jobs:
           3. **(Optional) Tune `stellaris_mt.ini` in Notepad for your CPU**:
              - **Single-CCD AMD 3D V-Cache** (`5800X3D` / `5700X3D` / `7800X3D` / `9800X3D`) or standard 6–8 core CPUs — **active by default; no edits needed**.
              - **Dual-CCD AMD 3D V-Cache** (`7950X3D` / `9950X3D`) — delete the leading `# ` on each line under `[preset_dual_ccd_x3d]` and save.
+             - **Dual-CCD Non-X3D AMD Ryzen 9** (`5900X` / `5950X` / `7900X` / `7950X` / `9900X` / `9950X`) — delete the leading `# ` on each line under `[preset_dual_ccd_non_x3d]` and save.
              - **Intel Hybrid / Non-AMD** (`13900K` / `14900K` / Core Ultra) — delete the leading `# ` on each line under `[preset_intel_hybrid]` and save.
              - *(Optional)* Delete the leading `# ` on `# MTS_RENDER_FAST_HZ = 30` in `[render_stage6]` for faster idle Galaxy-Map fast-forwarding (instantly restores native 60–240 FPS on any zoom, pan, click, wheel scroll, pause, or solar-system view).
           4. **Launch & Verify**: Start Stellaris normally from Steam or the Paradox Launcher (**no mod activation in Launcher and no launch options needed**). Check `stellaris_mt.log` created automatically beside `stellaris.exe` to confirm enabled modules show `installed=1 hooks_failed=0`.
@@ -189,9 +191,10 @@ jobs:
 
           面向 **Stellaris《群星》v4.6.2 "Corona Borealis"（校验和 `9281`）Windows x64** 的即插即用原生 C++20 运行时性能与多线程优化插件——**不阉割人口、不砍 AI、不修改游戏规则与校验和**，全部 **153 个 Hook/补丁位点**（11 个优化模块，Stage 3A–6.5）均执行严格 x64 机器码特征校验，在不支持的游戏版本上自动安全跳过。
 
-          ### `__TAG__` 更新内容（热修复版本）
+          ### `__TAG__` 更新内容（补丁更新）
           - **修复鼠标悬停文本框 / Tooltip 闪烁问题（[#3](https://github.com/tom63001/TrueMultiThreadingStellaris/issues/3)）**：修复 `S6R3a` 在日内渲染帧（`MidTickRender`）与快进节流帧中误清空 `CGui` 当前悬停控件指针的问题，科技、舰队、顶栏资源及嵌套锁定悬浮小窗在日常推演期间保持 100% 稳定不闪烁。
-          - **修复加载含残缺脚本触发器的大型 Mod 组合时启动/读档崩溃（[#2](https://github.com/tom63001/TrueMultiThreadingStellaris/issues/2)）**：新增 `CCompositeTrigger::CheckSynchronized` 悬垂子触发器自愈防护与 `S4A6` 空节点/虚表边界保护，解决部分创意工坊 Mod 宏参数缺失触发原版悬垂指针后在 `mimalloc` 下访问 `0x3DE366` 崩溃的问题。
+          - **修复加载含残缺脚本触发器的大型 Mod 组合时启动/读档崩溃（[#2](https://github.com/tom63001/TrueMultiThreadingStellaris/issues/2)、[#5](https://github.com/tom63001/TrueMultiThreadingStellaris/issues/5)）**：新增 `CCompositeTrigger::CheckSynchronized` 悬垂子触发器自愈防护（兼容嵌套复合触发器跨段虚表校验）与 `S4A6` 空节点/虚表边界保护，解决部分创意工坊 Mod 宏参数缺失触发原版悬垂指针后在 `mimalloc` 下访问 `0x3DE366` 崩溃的问题。
+          - **优化非 X3D 双 CCD 锐龙 9 线程调度与绑核策略（`9900X` / `7900X` / `5900X` / `9950X`，[#5](https://github.com/tom63001/TrueMultiThreadingStellaris/issues/5)）**：在对称双 CCD 处理器上自动将 `BelowNormal` 后台任务卸载至 CCD1，修正 `S6Render` 辅助线程在非 X3D 处理器上硬绑 CCD0 的问题，在 `stellaris_mt.log` 中新增 `ver=...` 版本号标识，并在 `stellaris_mt.ini` 中补充 `[preset_dual_ccd_non_x3d]` 预设。
           - **优化最快档交互平滑过渡（[#1](https://github.com/tom63001/TrueMultiThreadingStellaris/issues/1)）**：将 `S6R7` 交互帧预算收紧为仅在真实镜头缩放/平移或切入星系时触发（平滑至 `16ms` / ~60Hz），消除前期普通移动鼠标或按空格解暂停时的推日速度跳变。
           - **完善源码编译脚本 `build.bat`**：增强多盘符/多版本 Visual Studio C++ 工具链自动识别；未安装 MSVC 编译环境双击运行时不再闪退并给出清晰提示，同时修复 CI 单元测试目录隔离。
 
@@ -201,6 +204,7 @@ jobs:
           3. **（可选）按你的 CPU 用记事本微调 `stellaris_mt.ini`**：
              - **单 CCD AMD 3D V-Cache**（`5800X3D` / `5700X3D` / `7800X3D` / `9800X3D`）或常规 6–8 核 CPU —— **默认即为最佳配置，无需修改**。
              - **双 CCD AMD 3D V-Cache**（`7950X3D` / `9950X3D`）—— 删掉 `[preset_dual_ccd_x3d]` 小节每行开头的 `# ` 并保存。
+             - **双 CCD 非 X3D 锐龙 9**（`5900X` / `5950X` / `7900X` / `7950X` / `9900X` / `9950X`）—— 删掉 `[preset_dual_ccd_non_x3d]` 小节每行开头的 `# ` 并保存。
              - **Intel 12/13/14 代大小核 / 酷睿 Ultra / 其它多核处理器** —— 删掉 `[preset_intel_hybrid]` 小节每行开头的 `# ` 并保存。
              - *（可选进阶）* 删掉 `[render_stage6]` 中 `# MTS_RENDER_FAST_HZ = 30` 开头的 `# ` 并保存，可在银河全图静置 5 速推演时进一步提速（缩放、平移、点击、滚轮、暂停或切入恒星系视图时自动瞬间恢复 60–240 FPS 原生满帧）。
           4. **启动与验证生效**：直接通过 Steam 或 Paradox 启动器正常点击「开始游戏」（**不需要在启动器勾选任何 Mod，也不需要设启动项**）。启动后打开 `stellaris.exe` 旁边自动生成的 **`stellaris_mt.log`**，看到各模块显示 `installed=1 hooks_failed=0` 即代表已成功生效。

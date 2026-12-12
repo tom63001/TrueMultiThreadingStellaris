@@ -49,7 +49,7 @@ MTS_OPT_S6_RENDER  = 1     # Stage 6+6.5 Render: 8T Per-Parent Mirror CollectRen
 # Smart Galaxy-Map fast-forward render pacing (default: unset = unthrottled native FPS):
 #   30 = cap idle stationary Galaxy-Map Fastest speed to 30 Hz; auto-restores full native 60-240 FPS in solar-system combat, pause, Slow/Normal, camera move, or any input!
 # MTS_RENDER_FAST_HZ = 30
-# Smooth interactive zoom/pan/system-entry frame budget (default: 1 when MTS_OPT_S6_RENDER=1; SP only, 0 overhead when idle):
+# Smooth interactive zoom/pan/system-entry frame budget (default: 1 when MTS_OPT_S6_RENDER=1; set to 0 for unthrottled tick pacing during camera movement):
 # MTS_RENDER_SMOOTH_INTERACT = 1
 
 [logging]
@@ -76,7 +76,24 @@ MTS_MT_LOG         = stellaris_mt.log
 
 
 # ------------------------------------------------------------------------------
-# PRESET 3 (UNCOMMENT TO USE): Intel Hybrid / Non-AMD Multi-Core
+# PRESET 3 (UNCOMMENT TO USE): Dual-CCD Non-X3D AMD Ryzen 9
+#   Ryzen 9 5900X / 7900X / 9900X (12C / 24T: 2 x 6C CCDs)
+#   Ryzen 9 5950X / 7950X / 9950X (16C / 32T: 2 x 8C CCDs)
+#
+#   Keeps Zen spin-wait tuning active while letting Windows schedule helper pools
+#   and ParallelFor workers across all 12-16 physical cores on both CCDs.
+#   (Alternative low-latency CCD0 mode: keep MTS_OPT_AFFINITY = 1 and set
+#   MTS_SMT_THREADS = 10 on 12C or 12 on 16C; BelowNormal auto-offloads to CCD1.)
+# ------------------------------------------------------------------------------
+# [preset_dual_ccd_non_x3d]
+# MTS_OPT_AFFINITY    = 0
+# MTS_OPT_ZEN_SPIN    = 1
+# MTS_SMT_THREADS     = 14  # Use 12..14 on 12C (5900X/7900X/9900X), 16 on 16C (5950X/7950X/9950X)
+# MTS_BELOWNORMAL_MAX = 6   # Use 6 on 12C, 8 on 16C
+
+
+# ------------------------------------------------------------------------------
+# PRESET 4 (UNCOMMENT TO USE): Intel Hybrid / Non-AMD Multi-Core
 #   Core i9-13900KF / 14900KF / Core Ultra 9 285K (8P + 16E)
 #
 #   Disables AMD CCD affinity pinning and Zen-specific spin timings so Windows

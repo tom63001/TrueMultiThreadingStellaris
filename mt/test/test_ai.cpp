@@ -139,13 +139,18 @@ bool read_pe_rva(const char* exe_path, uint32_t rva, uint8_t* out_buf, size_t le
 
 void test1_pe_signatures() {
     std::printf("[Test 1] Verifying 7 opt_ai 12-byte prologues against stellaris.exe...\n");
-    const char* exe_path = "D:\\SteamLibrary\\steamapps\\common\\Stellaris\\stellaris.exe";
+    const char* exe_path = "D:\\SteamLibrary\\steamapps\\common\\Stellaris_4.6.2\\stellaris.exe";
     const mts::AiHookVerifyEntry* entries = nullptr;
     const size_t count = mts::get_ai_verify_table(&entries);
     check_cond(count == 7u && entries != nullptr, "kAiVerifyTable has 7 entries");
 
     {
         std::ifstream f(exe_path, std::ios::binary);
+        if (!f.good()) {
+            exe_path = "D:\\SteamLibrary\\steamapps\\common\\Stellaris\\stellaris.exe";
+            f.clear();
+            f.open(exe_path, std::ios::binary);
+        }
         if (!f.good()) {
             std::printf("  [SKIP] stellaris.exe not found at %s\n", exe_path);
             return;

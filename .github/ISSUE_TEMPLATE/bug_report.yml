@@ -22,8 +22,8 @@ body:
     id: plugin_version
     attributes:
       label: "插件版本或来源 / Plugin Version or Commit"
-      description: "例如 Release v1.0.0，或自行编译的 git commit hash / e.g. Release v1.0.0 or git commit hash"
-      placeholder: "Release v1.0.0"
+      description: "可在 stellaris_mt.log 中查看 ver=v1.x.x，或填写自行编译的 git commit hash / Check ver=v1.x.x in stellaris_mt.log or enter git commit hash"
+      placeholder: "Release v1.0.2"
     validations:
       required: true
 

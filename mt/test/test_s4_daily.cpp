@@ -422,7 +422,7 @@ void test_s4d1_worker_pool() {
 void test_pe64_signatures() {
     std::printf("[Test 6] PE64 byte-for-byte signature check against stellaris.exe (12/12 sites)...\n");
 
-    const char* exe_path = "D:\\SteamLibrary\\steamapps\\common\\Stellaris\\stellaris.exe";
+    const char* exe_path = "D:\\SteamLibrary\\steamapps\\common\\Stellaris_4.6.2\\stellaris.exe";
     const mts::S4DailyVerifyEntry* entries = nullptr;
     const size_t count = mts::get_s4_daily_verify_table(&entries);
     CHECK(count == 12u);
@@ -430,6 +430,10 @@ void test_pe64_signatures() {
 
     FILE* fp_chk = nullptr;
     if (fopen_s(&fp_chk, exe_path, "rb") != 0 || !fp_chk) {
+        exe_path = "D:\\SteamLibrary\\steamapps\\common\\Stellaris\\stellaris.exe";
+        fopen_s(&fp_chk, exe_path, "rb");
+    }
+    if (!fp_chk) {
         std::printf("  [SKIP] stellaris.exe not found at %s\n", exe_path);
     } else {
         std::fclose(fp_chk);

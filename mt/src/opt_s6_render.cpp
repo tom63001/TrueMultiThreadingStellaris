@@ -2815,7 +2815,11 @@ OptModuleResult init_opt_s6_render(const MtContext& ctx) {
     int32_t cfg_thr = mts_env_int(L"MTS_OPT_S6_RENDER_THREADS", static_cast<int>(default_thr));
     if (cfg_thr < 1)  cfg_thr = 1;
     if (cfg_thr > 12) cfg_thr = 12;
-    g_s6.pool.configure(static_cast<uint32_t>(cfg_thr), ctx.vcache_ccd_mask, ctx.is_amd_cpu);
+    const uint64_t s6_pin_mask =
+        (ctx.is_asymmetric_vcache && mts_env_bool(L"MTS_OPT_AFFINITY", false))
+            ? ctx.vcache_ccd_mask
+            : 0ULL;
+    g_s6.pool.configure(static_cast<uint32_t>(cfg_thr), s6_pin_mask, ctx.is_amd_cpu);
     g_s6.sibling_mirrors.prescan_dispatch         = &s6_live_prescan_dispatch;
     g_s6.sibling_mirrors.subtree_prescan_dispatch = &s6_live_subtree_prescan_dispatch;
     g_s6.sibling_mirrors.prescan_user_ctx         = nullptr;

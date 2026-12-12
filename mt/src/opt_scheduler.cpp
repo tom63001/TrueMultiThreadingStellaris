@@ -1,4 +1,5 @@
 #include "opt_scheduler.h"
+#include "version_info.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -1112,7 +1113,7 @@ static uint32_t __fastcall hk_WorkerTrampoline(void* worker_ptr) {
     if (g_sched.affinity_on && worker_ptr) {
         const int32_t prio = *reinterpret_cast<const int32_t*>(
             static_cast<const uint8_t*>(worker_ptr) + 0x4cu);
-        if (prio == 0 && g_sched.is_asymmetric_vcache && g_sched.other_ccd_mask != 0) {
+        if (prio == 0 && g_sched.other_ccd_mask != 0) {
             if (apply_thread_pin(GetCurrentThread(), false)) {
                 InterlockedIncrement(&g_sched.pinned_bn_workers);
             }
@@ -1130,9 +1131,9 @@ static uint32_t __fastcall hk_WorkerTrampoline(void* worker_ptr) {
 }
 
 static void __fastcall hk_SetThreadPriorityPdx(int32_t prio) {
-    // On single-CCD X3D (5800X3D/7800X3D/9800X3D), demote BelowNormal workers to
-    // THREAD_PRIORITY_LOWEST so Normal ParallelFor workers + Main Thread never lose scheduling slots.
-    if (prio == 0 && g_sched.affinity_on && !g_sched.is_asymmetric_vcache) {
+    // On single-CCD CPUs (other_ccd_mask == 0, e.g. 5800X3D/7800X3D/9800X3D), demote BelowNormal workers
+    // to THREAD_PRIORITY_LOWEST so Normal ParallelFor workers + Main Thread never lose scheduling slots.
+    if (prio == 0 && g_sched.affinity_on && g_sched.other_ccd_mask == 0) {
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
         InterlockedIncrement(&g_sched.bn_priority_lowered);
         return;
@@ -1352,7 +1353,9 @@ OptModuleResult init_opt_scheduler(const MtContext& ctx) {
         const int32_t bn_env = mts_env_int(L"MTS_BELOWNORMAL_MAX", 0);
         if (bn_env > 0) {
             g_sched.bn_total_cap = (std::max<int32_t>)(2, bn_env);
-        } else if (g_sched.affinity_on && g_sched.is_asymmetric_vcache && g_sched.other_ccd_mask != 0) {
+        } else if (g_sched.affinity_on && g_sched.other_ccd_mask != 0) {
+            // Dual-CCD (both asymmetric X3D 7950X3D/9950X3D and symmetric 9900X/7900X/5900X/9950X):
+            // offload BelowNormal background workers onto CCD1 physical core count.
             uint32_t ccd1_lp = popcnt64_u32(g_sched.other_ccd_mask);
             g_sched.bn_total_cap = (std::max<int32_t>)(2, static_cast<int32_t>(ccd1_lp / 2u));
         } else {
@@ -1376,7 +1379,7 @@ OptModuleResult init_opt_scheduler(const MtContext& ctx) {
 
         install_sched_detour("Sched_PdxTaskSpawn",      sched_rva::kPdxTaskSpawn,      &hk_PdxTaskSpawn,      &g_sched.orig_pdx_task_spawn,    kSigPdxTaskSpawn,      sizeof(kSigPdxTaskSpawn));
         install_sched_detour("Sched_WorkerTrampoline",  sched_rva::kWorkerTrampoline,  &hk_WorkerTrampoline,  &g_sched.orig_worker_trampoline, kSigWorkerTrampoline,  sizeof(kSigWorkerTrampoline));
-        if (!g_sched.is_asymmetric_vcache) {
+        if (g_sched.other_ccd_mask == 0) {
             install_sched_detour("Sched_SetThreadPrio", sched_rva::kSetThreadPriorityPdx, &hk_SetThreadPriorityPdx, &g_sched.orig_set_prio_pdx, kSigSetThreadPriorityPdx, sizeof(kSigSetThreadPriorityPdx));
         }
     }
@@ -1435,7 +1438,8 @@ OptModuleResult init_opt_scheduler(const MtContext& ctx) {
         g_sched.midtick_hz);
 
     if (ctx.log_fn) {
-        ctx.log_fn("opt_scheduler: %s (cpusets vcache=%lu other=%lu)",
+        ctx.log_fn("opt_scheduler [ver=%s]: %s (cpusets vcache=%lu other=%lu)",
+                   kMtsPluginVersion,
                    res.summary,
                    static_cast<unsigned long>(g_sched.vcache_cpuset_cnt),
                    static_cast<unsigned long>(g_sched.other_cpuset_cnt));
