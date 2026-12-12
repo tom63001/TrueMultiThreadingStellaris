@@ -94,6 +94,7 @@ jobs:
           New-Item -ItemType Directory -Path $stage | Out-Null
 
           Copy-Item 'mt\build\stellaris_mt.dll' (Join-Path $stage 'version.dll')
+          Copy-Item 'mt\dist\stellaris_mt.ini.example' (Join-Path $stage 'stellaris_mt.ini')
           Copy-Item 'mt\dist\stellaris_mt.ini.example' (Join-Path $stage 'stellaris_mt.ini.example')
           Copy-Item 'mt\dist\README.md' (Join-Path $stage 'INSTALL.md')
           Copy-Item 'LICENSE' (Join-Path $stage 'LICENSE')
@@ -115,6 +116,7 @@ jobs:
           Write-Host "Archive entries ($($entries.Count)): $($entries -join ', ')"
           $expected = @(
             'version.dll',
+            'stellaris_mt.ini',
             'stellaris_mt.ini.example',
             'INSTALL.md',
             'LICENSE',
@@ -140,16 +142,16 @@ jobs:
 
           Plug-and-play native C++20 runtime performance & multi-threading optimizer for **Stellaris v4.6.2 "Corona Borealis" (checksum `9281`)** on Windows x64. Zero gameplay rule cuts, no checksum change, strict x64 machine-code signature verification across all **153 hook/patch sites** (11 optimization modules, Stages 3A–6.5), and **bit-exact SHA-256 gamestate parity**.
 
-          ### Quick Install (2 Files, Zero Launch Options)
-          1. Download **`stellaris_mt_v4.6.2_win64.zip`** below.
-          2. Extract **`version.dll`** and **`stellaris_mt.ini.example`** into your Stellaris installation folder (next to `stellaris.exe`, e.g. `...\SteamLibrary\steamapps\common\Stellaris\`).
-          3. Rename `stellaris_mt.ini.example` to **`stellaris_mt.ini`** and select your CPU preset inside:
-             - **Single-CCD AMD 3D V-Cache** (`5800X3D` / `5700X3D` / `7800X3D` / `9800X3D`) — active by default.
-             - **Dual-CCD AMD 3D V-Cache** (`7950X3D` / `9950X3D`) — uncomment `[preset_dual_ccd_x3d]`.
-             - **Intel Hybrid / Non-AMD** (`13900K` / `14900K` / Core Ultra) — uncomment `[preset_intel_hybrid]`.
-             - *(Optional)* Uncomment `MTS_RENDER_FAST_HZ = 30` in `[render_stage6]` for faster idle Galaxy-Map fast-forwarding (instantly restores native 60–240 FPS on any zoom, pan, click, wheel scroll, pause, or solar-system view).
-          4. Launch Stellaris normally from Steam or the Paradox Launcher. Check `stellaris_mt.log` beside `stellaris.exe` to confirm enabled modules report `installed=1 hooks_failed=0`.
-          5. **Uninstall**: Delete `version.dll`, `stellaris_mt.ini`, and `stellaris_mt.log`. Zero game files are modified on disk.
+          ### Quick Install & How to Use (Out of the Box — No Mod Activation, Zero Launch Options)
+          1. **Open your Stellaris folder**: In Steam, right-click **Stellaris** → **Manage** → **Browse local files** (the root folder containing `stellaris.exe`).
+          2. **Extract next to `stellaris.exe`**: Download **`stellaris_mt_v4.6.2_win64.zip`** below and extract **`version.dll`** and **`stellaris_mt.ini`** directly into the folder containing `stellaris.exe` (do **not** place them inside a subfolder!).
+          3. **(Optional) Tune `stellaris_mt.ini` in Notepad for your CPU**:
+             - **Single-CCD AMD 3D V-Cache** (`5800X3D` / `5700X3D` / `7800X3D` / `9800X3D`) or standard 6–8 core CPUs — **active by default; no edits needed**.
+             - **Dual-CCD AMD 3D V-Cache** (`7950X3D` / `9950X3D`) — delete the leading `# ` on each line under `[preset_dual_ccd_x3d]` and save.
+             - **Intel Hybrid / Non-AMD** (`13900K` / `14900K` / Core Ultra) — delete the leading `# ` on each line under `[preset_intel_hybrid]` and save.
+             - *(Optional)* Delete the leading `# ` on `# MTS_RENDER_FAST_HZ = 30` in `[render_stage6]` for faster idle Galaxy-Map fast-forwarding (instantly restores native 60–240 FPS on any zoom, pan, click, wheel scroll, pause, or solar-system view).
+          4. **Launch & Verify**: Start Stellaris normally from Steam or the Paradox Launcher (**no mod activation in Launcher and no launch options needed**). Check `stellaris_mt.log` created automatically beside `stellaris.exe` to confirm enabled modules show `installed=1 hooks_failed=0`.
+          5. **Uninstall**: Close Stellaris and delete `version.dll`, `stellaris_mt.ini`, and `stellaris_mt.log`. Zero game files are modified on disk.
 
           ### Verified Performance & Correctness Highlights (Ryzen 7 5800X3D + RTX 4080)
           - **`11.62×` faster 5,000-star save load** on Stellaris v4.6.2 (`483.42 s -> 41.61 s`).
@@ -164,16 +166,16 @@ jobs:
 
           面向 **Stellaris《群星》v4.6.2 "Corona Borealis"（校验和 `9281`）Windows x64** 的即插即用原生 C++20 运行时性能与多线程优化插件——**不阉割人口、不砍 AI、不修改游戏规则与校验和**，全部 **153 个 Hook/补丁位点**（11 个优化模块，Stage 3A–6.5）均执行严格 x64 机器码特征校验，在不支持的游戏版本上自动安全跳过。
 
-          ### 快速安装（2 个文件即插即用，免启动项）
-          1. 下载下方附件 **`stellaris_mt_v4.6.2_win64.zip`**。
-          2. 将压缩包内的 **`version.dll`** 和 **`stellaris_mt.ini.example`** 解压到群星安装目录（与 `stellaris.exe` 同级，例如 `...\SteamLibrary\steamapps\common\Stellaris\`）。
-          3. 将 `stellaris_mt.ini.example` 重命名为 **`stellaris_mt.ini`**，并在文件内选择对应你 CPU 的预设：
-             - **单 CCD AMD 3D V-Cache**（`5800X3D` / `5700X3D` / `7800X3D` / `9800X3D`）——默认已启用。
-             - **双 CCD AMD 3D V-Cache**（`7950X3D` / `9950X3D`）——取消注释 `[preset_dual_ccd_x3d]` 小节。
-             - **Intel 大小核 / 非 AMD 多核处理器**（`13900K` / `14900K` / Core Ultra）——取消注释 `[preset_intel_hybrid]` 小节。
-             - *（可选）* 取消注释 `[render_stage6]` 中的 `MTS_RENDER_FAST_HZ = 30`，可在银河全图静置极速推演时进一步提速（缩放、平移、点击、滚轮、暂停或切入恒星系视图时自动瞬间恢复 60–240 FPS 原生满帧）。
-          4. 通过 Steam 或 Paradox 启动器正常启动群星（无需任何启动项）。检查 `stellaris.exe` 同目录下的 `stellaris_mt.log`，确认所有已启用模块均显示 `installed=1 hooks_failed=0`。
-          5. **卸载**：直接删除 `version.dll`、`stellaris_mt.ini` 和 `stellaris_mt.log` 即可，不修改磁盘上任何原始游戏文件。
+          ### 下载与使用教程（解压即用，无需勾选 Mod / 无需启动项）
+          1. **打开游戏根目录**：在 Steam 库右键 **《Stellaris（群星）》** → **管理** → **浏览本地文件**，打开包含 `stellaris.exe` 的安装根目录。
+          2. **直接解压到根目录**：下载下方 **`stellaris_mt_v4.6.2_win64.zip`**，将里面的 **`version.dll`** 和 **`stellaris_mt.ini`** 直接解压到 `stellaris.exe` 同级目录下（**注意不要多套一层子文件夹！** 无需手动改扩展名，开箱即用）。
+          3. **（可选）按你的 CPU 用记事本微调 `stellaris_mt.ini`**：
+             - **单 CCD AMD 3D V-Cache**（`5800X3D` / `5700X3D` / `7800X3D` / `9800X3D`）或常规 6–8 核 CPU —— **默认即为最佳配置，无需修改**。
+             - **双 CCD AMD 3D V-Cache**（`7950X3D` / `9950X3D`）—— 删掉 `[preset_dual_ccd_x3d]` 小节每行开头的 `# ` 并保存。
+             - **Intel 12/13/14 代大小核 / 酷睿 Ultra / 其它多核处理器** —— 删掉 `[preset_intel_hybrid]` 小节每行开头的 `# ` 并保存。
+             - *（可选进阶）* 删掉 `[render_stage6]` 中 `# MTS_RENDER_FAST_HZ = 30` 开头的 `# ` 并保存，可在银河全图静置 5 速推演时进一步提速（缩放、平移、点击、滚轮、暂停或切入恒星系视图时自动瞬间恢复 60–240 FPS 原生满帧）。
+          4. **启动与验证生效**：直接通过 Steam 或 Paradox 启动器正常点击「开始游戏」（**不需要在启动器勾选任何 Mod，也不需要设启动项**）。启动后打开 `stellaris.exe` 旁边自动生成的 **`stellaris_mt.log`**，看到各模块显示 `installed=1 hooks_failed=0` 即代表已成功生效。
+          5. **卸载**：关闭游戏后直接删除 `version.dll`、`stellaris_mt.ini` 和 `stellaris_mt.log` 即可无痕还原，不修改任何原始游戏文件。
 
           ### 核心实测加速比与正确性验证（Ryzen 7 5800X3D + RTX 4080）
           - **5,000 星大银河读档提速 `11.62×`**（v4.6.2：`483.42 秒 -> 41.61 秒`）。

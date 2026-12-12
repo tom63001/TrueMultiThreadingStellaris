@@ -64,20 +64,43 @@ Stellaris **v4.6.1 (`25d2`)**, `-rng_seed=42`, `2200 -> 2300`, 1080p visible win
 
 ---
 
-## Quick Install (2 Files, Zero Launch Options)
+## Quick Install & How to Use (No Mod Activation, Zero Launch Options)
 
-1. Download `stellaris_mt_v4.6.2_win64.zip` from [**GitHub Releases**](https://github.com/tom63001/TrueMultiThreadingStellaris/releases/latest).
-2. Extract **`version.dll`** and **`stellaris_mt.ini.example`** into your Stellaris installation folder (next to `stellaris.exe`, e.g. `...\SteamLibrary\steamapps\common\Stellaris\`).
-3. Rename `stellaris_mt.ini.example` to **`stellaris_mt.ini`** and pick your CPU preset inside:
-   - **Single-CCD AMD 3D V-Cache** (`5800X3D` / `5700X3D` / `7800X3D` / `9800X3D`) — active by default.
-   - **Dual-CCD AMD 3D V-Cache** (`7950X3D` / `9950X3D`) — uncomment `[preset_dual_ccd_x3d]`.
-   - **Intel Hybrid / Non-AMD** (`13900K` / `14900K` / Core Ultra) — uncomment `[preset_intel_hybrid]`.
-   - *(Optional)* Uncomment `MTS_RENDER_FAST_HZ = 30` in `[render_stage6]` for faster idle Galaxy-Map fast-forwarding while automatically restoring full native 60–240 FPS on any zoom, pan, click, wheel scroll, pause, or solar-system view.
-4. Launch Stellaris normally from Steam or the Paradox Launcher (zero launch options needed). Check `stellaris_mt.log` beside `stellaris.exe` to confirm enabled modules report `installed=1 hooks_failed=0`.
+### Step 1: Open Your Stellaris Game Folder
+In your **Steam Library**, right-click **Stellaris** → **Manage** → **Browse local files** to open the root installation folder containing `stellaris.exe` (e.g. `...\SteamLibrary\steamapps\common\Stellaris\`).
 
+### Step 2: Extract Directly Next to `stellaris.exe`
+Download **`stellaris_mt_v4.6.2_win64.zip`** from [**GitHub Releases**](https://github.com/tom63001/TrueMultiThreadingStellaris/releases/latest) and extract its contents **directly into the folder containing `stellaris.exe`** (do **not** place them inside a nested `stellaris_mt_v4.6.2_win64\` subfolder):
+
+```text
+Stellaris/
+├── stellaris.exe              <-- Vanilla game executable (untouched)
+├── version.dll                <-- Multi-thread optimizer DLL (auto-loaded on game launch)
+├── stellaris_mt.ini           <-- Ready-to-use configuration file (edit in Notepad if needed)
+└── stellaris_mt.ini.example   <-- Backup reference template
+```
+
+> *(Note: If you built from source or only extracted `stellaris_mt.ini.example`, rename/copy it to `stellaris_mt.ini`. If Windows File Explorer hides known file extensions, make sure the filename is `stellaris_mt.ini` and not `stellaris_mt.ini.txt` or `stellaris_mt.ini.example`.)*
+
+### Step 3: (Optional) Tune `stellaris_mt.ini` for Your CPU
+The included `stellaris_mt.ini` works **out of the box**, or you can open it in Notepad to pick a hardware preset:
+- **Single-CCD AMD 3D V-Cache (`5800X3D` / `5700X3D` / `7800X3D` / `9800X3D`) or standard 6–8 core CPUs** — **active by default; no edits needed**.
+- **Dual-CCD AMD 3D V-Cache (`7950X3D` / `9950X3D`)** — scroll down to `[preset_dual_ccd_x3d]`, delete the leading `# ` on each line in that block, and save (pins simulation to the 96 MB V-Cache CCD0 and routes background jobs to CCD1).
+- **Intel 12th/13th/14th-Gen Hybrid / Core Ultra / Other Multi-Core CPUs** — scroll down to `[preset_intel_hybrid]`, delete the leading `# ` on each line in that block, and save.
+- *(Recommended optional boost)* Delete the leading `# ` on `# MTS_RENDER_FAST_HZ = 30` under `[render_stage6]` for even faster hands-off Fastest-speed Galaxy-Map simulation (instantly restores full native 60–240 FPS on any mouse move, wheel zoom, click, pause, or solar-system view).
+
+### Step 4: Launch Stellaris Normally & Verify It Is Active
+1. **Just click Play**: Launch Stellaris normally from Steam or the Paradox Launcher — **you do NOT need to enable any mod in the Paradox Launcher, and you do NOT need any Steam launch options** (Ironman, checksum `9281`, existing saves, and mods all work seamlessly).
+2. **Verify it is working**: Once the game starts, **`stellaris_mt.log`** is created automatically next to `stellaris.exe`. Open it in Notepad and confirm:
+   - `CONFIG: loaded ... keys from ...\stellaris_mt.ini`
+   - Every enabled module reports `OPT MODULE ... enabled=1 installed=1 ... hooks_failed=0`
+
+> **Troubleshooting**: If **`stellaris_mt.log` does not appear** after launching Stellaris, verify that `version.dll` and `stellaris_mt.ini` sit directly next to `stellaris.exe` (not inside a subfolder).
+>
 > Prefer compiling `version.dll` yourself? See [Build From Source](#build-from-source-windows-x64) below.
 
-**Uninstall**: Simply delete `version.dll`, `stellaris_mt.ini`, and `stellaris_mt.log`. Zero game files are modified.
+### Uninstall
+Close Stellaris and delete `version.dll`, `stellaris_mt.ini`, and `stellaris_mt.log` (plus `stellaris_mt.ini.example`) from the Stellaris folder. Zero game files or saves are modified.
 
 *(See [mt/dist/README.md](mt/dist/README.md) and [mt/dist/stellaris_mt.ini.example](mt/dist/stellaris_mt.ini.example) for all 42 fine-grained module toggles and troubleshooting options.)*
 

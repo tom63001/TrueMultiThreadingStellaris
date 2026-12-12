@@ -64,22 +64,45 @@ Stellaris **v4.6.1（`25d2`）**，`-rng_seed=42`，`2200 -> 2300` 年，1080p �
 
 ---
 
-## 快速安装（2 个文件即插即用，免启动项）
+## 下载与使用教程（即插即用，无需勾选 Mod / 无需启动项）
 
-1. 前往 [**GitHub Releases**](https://github.com/tom63001/TrueMultiThreadingStellaris/releases/latest) 下载 `stellaris_mt_v4.6.2_win64.zip` 预编译发行包。
-2. 将压缩包内的 **`version.dll`** 和 **`stellaris_mt.ini.example`** 解压到群星安装目录（与 `stellaris.exe` 同级，例如 `...\SteamLibrary\steamapps\common\Stellaris\`）。
-3. 将 `stellaris_mt.ini.example` 重命名为 **`stellaris_mt.ini`**，并在文件内选择对应你 CPU 的预设：
-   - **单 CCD AMD 3D V-Cache**（`5800X3D` / `5700X3D` / `7800X3D` / `9800X3D`）——默认已启用。
-   - **双 CCD AMD 3D V-Cache**（`7950X3D` / `9950X3D`）——取消注释 `[preset_dual_ccd_x3d]` 小节。
-   - **Intel 大小核 / 非 AMD 多核处理器**（`13900K` / `14900K` / Core Ultra）——取消注释 `[preset_intel_hybrid]` 小节。
-   - *（可选）* 取消注释 `[render_stage6]` 中的 `MTS_RENDER_FAST_HZ = 30`，可在银河全图静置极速推演时进一步提速；一旦进行缩放、平移、点击、滚轮滚动、暂停或切入恒星系视图，会自动瞬间恢复原生 60–240 FPS 满帧渲染。
-4. 通过 Steam 或 Paradox 启动器正常启动群星（无需任何额外启动项）。检查 `stellaris.exe` 同目录下的 `stellaris_mt.log`，确认所有已启用模块均显示 `installed=1 hooks_failed=0`。
+### 第一步：打开群星游戏根目录
+在 **Steam 库** 中右键点击 **《Stellaris（群星）》** → **管理** → **浏览本地文件**，打开包含 `stellaris.exe` 的游戏安装根目录（例如 `...\SteamLibrary\steamapps\common\Stellaris\`）。
 
+### 第二步：下载并解压到 `stellaris.exe` 同级目录
+前往 [**GitHub Releases**](https://github.com/tom63001/TrueMultiThreadingStellaris/releases/latest) 下载最新的 **`stellaris_mt_v4.6.2_win64.zip`**，将压缩包内的文件**直接解压到 `stellaris.exe` 所在的同一层文件夹内**（注意**不要**多套一层 `stellaris_mt_v4.6.2_win64` 子文件夹）：
+
+```text
+Stellaris/
+├── stellaris.exe              <-- 游戏主程序（原文件不动）
+├── version.dll                <-- 多线程优化核心模块（随游戏自动加载）
+├── stellaris_mt.ini           <-- 插件配置文件（开箱即用，可用记事本打开微调）
+└── stellaris_mt.ini.example   <-- 默认配置备份模板
+```
+
+> *(注：如果你是从旧版或源码手动复制，没有 `stellaris_mt.ini`，只需把 `stellaris_mt.ini.example` 复制/重命名为 `stellaris_mt.ini` 即可；注意 Windows 资源管理器若开启了“隐藏已知文件类型的扩展名”，请确认最终文件名不是 `stellaris_mt.ini.txt` 或 `stellaris_mt.ini.example`。)*
+
+### 第三步：（可选）按你的 CPU 用记事本微调 `stellaris_mt.ini`
+压缩包自带的 `stellaris_mt.ini` **开箱即用**，你也可以用记事本打开它，根据自己的 CPU 选择预设：
+- **单 CCD AMD 3D V-Cache（`5800X3D` / `5700X3D` / `7800X3D` / `9800X3D`）或常规 6–8 核 CPU**：**默认即为最佳配置，无需修改任何内容**。
+- **双 CCD AMD 3D V-Cache（`7950X3D` / `9950X3D`）**：拉到文件下方的 `[preset_dual_ccd_x3d]` 小节，把该节每行开头的 `# ` 井号删掉并保存（自动将主模拟钉在 96 MB 大缓存 CCD0，后台杂活分流至 CCD1）。
+- **Intel 12/13/14 代大小核 / 酷睿 Ultra / 其它多核 CPU**：拉到文件下方的 `[preset_intel_hybrid]` 小节，把该节每行开头的 `# ` 井号删掉并保存。
+- **（推荐进阶）后期看海 / 极速快进额外提速**：把 `[render_stage6]` 小节里 `# MTS_RENDER_FAST_HZ = 30` 开头的 `# ` 删掉并保存——在银河全图静置开 5 速时进一步大幅加速，一旦移动鼠标、滚轮缩放、点击、暂停或进入恒星系看海战，会瞬间无感恢复 60–240 FPS 原生满帧。
+
+### 第四步：正常启动游戏 & 确认插件已生效
+1. **直接正常开始游戏**：像平时一样通过 Steam 或 Paradox 启动器点击「开始游戏」即可——**不需要在启动器里添加或勾选任何 Mod，也不需要填写任何 Steam 启动项**（铁人模式与原版校验和 `9281` 不受影响，旧档/新档/Mod 档均直接生效）。
+2. **确认加速已生效**：游戏启动后，`stellaris.exe` 同级目录下会自动生成日志文件 **`stellaris_mt.log`**。用记事本打开它，看到类似如下内容即代表挂载成功：
+   - `CONFIG: loaded ... keys from ...\stellaris_mt.ini`
+   - 所有已启用模块均显示 `OPT MODULE ... enabled=1 installed=1 ... hooks_failed=0`
+
+> **常见问题**：如果启动游戏后**没有生成 `stellaris_mt.log`**，99% 是因为解压时多套了一层子文件夹，请确认 `version.dll` 和 `stellaris_mt.ini` 就躺在 `stellaris.exe` 旁边。
+>
 > 也支持自行从源码编译 `version.dll`，详见下方[从源码编译](#从源码编译-windows-x64)。
 
-**卸载**：直接删除 `version.dll`、`stellaris_mt.ini` 和 `stellaris_mt.log` 即可，不会修改磁盘上的任何游戏文件。
+### 卸载方法
+关闭游戏后，直接删除游戏根目录下的 `version.dll`、`stellaris_mt.ini`（以及 `stellaris_mt.log`、`stellaris_mt.ini.example`）即可**完全无痕还原**，本插件不会修改任何游戏本体文件或存档格式。
 
-*（全部 42 项细粒度模块开关与排障指南，请参阅 [mt/dist/README.md](mt/dist/README.md) 与 [mt/dist/stellaris_mt.ini.example](mt/dist/stellaris_mt.ini.example)。）*
+*（全部 42 项细粒度模块开关与排障说明，详见 [mt/dist/README.md](mt/dist/README.md) 与 [mt/dist/stellaris_mt.ini.example](mt/dist/stellaris_mt.ini.example)。）*
 
 ---
 

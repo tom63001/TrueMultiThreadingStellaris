@@ -4,17 +4,17 @@ Plug-and-play native C++20 runtime performance module for **Stellaris v4.6.2 "Co
 
 ---
 
-## Quick Install (2 Files, Zero Launch Options)
+## Quick Install & How to Use (No Mod Activation, Zero Launch Options)
 
-1. Locate your Stellaris installation directory (the folder containing `stellaris.exe`, e.g. `...\SteamLibrary\steamapps\common\Stellaris\`).
-2. Copy `stellaris_mt.dll` into that folder and rename it to **`version.dll`**.
-   - `stellaris_mt.dll` transparently forwards all 17 `System32\version.dll` exports and activates **only** when loaded by `stellaris.exe`.
-3. Copy **`stellaris_mt.ini.example`** into the same folder and rename it to **`stellaris_mt.ini`**.
-4. Open `stellaris_mt.ini` in any text editor and pick the preset matching your CPU:
-   - **Single-CCD AMD 3D V-Cache** (`5800X3D` / `5700X3D` / `7800X3D` / `9800X3D`) — active by default.
-   - **Dual-CCD AMD 3D V-Cache** (`7950X3D` / `9950X3D`) — uncomment `[preset_dual_ccd_x3d]`.
-   - **Intel Hybrid** (`13900KF` / `14900KF` / Core Ultra) — uncomment `[preset_intel_hybrid]`.
-5. Launch Stellaris normally. Check `stellaris_mt.log` in the Stellaris directory to confirm:
+1. **Open your Stellaris game folder**: In Steam, right-click **Stellaris** → **Manage** → **Browse local files** (the folder containing `stellaris.exe`, e.g. `...\SteamLibrary\steamapps\common\Stellaris\`).
+2. **Place `version.dll` and `stellaris_mt.ini` directly next to `stellaris.exe`** (do not leave them inside a subfolder):
+   - From a **GitHub Release zip**: extract `version.dll` and `stellaris_mt.ini` directly into the `Stellaris\` folder (`stellaris_mt.ini` is ready to use out of the box!).
+   - From **source build**: copy `mt\build\stellaris_mt.dll` → `version.dll` and `mt\dist\stellaris_mt.ini.example` → `stellaris_mt.ini`.
+3. **(Optional) Tune `stellaris_mt.ini` in Notepad for your CPU**:
+   - **Single-CCD AMD 3D V-Cache** (`5800X3D` / `5700X3D` / `7800X3D` / `9800X3D`) — **active by default; no changes needed**.
+   - **Dual-CCD AMD 3D V-Cache** (`7950X3D` / `9950X3D`) — remove the leading `# ` on each line under `[preset_dual_ccd_x3d]` and save.
+   - **Intel Hybrid / Non-AMD** (`13900KF` / `14900KF` / Core Ultra) — remove the leading `# ` on each line under `[preset_intel_hybrid]` and save.
+4. **Launch Stellaris normally** from Steam or the Paradox Launcher (**no mod activation in Launcher and no launch options needed**). Open `stellaris_mt.log` beside `stellaris.exe` to confirm:
    - `CONFIG: loaded N keys from ...\stellaris_mt.ini`
    - Every enabled `OPT MODULE` reports `installed=1 hooks_failed=0`.
 
