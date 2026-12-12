@@ -2,6 +2,10 @@
 #include "../src/mt_module.h"
 #include "../src/opt_scheduler.h"
 
+namespace mts {
+bool run_scheduler_topology_policy_selftest();
+}
+
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
@@ -672,6 +676,15 @@ static void test_taskslab_free_rel32_detour() {
     VirtualFree(buf, 0, MEM_RELEASE);
 }
 
+// ============================================================================
+// Test 9: Symmetric Dual-CCD (9900X) Pinning Bypass & BelowNormal Mesh Priority
+// ============================================================================
+static void test_symmetric_dual_ccd_and_bn_prio() {
+    std::printf("\n[TEST 9] Symmetric Dual-CCD (9900X) pinning bypass & BelowNormal mesh priority\n");
+    CHECK(mts::run_scheduler_topology_policy_selftest(),
+          "Symmetric Dual-CCD leaves Main+Normal unpinned (bn_cap active) & BelowNormal keeps native -1 prio by default");
+}
+
 } // namespace
 
 int main() {
@@ -684,6 +697,7 @@ int main() {
     test_stellaris_pe_signatures();
     test_disabled_json();
     test_taskslab_free_rel32_detour();
+    test_symmetric_dual_ccd_and_bn_prio();
 
     std::printf("\n=== SUMMARY: %d passed, %d failed ===\n", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;

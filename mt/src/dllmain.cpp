@@ -2,7 +2,10 @@
 #include "hook.h"
 #include "mt_module.h"
 #include "probe.h"
+#include "target_detect.h"
+#include "v314/v314_dispatch.h"
 
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <cwchar>
@@ -52,8 +55,9 @@ static bool is_current_exe_stellaris() {
     return _wcsicmp(base, L"stellaris.exe") == 0;
 }
 
-static HMODULE g_self_module = nullptr;
-static bool    g_mt_active   = false;
+static HMODULE              g_self_module   = nullptr;
+static bool                 g_mt_active     = false;
+static mts::StellarisTarget g_active_target = mts::StellarisTarget::Unsupported;
 static mts::OptModuleResult g_res_allocator{};
 static mts::OptModuleResult g_res_distmatrix{};
 static mts::OptModuleResult g_res_scheduler{};
@@ -149,9 +153,40 @@ static bool any_opt_feature_requested() {
            mts::mts_env_bool(L"MTS_OPT_S4_AI", false) ||
            mts::mts_env_bool(L"MTS_OPT_S5_DAILY", false) ||
            mts::mts_env_bool(L"MTS_OPT_S6_RENDER", false) ||
+           mts::mts_env_bool(L"MTS_OPT_V314_POPS", false) ||
+           mts::mts_env_bool(L"MTS_OPT_V314_TRADE", false) ||
            mts::mts_env_int(L"MTS_RENDER_FAST_HZ", -1) >= 0 ||
            mts::mts_env_int(L"MTS_SMT_THREADS", 0) > 0 ||
            mts::mts_env_int(L"MTS_MIDTICK_RENDER_HZ", -1) >= 0;
+}
+
+static void log_unsupported_target_passthrough(
+    const wchar_t* log_path,
+    uint32_t       time_date_stamp,
+    uint32_t       size_of_image)
+{
+    if (!log_path || log_path[0] == L'\0') {
+        return;
+    }
+    char line[384];
+    int n = std::snprintf(
+        line,
+        sizeof(line),
+        "[     0.00 ms][tid=%5lu] TARGET: unsupported stellaris.exe (TimeDateStamp=0x%08x SizeOfImage=0x%08x) -> safe pass-through mode (0 hooks installed)\r\n",
+        GetCurrentThreadId(),
+        time_date_stamp,
+        size_of_image);
+    if (n <= 0) {
+        return;
+    }
+    HANDLE h = CreateFileW(log_path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                           nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h != INVALID_HANDLE_VALUE) {
+        DWORD written = 0;
+        const DWORD bytes = static_cast<DWORD>(n < static_cast<int>(sizeof(line)) ? n : static_cast<int>(sizeof(line) - 1));
+        WriteFile(h, line, bytes, &written, nullptr);
+        CloseHandle(h);
+    }
 }
 
 static void log_opt_result(const mts::OptModuleResult& r) {
@@ -204,10 +239,23 @@ static void init_for_stellaris(HMODULE dll_mod) {
         return;
     }
 
-    g_mt_active = true;
+    // Hard PE header target gate BEFORE allocating near-exec memory or touching .text
+    const mts::TargetBuildInfo target_info = mts::detect_stellaris_target(cfg.exe_base);
+    if (target_info.target == mts::StellarisTarget::Unsupported) {
+        log_unsupported_target_passthrough(cfg.log_path, target_info.time_date_stamp, target_info.size_of_image);
+        return;
+    }
+
+    cfg.target_build = target_info.target;
+    g_active_target  = target_info.target;
+    g_mt_active      = true;
 
     // 1. Core init: logging, QPC, TLS, CPU topology, hook near-slab
     mts::probe_core_init(cfg);
+    mts::probe_logf("TARGET: %s (TimeDateStamp=0x%08x SizeOfImage=0x%08x)",
+                    target_info.label,
+                    target_info.time_date_stamp,
+                    target_info.size_of_image);
     if (ini_res.found) {
         mts::probe_logf("CONFIG: loaded %u keys from %s (skipped_env=%u, ignored=%u)",
                         ini_res.keys_loaded,
@@ -239,7 +287,12 @@ static void init_for_stellaris(HMODULE dll_mod) {
         mts::probe_install_bg_silent_guards(exe_mod);
     }
 
-    // 2. Install optimization modules in strict safe order while main thread is suspended:
+    if (g_active_target == mts::StellarisTarget::V314_B9C5) {
+        mts::v314::init_all(ctx, cfg);
+        return;
+    }
+
+    // 2. Install v4.6.2 optimization modules in strict safe order while main thread is suspended:
     //    allocator -> distmatrix -> scheduler -> Stage 3B (ai -> daily -> micro)
     g_res_allocator = mts::init_opt_allocator(ctx);
     log_opt_result(g_res_allocator);
@@ -337,35 +390,39 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
         case DLL_PROCESS_DETACH:
             if (g_mt_active) {
                 const bool terminating = (lpReserved != nullptr);
-                // Flush final probe JSON BEFORE tearing down opt modules so JSON captures final opt stats
-                mts::probe_core_shutdown(terminating);
+                if (g_active_target == mts::StellarisTarget::V314_B9C5) {
+                    mts::v314::shutdown_all(terminating);
+                } else {
+                    // Flush final probe JSON BEFORE tearing down opt modules so JSON captures final opt stats
+                    mts::probe_core_shutdown(terminating);
 #ifdef MTS_ENABLE_OPT_S6_RENDER
-                mts::shutdown_opt_s6_render(terminating);
+                    mts::shutdown_opt_s6_render(terminating);
 #endif
 #ifdef MTS_ENABLE_OPT_S5_DAILY
-                mts::shutdown_opt_s5_daily(terminating);
+                    mts::shutdown_opt_s5_daily(terminating);
 #endif
 #ifdef MTS_ENABLE_OPT_S4_AI
-                mts::shutdown_opt_s4_ai(terminating);
+                    mts::shutdown_opt_s4_ai(terminating);
 #endif
 #ifdef MTS_ENABLE_OPT_S4_MICRO
-                mts::shutdown_opt_s4_micro(terminating);
+                    mts::shutdown_opt_s4_micro(terminating);
 #endif
 #ifdef MTS_ENABLE_OPT_S4_DAILY
-                mts::shutdown_opt_s4_daily(terminating);
+                    mts::shutdown_opt_s4_daily(terminating);
 #endif
 #ifdef MTS_ENABLE_OPT_MICRO
-                mts::shutdown_opt_micro(terminating);
+                    mts::shutdown_opt_micro(terminating);
 #endif
 #ifdef MTS_ENABLE_OPT_DAILY
-                mts::shutdown_opt_daily(terminating);
+                    mts::shutdown_opt_daily(terminating);
 #endif
 #ifdef MTS_ENABLE_OPT_AI
-                mts::shutdown_opt_ai(terminating);
+                    mts::shutdown_opt_ai(terminating);
 #endif
-                mts::shutdown_opt_scheduler(terminating);
-                mts::shutdown_opt_distmatrix(terminating);
-                mts::shutdown_opt_allocator(terminating);
+                    mts::shutdown_opt_scheduler(terminating);
+                    mts::shutdown_opt_distmatrix(terminating);
+                    mts::shutdown_opt_allocator(terminating);
+                }
                 if (!terminating) {
                     mts::mts_uninstall_all_detours();
                 }

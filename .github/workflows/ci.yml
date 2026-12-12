@@ -23,25 +23,34 @@ jobs:
         with:
           arch: x64
 
-      - name: Build stellaris_mt.dll, rip_profiler.exe & 12 unit test suites
+      - name: Build universal stellaris_mt.dll (v4.6.2 + v3.14.1592653), rip_profiler.exe & 19 unit test suites
         shell: cmd
         run: mt\build.bat
 
-      - name: Run standalone unit test suites (no stellaris.exe required)
+      - name: Run all 19 standalone CI-safe unit test suites (no stellaris.exe required)
         shell: pwsh
         working-directory: mt
         run: |
           $tests = @(
             'test_hook',
+            'test_target_detect',
             'test_distmatrix',
             'test_allocator',
             'test_scheduler',
             'test_ai',
             'test_daily',
+            'test_micro',
             'test_s4_daily',
             'test_s4_ai',
+            'test_s4_micro',
             'test_s5_daily',
-            'test_s6_render'
+            'test_s6_render',
+            'test_v314_alloc_math',
+            'test_v314_scheduler',
+            'test_v314_graph_ai',
+            'test_v314_daily_micro',
+            'test_v314_pops_trade',
+            'test_v314_render'
           )
           foreach ($t in $tests) {
             Write-Host "=== Running $t.exe ==="

@@ -1,3 +1,7 @@
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+
 #include "opt_ai.h"
 
 #include <algorithm>
@@ -7,7 +11,6 @@
 #include <cwchar>
 #include <intrin.h>
 #include <memory>
-#include <mutex>
 #include <thread>
 #include <vector>
 
@@ -18,13 +21,13 @@ namespace mts {
 // ============================================================================
 namespace {
 
-constexpr uint8_t kSigGetBypassDistWeighted[12] = {0x48,0x89,0x5c,0x24,0x10,0x48,0x89,0x74,0x24,0x18,0x48,0x89};
-constexpr uint8_t kSigGetBypassDistHops[12]     = {0x48,0x89,0x5c,0x24,0x10,0x48,0x89,0x74,0x24,0x18,0x48,0x89};
-constexpr uint8_t kSigGetBypassDistAlwaysBp[12] = {0x48,0x89,0x5c,0x24,0x10,0x48,0x89,0x74,0x24,0x18,0x48,0x89};
-constexpr uint8_t kSigComputeNearestBypass[12]  = {0x4c,0x89,0x44,0x24,0x18,0x48,0x89,0x54,0x24,0x10,0x48,0x89};
-constexpr uint8_t kSigAiParallelDispatchTptN[12]= {0x48,0x89,0x5c,0x24,0x10,0x48,0x89,0x6c,0x24,0x18,0x56,0x57};
-constexpr uint8_t kSigAiParallelDispatchTpt1[12]= {0x48,0x89,0x5c,0x24,0x10,0x55,0x56,0x57,0x41,0x54,0x41,0x55};
-constexpr uint8_t kSigDiploParallelChunk[12]    = {0x48,0x89,0x4c,0x24,0x08,0x53,0x55,0x56,0x57,0x41,0x54,0x41};
+constexpr uint8_t kSigGetBypassDistWeighted[12]  = {0x48,0x89,0x5c,0x24,0x10,0x48,0x89,0x74,0x24,0x18,0x48,0x89};
+constexpr uint8_t kSigGetBypassDistHops[12]      = {0x48,0x89,0x5c,0x24,0x10,0x48,0x89,0x74,0x24,0x18,0x48,0x89};
+constexpr uint8_t kSigGetBypassDistAlwaysBp[12]  = {0x48,0x89,0x5c,0x24,0x10,0x48,0x89,0x74,0x24,0x18,0x48,0x89};
+constexpr uint8_t kSigComputeNearestBypass[12]   = {0x4c,0x89,0x44,0x24,0x18,0x48,0x89,0x54,0x24,0x10,0x48,0x89};
+constexpr uint8_t kSigAiParallelDispatchTptN[12] = {0x48,0x89,0x5c,0x24,0x10,0x48,0x89,0x6c,0x24,0x18,0x56,0x57};
+constexpr uint8_t kSigAiParallelDispatchTpt1[12] = {0x48,0x89,0x5c,0x24,0x10,0x55,0x56,0x57,0x41,0x54,0x41,0x55};
+constexpr uint8_t kSigDiploParallelChunk[12]     = {0x48,0x89,0x4c,0x24,0x08,0x53,0x55,0x56,0x57,0x41,0x54,0x41};
 
 constexpr AiHookVerifyEntry kAiVerifyTable[] = {
     { "GetBypassDistWeighted",  ai_rva::kGetBypassDistWeighted,  kSigGetBypassDistWeighted,  sizeof(kSigGetBypassDistWeighted),  false },
@@ -40,6 +43,8 @@ constexpr size_t   kTebTlsSlotsOffset = 0x1480u;
 constexpr uint32_t kMaxAiThreads      = 256u;
 constexpr uint32_t kMaxCountrySlots   = 2048u;
 
+std::atomic<uint64_t> g_next_snap_uid{ 1u };
+
 static bool probe_fast_teb_tls(DWORD idx) {
     if (idx == TLS_OUT_OF_INDEXES || idx >= 64u) {
         return false;
@@ -54,27 +59,713 @@ static bool probe_fast_teb_tls(DWORD idx) {
     return check == kSentinel;
 }
 
-static inline uint64_t fnv1a_mix_u64(uint64_t h, uint64_t v) {
+static inline uint64_t fnv1a_mix_u64(uint64_t h, uint64_t v) noexcept {
     h ^= v;
     h *= 1099511628211ULL;
     return h;
 }
 
-static inline bool lex_less(int64_t d1, uint32_t h1, int64_t d2, uint32_t h2) {
+static inline bool lex_less(int64_t d1, uint32_t h1, int64_t d2, uint32_t h2) noexcept {
     return (d1 < d2) || (d1 == d2 && h1 < h2);
 }
 
-static inline double qpc_elapsed_ms(int64_t t0, int64_t t1, int64_t freq) {
+static inline double qpc_elapsed_ms(int64_t t0, int64_t t1, int64_t freq) noexcept {
     if (freq <= 0 || t1 <= t0) {
         return 0.0;
     }
     return static_cast<double>(t1 - t0) * 1000.0 / static_cast<double>(freq);
 }
 
-static inline int64_t read_qpc_i64() {
+static inline int64_t read_qpc_i64() noexcept {
     LARGE_INTEGER li{};
     QueryPerformanceCounter(&li);
     return li.QuadPart;
+}
+
+// ============================================================================
+// 4-ary Min-Heap & Generation-Stamped L2 Scratch for Bidirectional & Resumable
+// ============================================================================
+
+struct AiHeapEntry {
+    int64_t  dist;
+    uint32_t node;
+    uint16_t hops;
+    uint16_t pad;
+};
+static_assert(sizeof(AiHeapEntry) == 16, "AiHeapEntry must be 16 bytes");
+
+static inline bool heap_entry_less(const AiHeapEntry& a, const AiHeapEntry& b) noexcept {
+    return (a.dist < b.dist) || (a.dist == b.dist && a.hops < b.hops);
+}
+
+static inline void heap4_push(std::vector<AiHeapEntry>& h, const AiHeapEntry& val) {
+    size_t pos = h.size();
+    h.push_back(val);
+    AiHeapEntry* const d = h.data();
+    while (pos > 0u) {
+        const size_t par = (pos - 1u) >> 2u;
+        if (!heap_entry_less(val, d[par])) {
+            break;
+        }
+        d[pos] = d[par];
+        pos = par;
+    }
+    d[pos] = val;
+}
+
+static inline AiHeapEntry heap4_pop(std::vector<AiHeapEntry>& h) noexcept {
+    AiHeapEntry* const d = h.data();
+    const AiHeapEntry top  = d[0];
+    const AiHeapEntry last = h.back();
+    h.pop_back();
+    const size_t sz = h.size();
+    if (sz > 0u) {
+        size_t pos = 0u;
+        for (;;) {
+            const size_t c0 = (pos << 2u) + 1u;
+            if (c0 >= sz) {
+                break;
+            }
+            size_t best = c0;
+            const size_t c_end = (c0 + 4u <= sz) ? (c0 + 4u) : sz;
+            for (size_t c = c0 + 1u; c < c_end; ++c) {
+                if (heap_entry_less(d[c], d[best])) {
+                    best = c;
+                }
+            }
+            if (!heap_entry_less(d[best], last)) {
+                break;
+            }
+            d[pos] = d[best];
+            pos = best;
+        }
+        d[pos] = last;
+    }
+    return top;
+}
+
+struct AiBidirScratch {
+    uint32_t                 cur_gen = 0u;
+    std::vector<uint32_t>    gen_f;
+    std::vector<uint32_t>    gen_b;
+    std::vector<int64_t>     dist_f;
+    std::vector<int64_t>     dist_b;
+    std::vector<uint16_t>    hops_f;
+    std::vector<uint16_t>    hops_b;
+    std::vector<AiHeapEntry> pq_f;
+    std::vector<AiHeapEntry> pq_b;
+    std::vector<uint32_t>    bfs_qf;
+    std::vector<uint32_t>    bfs_qb;
+
+    void ensure_capacity(int32_t n) {
+        const size_t nu = static_cast<size_t>(n);
+        if (gen_f.size() < nu) {
+            gen_f.resize(nu, 0u);
+            gen_b.resize(nu, 0u);
+            dist_f.resize(nu, ai_rva::kInfDist);
+            dist_b.resize(nu, ai_rva::kInfDist);
+            hops_f.resize(nu, ai_rva::kUnreachableHops);
+            hops_b.resize(nu, ai_rva::kUnreachableHops);
+            bfs_qf.resize(nu);
+            bfs_qb.resize(nu);
+            if (pq_f.capacity() < 256u) {
+                pq_f.reserve(256u);
+                pq_b.reserve(256u);
+            }
+        }
+    }
+
+    uint32_t next_gen() {
+        ++cur_gen;
+        if (cur_gen == 0u) {
+            std::fill(gen_f.begin(), gen_f.end(), 0u);
+            std::fill(gen_b.begin(), gen_b.end(), 0u);
+            cur_gen = 1u;
+        }
+        return cur_gen;
+    }
+};
+
+struct AiResumableSlotData {
+    uint32_t                 cur_gen   = 0u;
+    bool                     exhausted = false;
+    uint32_t                 bfs_head  = 0u;
+    std::vector<uint32_t>    node_gen;
+    std::vector<uint8_t>     state; // 1 = open, 2 = settled
+    std::vector<int64_t>     dist;
+    std::vector<uint16_t>    hops;
+    std::vector<AiHeapEntry> heap;
+    std::vector<uint32_t>    bfs_q;
+
+    uint32_t reset_for(int32_t n, uint8_t mode) {
+        const size_t nu = static_cast<size_t>(n);
+        if (node_gen.size() < nu) {
+            node_gen.resize(nu, 0u);
+            state.resize(nu, 0u);
+            hops.resize(nu, ai_rva::kUnreachableHops);
+        }
+        if (mode == 0u && dist.size() < nu) {
+            dist.resize(nu, ai_rva::kInfDist);
+        }
+        ++cur_gen;
+        if (cur_gen == 0u) {
+            std::fill(node_gen.begin(), node_gen.end(), 0u);
+            cur_gen = 1u;
+        }
+        exhausted = false;
+        bfs_head  = 0u;
+        heap.clear();
+        bfs_q.clear();
+        return cur_gen;
+    }
+};
+
+} // namespace
+
+struct AiQueryScratch {
+    AiBidirScratch      bidir;
+    AiResumableSlotData slots[AiThreadCache::kResumableSlots];
+};
+
+AiThreadCache::~AiThreadCache() noexcept {
+    delete scratch;
+    scratch = nullptr;
+}
+
+void release_ai_thread_cache_scratch(AiThreadCache* tc) noexcept {
+    if (tc && tc->scratch) {
+        delete tc->scratch;
+        tc->scratch = nullptr;
+    }
+}
+
+namespace {
+
+static inline AiQueryScratch* ensure_query_scratch(AiThreadCache* tc) {
+    if (!tc) {
+        return nullptr;
+    }
+    if (!tc->scratch) {
+        tc->scratch = new AiQueryScratch();
+    }
+    return tc->scratch;
+}
+
+static inline size_t recent_tag_set_idx(int32_t anchor, uint8_t mode) noexcept {
+    const uint32_t h = (static_cast<uint32_t>(anchor) * 2654435761u) ^ (static_cast<uint32_t>(mode) * 2246822519u);
+    return static_cast<size_t>((h >> 24u) ^ h) & (AiThreadCache::kTagSets - 1u);
+}
+
+static constexpr uint64_t kRecentPromoteWindow = 32ULL;
+
+static inline bool lookup_recent_tag(
+    const AiRecentAnchorTag (&table)[AiThreadCache::kTagSets][AiThreadCache::kTagWays],
+    uint64_t snap_uid,
+    uint64_t tls_gen,
+    uint64_t cur_qseq,
+    int32_t  anchor,
+    uint8_t  mode,
+    uint8_t  dir) noexcept
+{
+    const size_t set_i = recent_tag_set_idx(anchor, mode);
+    const AiRecentAnchorTag* ways = table[set_i];
+    for (size_t w = 0u; w < AiThreadCache::kTagWays; ++w) {
+        if (ways[w].anchor == anchor &&
+            ways[w].snap_uid == snap_uid &&
+            ways[w].tls_gen == tls_gen &&
+            ways[w].mode == mode &&
+            ways[w].dir == dir &&
+            (cur_qseq - ways[w].last_seq) <= kRecentPromoteWindow) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static inline void insert_recent_tag(
+    AiRecentAnchorTag (&table)[AiThreadCache::kTagSets][AiThreadCache::kTagWays],
+    uint8_t           (&hands)[AiThreadCache::kTagSets],
+    uint64_t          snap_uid,
+    uint64_t          tls_gen,
+    uint64_t          cur_qseq,
+    int32_t           anchor,
+    uint8_t           mode,
+    uint8_t           dir) noexcept
+{
+    const size_t set_i = recent_tag_set_idx(anchor, mode);
+    AiRecentAnchorTag* ways = table[set_i];
+    for (size_t w = 0u; w < AiThreadCache::kTagWays; ++w) {
+        if (ways[w].anchor == anchor &&
+            ways[w].snap_uid == snap_uid &&
+            ways[w].tls_gen == tls_gen &&
+            ways[w].mode == mode &&
+            ways[w].dir == dir) {
+            ways[w].last_seq = cur_qseq;
+            return;
+        }
+    }
+    const size_t way_i = static_cast<size_t>(hands[set_i]++) & (AiThreadCache::kTagWays - 1u);
+    ways[way_i] = { snap_uid, tls_gen, cur_qseq, anchor, mode, dir, 0u };
+}
+
+static inline size_t pick_resumable_evict_slot(const AiThreadCache* tc, uint64_t tls_gen) noexcept {
+    size_t   best_s    = 0u;
+    uint64_t best_tick = UINT64_MAX;
+    for (size_t s = 0u; s < AiThreadCache::kResumableSlots; ++s) {
+        const AiResumableSlotMeta& m = tc->slots[s];
+        if (!m.snap || m.tls_gen != tls_gen) {
+            return s;
+        }
+        if (m.lru_tick < best_tick) {
+            best_tick = m.lru_tick;
+            best_s    = s;
+        }
+    }
+    return best_s;
+}
+
+// Bidirectional 4-ary Heap Dijkstra with exact lexicographic (dist, hops) tie-breaking.
+static AiDistResult run_bidir_weighted(
+    const CountryBypassSnapshot& snap,
+    int32_t                      src_sys,
+    int32_t                      dst_sys,
+    AiBidirScratch&              sc)
+{
+    const int32_t n = snap.num_nodes;
+    sc.ensure_capacity(n);
+    const uint32_t gen = sc.next_gen();
+
+    uint32_t* const gen_f  = sc.gen_f.data();
+    uint32_t* const gen_b  = sc.gen_b.data();
+    int64_t*  const dist_f = sc.dist_f.data();
+    int64_t*  const dist_b = sc.dist_b.data();
+    uint16_t* const hops_f = sc.hops_f.data();
+    uint16_t* const hops_b = sc.hops_b.data();
+
+    auto& pq_f = sc.pq_f;
+    auto& pq_b = sc.pq_b;
+    pq_f.clear();
+    pq_b.clear();
+
+    const uint32_t s_u = static_cast<uint32_t>(src_sys);
+    const uint32_t t_u = static_cast<uint32_t>(dst_sys);
+
+    gen_f[s_u]  = gen;
+    dist_f[s_u] = 0LL;
+    hops_f[s_u] = 0u;
+    pq_f.push_back({ 0LL, s_u, 0u, 0u });
+
+    gen_b[t_u]  = gen;
+    dist_b[t_u] = 0LL;
+    hops_b[t_u] = 0u;
+    pq_b.push_back({ 0LL, t_u, 0u, 0u });
+
+    int64_t  best_d = ai_rva::kInfDist;
+    uint32_t best_h = ai_rva::kUnreachableHops;
+
+    const uint32_t* const f_rp = snap.fwd_row_ptr.data();
+    const uint32_t* const f_to = snap.fwd_to.data();
+    const int64_t*  const f_co = snap.fwd_cost.data();
+
+    const uint32_t* const r_rp = snap.rev_row_ptr.data();
+    const uint32_t* const r_fr = snap.rev_from.data();
+    const int64_t*  const r_co = snap.rev_cost.data();
+
+    for (;;) {
+        while (!pq_f.empty()) {
+            const AiHeapEntry& tf = pq_f[0];
+            if (tf.dist == dist_f[tf.node] && tf.hops == hops_f[tf.node]) {
+                break;
+            }
+            heap4_pop(pq_f);
+        }
+        while (!pq_b.empty()) {
+            const AiHeapEntry& tb = pq_b[0];
+            if (tb.dist == dist_b[tb.node] && tb.hops == hops_b[tb.node]) {
+                break;
+            }
+            heap4_pop(pq_b);
+        }
+
+        if (pq_f.empty() || pq_b.empty()) {
+            break;
+        }
+
+        // Strict `>` guarantees every equal-distance path with fewer hops is explored!
+        if (best_d < ai_rva::kInfDist && (pq_f[0].dist + pq_b[0].dist > best_d)) {
+            break;
+        }
+
+        const bool expand_fwd = (pq_f[0].dist < pq_b[0].dist) ||
+                                (pq_f[0].dist == pq_b[0].dist && pq_f.size() <= pq_b.size());
+
+        if (expand_fwd) {
+            const AiHeapEntry cur = heap4_pop(pq_f);
+            const uint32_t u  = cur.node;
+            const uint32_t nh = static_cast<uint32_t>(cur.hops) + 1u;
+            if (nh >= ai_rva::kUnreachableHops) {
+                continue;
+            }
+            const uint16_t nh16 = static_cast<uint16_t>(nh);
+
+            const uint32_t eb = f_rp[u];
+            const uint32_t ee = f_rp[u + 1u];
+            for (uint32_t ei = eb; ei < ee; ++ei) {
+                const uint32_t v  = f_to[ei];
+                const int64_t  nd = cur.dist + f_co[ei];
+                bool improved = false;
+                if (gen_f[v] != gen) {
+                    gen_f[v]  = gen;
+                    dist_f[v] = nd;
+                    hops_f[v] = nh16;
+                    improved  = true;
+                } else if (nd < dist_f[v] || (nd == dist_f[v] && nh16 < hops_f[v])) {
+                    dist_f[v] = nd;
+                    hops_f[v] = nh16;
+                    improved  = true;
+                }
+                if (improved) {
+                    if (gen_b[v] == gen) {
+                        const int64_t  md = nd + dist_b[v];
+                        const uint32_t mh = nh + static_cast<uint32_t>(hops_b[v]);
+                        if (lex_less(md, mh, best_d, best_h)) {
+                            best_d = md;
+                            best_h = mh;
+                        }
+                    }
+                    if (nd <= best_d) {
+                        heap4_push(pq_f, { nd, v, nh16, 0u });
+                    }
+                }
+            }
+        } else {
+            const AiHeapEntry cur = heap4_pop(pq_b);
+            const uint32_t v  = cur.node;
+            const uint32_t nh = static_cast<uint32_t>(cur.hops) + 1u;
+            if (nh >= ai_rva::kUnreachableHops) {
+                continue;
+            }
+            const uint16_t nh16 = static_cast<uint16_t>(nh);
+
+            const uint32_t eb = r_rp[v];
+            const uint32_t ee = r_rp[v + 1u];
+            for (uint32_t ei = eb; ei < ee; ++ei) {
+                const uint32_t u  = r_fr[ei];
+                const int64_t  nd = cur.dist + r_co[ei];
+                bool improved = false;
+                if (gen_b[u] != gen) {
+                    gen_b[u]  = gen;
+                    dist_b[u] = nd;
+                    hops_b[u] = nh16;
+                    improved  = true;
+                } else if (nd < dist_b[u] || (nd == dist_b[u] && nh16 < hops_b[u])) {
+                    dist_b[u] = nd;
+                    hops_b[u] = nh16;
+                    improved  = true;
+                }
+                if (improved) {
+                    if (gen_f[u] == gen) {
+                        const int64_t  md = dist_f[u] + nd;
+                        const uint32_t mh = static_cast<uint32_t>(hops_f[u]) + nh;
+                        if (lex_less(md, mh, best_d, best_h)) {
+                            best_d = md;
+                            best_h = mh;
+                        }
+                    }
+                    if (nd <= best_d) {
+                        heap4_push(pq_b, { nd, u, nh16, 0u });
+                    }
+                }
+            }
+        }
+    }
+
+    if (best_d >= ai_rva::kInfDist || best_h >= ai_rva::kUnreachableHops) {
+        return { ai_rva::kUnreachableDist, ai_rva::kUnreachableHops, 0u, 0u };
+    }
+    return { best_d, static_cast<uint16_t>(best_h), 0u, 0u };
+}
+
+// Bidirectional Level-BFS on unweighted directed CSR (zero heap!).
+static AiDistResult run_bidir_hops(
+    const CountryBypassSnapshot& snap,
+    int32_t                      src_sys,
+    int32_t                      dst_sys,
+    AiBidirScratch&              sc)
+{
+    const int32_t n = snap.num_nodes;
+    sc.ensure_capacity(n);
+    const uint32_t gen = sc.next_gen();
+
+    uint32_t* const gen_f  = sc.gen_f.data();
+    uint32_t* const gen_b  = sc.gen_b.data();
+    uint16_t* const hops_f = sc.hops_f.data();
+    uint16_t* const hops_b = sc.hops_b.data();
+    uint32_t* const q_f    = sc.bfs_qf.data();
+    uint32_t* const q_b    = sc.bfs_qb.data();
+
+    const uint32_t s_u = static_cast<uint32_t>(src_sys);
+    const uint32_t t_u = static_cast<uint32_t>(dst_sys);
+
+    gen_f[s_u]  = gen;
+    hops_f[s_u] = 0u;
+    size_t qh_f = 0u;
+    size_t qt_f = 0u;
+    q_f[qt_f++] = s_u;
+
+    gen_b[t_u]  = gen;
+    hops_b[t_u] = 0u;
+    size_t qh_b = 0u;
+    size_t qt_b = 0u;
+    q_b[qt_b++] = t_u;
+
+    uint32_t best_h = ai_rva::kUnreachableHops;
+
+    const uint32_t* const f_rp = snap.fwd_row_ptr.data();
+    const uint32_t* const f_to = snap.fwd_to.data();
+    const uint32_t* const r_rp = snap.rev_row_ptr.data();
+    const uint32_t* const r_fr = snap.rev_from.data();
+
+    while (qh_f < qt_f && qh_b < qt_b) {
+        const uint32_t lvl_f = hops_f[q_f[qh_f]];
+        const uint32_t lvl_b = hops_b[q_b[qh_b]];
+        if (lvl_f + lvl_b + 1u >= best_h) {
+            break;
+        }
+
+        if ((qt_f - qh_f) <= (qt_b - qh_b)) {
+            const size_t   lvl_end = qt_f;
+            const uint32_t nh      = lvl_f + 1u;
+            if (nh >= ai_rva::kUnreachableHops) {
+                break;
+            }
+            const uint16_t nh16 = static_cast<uint16_t>(nh);
+            while (qh_f < lvl_end) {
+                const uint32_t u  = q_f[qh_f++];
+                const uint32_t eb = f_rp[u];
+                const uint32_t ee = f_rp[u + 1u];
+                for (uint32_t ei = eb; ei < ee; ++ei) {
+                    const uint32_t v = f_to[ei];
+                    if (gen_f[v] != gen) {
+                        gen_f[v]    = gen;
+                        hops_f[v]   = nh16;
+                        q_f[qt_f++] = v;
+                        if (gen_b[v] == gen) {
+                            const uint32_t cand = nh + static_cast<uint32_t>(hops_b[v]);
+                            if (cand < best_h) {
+                                best_h = cand;
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            const size_t   lvl_end = qt_b;
+            const uint32_t nh      = lvl_b + 1u;
+            if (nh >= ai_rva::kUnreachableHops) {
+                break;
+            }
+            const uint16_t nh16 = static_cast<uint16_t>(nh);
+            while (qh_b < lvl_end) {
+                const uint32_t v  = q_b[qh_b++];
+                const uint32_t eb = r_rp[v];
+                const uint32_t ee = r_rp[v + 1u];
+                for (uint32_t ei = eb; ei < ee; ++ei) {
+                    const uint32_t u = r_fr[ei];
+                    if (gen_b[u] != gen) {
+                        gen_b[u]    = gen;
+                        hops_b[u]   = nh16;
+                        q_b[qt_b++] = u;
+                        if (gen_f[u] == gen) {
+                            const uint32_t cand = static_cast<uint32_t>(hops_f[u]) + nh;
+                            if (cand < best_h) {
+                                best_h = cand;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (best_h >= ai_rva::kUnreachableHops) {
+        return { ai_rva::kUnreachableDist, ai_rva::kUnreachableHops, 0u, 0u };
+    }
+    return { static_cast<int64_t>(best_h) * ai_rva::kFixedOne, static_cast<uint16_t>(best_h), 0u, 0u };
+}
+
+static void init_resumable_weighted_slot(
+    AiResumableSlotMeta&         meta,
+    AiResumableSlotData&         data,
+    const CountryBypassSnapshot& snap,
+    uint64_t                     tls_gen,
+    uint64_t                     lru_tick,
+    int32_t                      anchor,
+    uint8_t                      dir)
+{
+    const uint32_t gen = data.reset_for(snap.num_nodes, 0u);
+    const uint32_t a_u = static_cast<uint32_t>(anchor);
+    data.node_gen[a_u] = gen;
+    data.state[a_u]    = 1u;
+    data.dist[a_u]     = 0LL;
+    data.hops[a_u]     = 0u;
+    data.heap.push_back({ 0LL, a_u, 0u, 0u });
+
+    meta.snap     = &snap;
+    meta.snap_uid = snap.snap_uid;
+    meta.tls_gen  = tls_gen;
+    meta.lru_tick = lru_tick;
+    meta.anchor   = anchor;
+    meta.mode     = 0u;
+    meta.dir      = dir;
+}
+
+static AiDistResult query_resumable_weighted_slot(
+    const CountryBypassSnapshot& snap,
+    AiResumableSlotData&         data,
+    uint8_t                      dir,
+    int32_t                      target)
+{
+    const uint32_t gen = data.cur_gen;
+    const uint32_t t_u = static_cast<uint32_t>(target);
+
+    uint32_t* const ngen  = data.node_gen.data();
+    uint8_t*  const state = data.state.data();
+    int64_t*  const dist  = data.dist.data();
+    uint16_t* const hops  = data.hops.data();
+
+    // O(1) (~2 ns) fast return when target is already settled!
+    if (ngen[t_u] == gen && state[t_u] == 2u) {
+        return { dist[t_u], hops[t_u], 0u, 0u };
+    }
+    if (data.exhausted) {
+        return { ai_rva::kUnreachableDist, ai_rva::kUnreachableHops, 0u, 0u };
+    }
+
+    const uint32_t* const rp = (dir == 0u) ? snap.fwd_row_ptr.data() : snap.rev_row_ptr.data();
+    const uint32_t* const nb = (dir == 0u) ? snap.fwd_to.data()      : snap.rev_from.data();
+    const int64_t*  const co = (dir == 0u) ? snap.fwd_cost.data()    : snap.rev_cost.data();
+    auto&                 pq = data.heap;
+
+    while (!pq.empty()) {
+        const AiHeapEntry cur = heap4_pop(pq);
+        const uint32_t u = cur.node;
+        if (state[u] == 2u || cur.dist != dist[u] || cur.hops != hops[u]) {
+            continue;
+        }
+        state[u] = 2u;
+
+        // Always expand u's outgoing edges BEFORE pausing so heap state remains 100% valid on resume!
+        const uint32_t nh = static_cast<uint32_t>(cur.hops) + 1u;
+        if (nh < ai_rva::kUnreachableHops) {
+            const uint16_t nh16 = static_cast<uint16_t>(nh);
+            const uint32_t eb   = rp[u];
+            const uint32_t ee   = rp[u + 1u];
+            for (uint32_t ei = eb; ei < ee; ++ei) {
+                const uint32_t v  = nb[ei];
+                const int64_t  nd = cur.dist + co[ei];
+                if (ngen[v] != gen) {
+                    ngen[v]  = gen;
+                    state[v] = 1u;
+                    dist[v]  = nd;
+                    hops[v]  = nh16;
+                    heap4_push(pq, { nd, v, nh16, 0u });
+                } else if (state[v] != 2u && (nd < dist[v] || (nd == dist[v] && nh16 < hops[v]))) {
+                    dist[v] = nd;
+                    hops[v] = nh16;
+                    heap4_push(pq, { nd, v, nh16, 0u });
+                }
+            }
+        }
+
+        if (u == t_u) {
+            return { cur.dist, cur.hops, 0u, 0u };
+        }
+    }
+
+    data.exhausted = true;
+    return { ai_rva::kUnreachableDist, ai_rva::kUnreachableHops, 0u, 0u };
+}
+
+static void init_resumable_hops_slot(
+    AiResumableSlotMeta&         meta,
+    AiResumableSlotData&         data,
+    const CountryBypassSnapshot& snap,
+    uint64_t                     tls_gen,
+    uint64_t                     lru_tick,
+    int32_t                      anchor,
+    uint8_t                      dir)
+{
+    const uint32_t gen = data.reset_for(snap.num_nodes, 1u);
+    const uint32_t a_u = static_cast<uint32_t>(anchor);
+    data.node_gen[a_u] = gen;
+    data.hops[a_u]     = 0u;
+    data.bfs_q.push_back(a_u);
+
+    meta.snap     = &snap;
+    meta.snap_uid = snap.snap_uid;
+    meta.tls_gen  = tls_gen;
+    meta.lru_tick = lru_tick;
+    meta.anchor   = anchor;
+    meta.mode     = 1u;
+    meta.dir      = dir;
+}
+
+static AiDistResult query_resumable_hops_slot(
+    const CountryBypassSnapshot& snap,
+    AiResumableSlotData&         data,
+    uint8_t                      dir,
+    int32_t                      target)
+{
+    const uint32_t gen = data.cur_gen;
+    const uint32_t t_u = static_cast<uint32_t>(target);
+
+    uint32_t* const ngen = data.node_gen.data();
+    uint16_t* const hops = data.hops.data();
+
+    // In unweighted BFS, discovery immediately finalizes optimal hop distance!
+    if (ngen[t_u] == gen) {
+        const uint16_t h = hops[t_u];
+        return { static_cast<int64_t>(h) * ai_rva::kFixedOne, h, 0u, 0u };
+    }
+    if (data.exhausted) {
+        return { ai_rva::kUnreachableDist, ai_rva::kUnreachableHops, 0u, 0u };
+    }
+
+    const uint32_t* const rp = (dir == 0u) ? snap.fwd_row_ptr.data() : snap.rev_row_ptr.data();
+    const uint32_t* const nb = (dir == 0u) ? snap.fwd_to.data()      : snap.rev_from.data();
+    auto&                 q  = data.bfs_q;
+
+    while (data.bfs_head < static_cast<uint32_t>(q.size())) {
+        const uint32_t u  = q[data.bfs_head++];
+        const uint32_t nh = static_cast<uint32_t>(hops[u]) + 1u;
+        if (nh >= ai_rva::kUnreachableHops) {
+            continue;
+        }
+        const uint16_t nh16 = static_cast<uint16_t>(nh);
+        const uint32_t eb   = rp[u];
+        const uint32_t ee   = rp[u + 1u];
+        bool found_target   = false;
+
+        // Finish full neighbor row of `u` before pausing so `bfs_head` invariant is 100% preserved!
+        for (uint32_t ei = eb; ei < ee; ++ei) {
+            const uint32_t v = nb[ei];
+            if (ngen[v] != gen) {
+                ngen[v] = gen;
+                hops[v] = nh16;
+                q.push_back(v);
+                if (v == t_u) {
+                    found_target = true;
+                }
+            }
+        }
+        if (found_target) {
+            return { static_cast<int64_t>(nh16) * ai_rva::kFixedOne, nh16, 0u, 0u };
+        }
+    }
+
+    data.exhausted = true;
+    return { ai_rva::kUnreachableDist, ai_rva::kUnreachableHops, 0u, 0u };
 }
 
 } // namespace
@@ -107,12 +798,13 @@ int64_t ai_calc_hyperlane_travel_cost(int64_t raw_weight, int64_t base_cost_glob
     return base_c + part1 + part2 + d1 * ai_rva::kFixedOne;
 }
 
-bool build_galaxy_portal_graph(
+bool build_galaxy_hyperlane_graph(
     const AiHyperlaneGraphInput& input,
     uint32_t                     requested_threads,
-    GalaxyPortalGraph*           out_graph)
+    GalaxyHyperlaneGraph*        out_graph)
 {
-    if (!out_graph || !input.is_symmetric) {
+    (void)requested_threads;
+    if (!out_graph) {
         return false;
     }
     const int32_t n = input.num_nodes;
@@ -122,391 +814,387 @@ bool build_galaxy_portal_graph(
     if (input.row_ptr.size() != static_cast<size_t>(n) + 1u) {
         return false;
     }
-
-    const size_t total_pairs = static_cast<size_t>(n) * static_cast<size_t>(n - 1) / 2u;
+    if (input.row_ptr[0] != 0u || input.row_ptr[static_cast<size_t>(n)] != input.edges.size()) {
+        return false;
+    }
 
     out_graph->num_nodes = n;
-    out_graph->row_offsets.resize(n > 1 ? static_cast<size_t>(n - 1) : 0u);
-    uint32_t running = 0u;
-    for (int32_t u = 0; u + 1 < n; ++u) {
-        out_graph->row_offsets[static_cast<size_t>(u)] = running;
-        running += static_cast<uint32_t>(n - 1 - u);
-    }
+    out_graph->row_ptr.assign(static_cast<size_t>(n) + 1u, 0u);
+    out_graph->edge_to.clear();
+    out_graph->edge_cost.clear();
+    out_graph->edge_to.reserve(input.edges.size());
+    out_graph->edge_cost.reserve(input.edges.size());
 
-    out_graph->h_time_dist.assign(total_pairs, ai_rva::kInfDist);
-    out_graph->h_time_hops.assign(total_pairs, ai_rva::kUnreachableHops);
-    out_graph->h_hop_dist.assign(total_pairs, ai_rva::kUnreachableHops);
+    std::vector<AiCsrEdge> row_tmp;
+    row_tmp.reserve(16u);
 
-    // Collect active sources (degree > 0) for upper-triangular APSP
-    std::vector<int32_t> active_sources;
-    active_sources.reserve(static_cast<size_t>(n));
-    for (int32_t u = 0; u + 1 < n; ++u) {
-        if (input.row_ptr[static_cast<size_t>(u)] < input.row_ptr[static_cast<size_t>(u) + 1u]) {
-            active_sources.push_back(u);
+    for (int32_t u = 0; u < n; ++u) {
+        const uint32_t eb = input.row_ptr[static_cast<size_t>(u)];
+        const uint32_t ee = input.row_ptr[static_cast<size_t>(u) + 1u];
+        if (ee < eb || ee > input.edges.size()) {
+            return false;
         }
-    }
+        out_graph->row_ptr[static_cast<size_t>(u)] = static_cast<uint32_t>(out_graph->edge_to.size());
+        if (eb == ee) {
+            continue;
+        }
 
-    const uint32_t num_sources = static_cast<uint32_t>(active_sources.size());
-    uint32_t num_threads = requested_threads;
-    if (num_threads == 0u) {
-        num_threads = 1u;
-    }
-    if (num_threads > 8u) {
-        num_threads = 8u;
-    }
-    if (num_sources < 64u) {
-        num_threads = 1u;
-    } else if (num_threads > num_sources / 16u) {
-        num_threads = (std::max)(1u, num_sources / 16u);
-    }
-
-    // Parallel All-Pairs: for each source u, run:
-    //   1) Flat-CSR binary-heap Dijkstra for exact weighted travel-time (dist, hops)
-    //   2) Flat-CSR BFS for exact unweighted hop count (H_hop)
-    // Writing ONLY upper-triangular entries (u, v) with v > u (disjoint per row u!).
-    struct HeapEntry {
-        int64_t  dist;
-        uint32_t node;
-        uint16_t hops;
-        uint16_t pad;
-    };
-
-    auto heap_less = [](const HeapEntry& a, const HeapEntry& b) -> bool {
-        return (a.dist < b.dist) || (a.dist == b.dist && a.hops < b.hops);
-    };
-
-    const uint32_t*  row_ptr    = input.row_ptr.data();
-    const AiCsrEdge* edges      = input.edges.data();
-    const uint32_t*  row_offs   = out_graph->row_offsets.data();
-    int64_t*         out_tdist  = out_graph->h_time_dist.data();
-    uint16_t*        out_thops  = out_graph->h_time_hops.data();
-    uint16_t*        out_uhops  = out_graph->h_hop_dist.data();
-
-    std::atomic<uint32_t> next_idx{0u};
-
-    auto worker_fn = [&]() {
-        const size_t nu = static_cast<size_t>(n);
-        std::vector<int64_t>   dist(nu, ai_rva::kInfDist);
-        std::vector<uint16_t>  hops(nu, ai_rva::kUnreachableHops);
-        std::vector<uint32_t>  seen_d(nu, 0u);
-        std::vector<HeapEntry> heap;
-        heap.reserve(nu * 2u);
-
-        std::vector<uint16_t>  bfs_d(nu, ai_rva::kUnreachableHops);
-        std::vector<uint32_t>  seen_b(nu, 0u);
-        std::vector<int32_t>   bfs_q(nu);
-
-        uint32_t gen = 0u;
-
-        for (;;) {
-            const uint32_t base_k = next_idx.fetch_add(8u, std::memory_order_relaxed);
-            if (base_k >= num_sources) {
+        // Fast path if already sorted & unique; otherwise copy+sort+dedup
+        bool already_clean = true;
+        for (uint32_t ei = eb; ei < ee; ++ei) {
+            const AiCsrEdge& e = input.edges[ei];
+            if (e.cost <= 0LL || e.to >= static_cast<uint32_t>(n) || e.to == static_cast<uint32_t>(u)) {
+                already_clean = false;
                 break;
             }
-            const uint32_t end_k = (base_k + 8u < num_sources) ? (base_k + 8u) : num_sources;
+            if (ei > eb && e.to <= input.edges[ei - 1u].to) {
+                already_clean = false;
+                break;
+            }
+        }
 
-            for (uint32_t k = base_k; k < end_k; ++k) {
-                const int32_t src = active_sources[k];
-                const size_t  row_base = static_cast<size_t>(row_offs[static_cast<size_t>(src)]);
-
-                ++gen;
-                if (gen == 0u) {
-                    std::fill(seen_d.begin(), seen_d.end(), 0u);
-                    std::fill(seen_b.begin(), seen_b.end(), 0u);
-                    gen = 1u;
+        if (already_clean) {
+            for (uint32_t ei = eb; ei < ee; ++ei) {
+                out_graph->edge_to.push_back(input.edges[ei].to);
+                out_graph->edge_cost.push_back(input.edges[ei].cost);
+            }
+        } else {
+            row_tmp.clear();
+            for (uint32_t ei = eb; ei < ee; ++ei) {
+                const AiCsrEdge& e = input.edges[ei];
+                if (e.cost <= 0LL || e.to >= static_cast<uint32_t>(n)) {
+                    return false;
                 }
-
-                // 1) Weighted Dijkstra from `src`
-                seen_d[static_cast<size_t>(src)] = gen;
-                dist[static_cast<size_t>(src)]   = 0LL;
-                hops[static_cast<size_t>(src)]   = 0u;
-                heap.clear();
-                heap.push_back({ 0LL, static_cast<uint32_t>(src), 0u, 0u });
-
-                while (!heap.empty()) {
-                    const HeapEntry top = heap[0];
-                    const HeapEntry last = heap.back();
-                    heap.pop_back();
-                    if (!heap.empty()) {
-                        size_t pos = 0u;
-                        const size_t sz = heap.size();
-                        for (;;) {
-                            size_t left = (pos << 1u) + 1u;
-                            if (left >= sz) break;
-                            size_t best_c = left;
-                            const size_t right = left + 1u;
-                            if (right < sz && heap_less(heap[right], heap[left])) {
-                                best_c = right;
-                            }
-                            if (!heap_less(heap[best_c], last)) break;
-                            heap[pos] = heap[best_c];
-                            pos = best_c;
-                        }
-                        heap[pos] = last;
-                    }
-
-                    const uint32_t u = top.node;
-                    if (top.dist != dist[u] || top.hops != hops[u]) {
-                        continue;
-                    }
-                    if (static_cast<int32_t>(u) > src) {
-                        const size_t idx = row_base + static_cast<size_t>(static_cast<int32_t>(u) - src - 1);
-                        out_tdist[idx] = top.dist;
-                        out_thops[idx] = top.hops;
-                    }
-
-                    const uint32_t e_begin = row_ptr[u];
-                    const uint32_t e_end   = row_ptr[u + 1u];
-                    const uint16_t nh = static_cast<uint16_t>(top.hops + 1u);
-                    for (uint32_t ei = e_begin; ei < e_end; ++ei) {
-                        const uint32_t v  = edges[ei].to;
-                        const int64_t  nd = top.dist + edges[ei].cost;
-                        if (seen_d[v] != gen) {
-                            seen_d[v] = gen;
-                            dist[v]   = nd;
-                            hops[v]   = nh;
-                        } else if (nd < dist[v] || (nd == dist[v] && nh < hops[v])) {
-                            dist[v] = nd;
-                            hops[v] = nh;
-                        } else {
-                            continue;
-                        }
-
-                        const HeapEntry ne{ nd, v, nh, 0u };
-                        size_t pos = heap.size();
-                        heap.push_back(ne);
-                        while (pos > 0u) {
-                            const size_t par = (pos - 1u) >> 1u;
-                            if (!heap_less(ne, heap[par])) break;
-                            heap[pos] = heap[par];
-                            pos = par;
-                        }
-                        heap[pos] = ne;
-                    }
+                if (e.to == static_cast<uint32_t>(u)) {
+                    continue;
                 }
-
-                // 2) Unweighted BFS from `src`
-                seen_b[static_cast<size_t>(src)] = gen;
-                bfs_d[static_cast<size_t>(src)]  = 0u;
-                size_t qh = 0u;
-                size_t qt = 0u;
-                bfs_q[qt++] = src;
-
-                while (qh < qt) {
-                    const int32_t u = bfs_q[qh++];
-                    const uint16_t ud = bfs_d[static_cast<size_t>(u)];
-                    if (u > src) {
-                        const size_t idx = row_base + static_cast<size_t>(u - src - 1);
-                        out_uhops[idx] = ud;
-                    }
-                    const uint16_t nd = static_cast<uint16_t>(ud + 1u);
-                    const uint32_t e_begin = row_ptr[static_cast<size_t>(u)];
-                    const uint32_t e_end   = row_ptr[static_cast<size_t>(u) + 1u];
-                    for (uint32_t ei = e_begin; ei < e_end; ++ei) {
-                        const uint32_t v = edges[ei].to;
-                        if (seen_b[v] != gen) {
-                            seen_b[v] = gen;
-                            bfs_d[v]  = nd;
-                            bfs_q[qt++] = static_cast<int32_t>(v);
-                        }
-                    }
+                row_tmp.push_back(e);
+            }
+            std::sort(row_tmp.begin(), row_tmp.end(), [](const AiCsrEdge& a, const AiCsrEdge& b) {
+                if (a.to != b.to) return a.to < b.to;
+                return a.cost < b.cost;
+            });
+            for (size_t i = 0u; i < row_tmp.size(); ++i) {
+                if (i == 0u || row_tmp[i].to != row_tmp[i - 1u].to) {
+                    out_graph->edge_to.push_back(row_tmp[i].to);
+                    out_graph->edge_cost.push_back(row_tmp[i].cost);
                 }
             }
         }
-    };
+    }
+    out_graph->row_ptr[static_cast<size_t>(n)] = static_cast<uint32_t>(out_graph->edge_to.size());
 
-    if (num_threads <= 1u) {
-        worker_fn();
+    // Check hyperlane symmetry; only allocate separate reverse CSR if modded asymmetric hyperlanes exist
+    bool sym = true;
+    const uint32_t* const rp = out_graph->row_ptr.data();
+    const uint32_t* const et = out_graph->edge_to.data();
+    const int64_t*  const ec = out_graph->edge_cost.data();
+    for (int32_t u = 0; u < n && sym; ++u) {
+        const uint32_t eb = rp[u];
+        const uint32_t ee = rp[u + 1];
+        for (uint32_t ei = eb; ei < ee; ++ei) {
+            const uint32_t v = et[ei];
+            const int64_t  c = ec[ei];
+            uint32_t lo = rp[v];
+            uint32_t hi = rp[v + 1u];
+            bool found = false;
+            while (lo < hi) {
+                const uint32_t mid = lo + ((hi - lo) >> 1u);
+                const uint32_t mt  = et[mid];
+                if (mt == static_cast<uint32_t>(u)) {
+                    found = (ec[mid] == c);
+                    break;
+                }
+                if (mt < static_cast<uint32_t>(u)) lo = mid + 1u;
+                else hi = mid;
+            }
+            if (!found) {
+                sym = false;
+                break;
+            }
+        }
+    }
+
+    out_graph->is_symmetric = sym;
+    if (sym) {
+        out_graph->rev_row_ptr.clear();
+        out_graph->rev_row_ptr.shrink_to_fit();
+        out_graph->rev_edge_from.clear();
+        out_graph->rev_edge_from.shrink_to_fit();
+        out_graph->rev_edge_cost.clear();
+        out_graph->rev_edge_cost.shrink_to_fit();
     } else {
-        std::vector<std::thread> threads;
-        threads.reserve(num_threads - 1u);
-        for (uint32_t t = 1u; t < num_threads; ++t) {
-            threads.emplace_back(worker_fn);
+        const size_t total_e = out_graph->edge_to.size();
+        out_graph->rev_row_ptr.assign(static_cast<size_t>(n) + 1u, 0u);
+        for (size_t ei = 0u; ei < total_e; ++ei) {
+            ++out_graph->rev_row_ptr[static_cast<size_t>(et[ei]) + 1u];
         }
-        worker_fn();
-        for (auto& th : threads) {
-            if (th.joinable()) {
-                th.join();
-            }
-        }
-    }
-
-    // Build contiguous L3-resident SysToPortal tables (capped at kAiMaxPortalSystems)
-    out_graph->sys_to_global_portal.assign(static_cast<size_t>(n), -1);
-    out_graph->global_portal_to_sys.clear();
-    for (int32_t psys : input.global_portal_sys) {
-        if (psys >= 0 && psys < n && out_graph->sys_to_global_portal[static_cast<size_t>(psys)] < 0) {
-            if (out_graph->global_portal_to_sys.size() >= kAiMaxPortalSystems) {
-                break;
-            }
-            const int32_t gidx = static_cast<int32_t>(out_graph->global_portal_to_sys.size());
-            out_graph->sys_to_global_portal[static_cast<size_t>(psys)] = gidx;
-            out_graph->global_portal_to_sys.push_back(psys);
-        }
-    }
-
-    const uint32_t g_cnt = static_cast<uint32_t>(out_graph->global_portal_to_sys.size());
-    out_graph->num_global_portals = g_cnt;
-    out_graph->sys_to_portal_time.resize(static_cast<size_t>(n) * static_cast<size_t>(g_cnt));
-    out_graph->sys_to_portal_hop.resize(static_cast<size_t>(n) * static_cast<size_t>(g_cnt));
-
-    if (g_cnt > 0u) {
-        const int32_t* g2s = out_graph->global_portal_to_sys.data();
         for (int32_t u = 0; u < n; ++u) {
-            AiPortalDist* row_t = &out_graph->sys_to_portal_time[static_cast<size_t>(u) * static_cast<size_t>(g_cnt)];
-            uint16_t*     row_h = &out_graph->sys_to_portal_hop[static_cast<size_t>(u) * static_cast<size_t>(g_cnt)];
-            for (uint32_t g = 0u; g < g_cnt; ++g) {
-                const int32_t ps = g2s[g];
-                row_t[g] = out_graph->hyperlane_time(u, ps);
-                row_h[g] = out_graph->hyperlane_hop(u, ps);
+            out_graph->rev_row_ptr[static_cast<size_t>(u) + 1u] += out_graph->rev_row_ptr[static_cast<size_t>(u)];
+        }
+        out_graph->rev_edge_from.resize(total_e);
+        out_graph->rev_edge_cost.resize(total_e);
+        std::vector<uint32_t> wpos = out_graph->rev_row_ptr;
+        for (int32_t u = 0; u < n; ++u) {
+            const uint32_t eb = rp[u];
+            const uint32_t ee = rp[u + 1];
+            for (uint32_t ei = eb; ei < ee; ++ei) {
+                const uint32_t v   = et[ei];
+                const uint32_t pos = wpos[v]++;
+                out_graph->rev_edge_from[pos] = static_cast<uint32_t>(u);
+                out_graph->rev_edge_cost[pos] = ec[ei];
             }
         }
     }
 
+    // Count unique global portal systems (unbounded up to num_nodes — NO 512 cap!)
+    std::vector<uint8_t> seen_portal(static_cast<size_t>(n), 0u);
+    uint32_t g_cnt = 0u;
+    for (int32_t psys : input.global_portal_sys) {
+        if (psys >= 0 && psys < n && seen_portal[static_cast<size_t>(psys)] == 0u) {
+            seen_portal[static_cast<size_t>(psys)] = 1u;
+            ++g_cnt;
+        }
+    }
+    out_graph->num_global_portals = g_cnt;
     return true;
 }
 
-bool build_country_portal_snapshot(
-    const GalaxyPortalGraph&                 graph,
+bool build_country_bypass_snapshot(
+    const GalaxyHyperlaneGraph&              graph,
     const std::vector<AiDirectedBypassEdge>& bypass_edges,
     bool                                     build_weighted,
-    CountryPortalSnapshot*                   out_snap)
+    CountryBypassSnapshot*                   out_snap)
 {
     if (!out_snap) {
         return false;
     }
-
     const int32_t n = graph.num_nodes;
+    if (n <= 0 || n > kAiMaxApspNodes || graph.row_ptr.size() != static_cast<size_t>(n) + 1u) {
+        return false;
+    }
+
+    out_snap->snap_uid    = g_next_snap_uid.fetch_add(1u, std::memory_order_relaxed);
     out_snap->graph_epoch = graph.epoch;
+    out_snap->num_nodes   = n;
+    out_snap->k           = 0u;
     out_snap->has_time    = build_weighted;
-    out_snap->portal_sys.clear();
-    out_snap->portal_gidx.clear();
-    out_snap->dp_time.clear();
-    out_snap->dp_hop.clear();
-    out_snap->k = 0u;
+    out_snap->unsupported = false;
 
-    if (bypass_edges.empty()) {
-        return true;
-    }
+    // Validate bypass edges and count per-source bypass out-degree + active portal systems
+    std::vector<uint32_t> bp_row_ptr(static_cast<size_t>(n) + 1u, 0u);
+    std::vector<uint8_t>  is_portal(static_cast<size_t>(n), 0u);
+    size_t   valid_bp_edges = 0u;
+    uint32_t portal_cnt     = 0u;
 
-    // Collect unique active portal systems (only systems participating in >= 1 usable bypass edge!)
-    std::vector<int32_t> portals;
-    portals.reserve(bypass_edges.size() * 2u);
     for (const auto& e : bypass_edges) {
-        if (e.src_sys >= 0 && e.src_sys < n && e.dst_sys >= 0 && e.dst_sys < n && e.src_sys != e.dst_sys) {
-            if (e.weighted_cost <= 0) {
-                return false;
-            }
-            portals.push_back(e.src_sys);
-            portals.push_back(e.dst_sys);
+        if (e.src_sys < 0 || e.src_sys >= n || e.dst_sys < 0 || e.dst_sys >= n) {
+            return false;
+        }
+        if (e.src_sys == e.dst_sys) {
+            continue;
+        }
+        if (e.weighted_cost <= 0LL) {
+            return false;
+        }
+        ++bp_row_ptr[static_cast<size_t>(e.src_sys) + 1u];
+        ++valid_bp_edges;
+        if (is_portal[static_cast<size_t>(e.src_sys)] == 0u) {
+            is_portal[static_cast<size_t>(e.src_sys)] = 1u;
+            ++portal_cnt;
+        }
+        if (is_portal[static_cast<size_t>(e.dst_sys)] == 0u) {
+            is_portal[static_cast<size_t>(e.dst_sys)] = 1u;
+            ++portal_cnt;
         }
     }
-    if (portals.empty()) {
+
+    out_snap->k = portal_cnt;
+
+    if (valid_bp_edges == 0u) {
+        out_snap->fwd_row_ptr = graph.row_ptr;
+        out_snap->fwd_to      = graph.edge_to;
+        if (build_weighted) {
+            out_snap->fwd_cost = graph.edge_cost;
+        } else {
+            out_snap->fwd_cost.clear();
+            out_snap->fwd_cost.shrink_to_fit();
+        }
+
+        if (graph.is_symmetric) {
+            out_snap->rev_row_ptr = graph.row_ptr;
+            out_snap->rev_from    = graph.edge_to;
+            if (build_weighted) {
+                out_snap->rev_cost = graph.edge_cost;
+            } else {
+                out_snap->rev_cost.clear();
+                out_snap->rev_cost.shrink_to_fit();
+            }
+        } else {
+            out_snap->rev_row_ptr = graph.rev_row_ptr;
+            out_snap->rev_from    = graph.rev_edge_from;
+            if (build_weighted) {
+                out_snap->rev_cost = graph.rev_edge_cost;
+            } else {
+                out_snap->rev_cost.clear();
+                out_snap->rev_cost.shrink_to_fit();
+            }
+        }
         return true;
     }
 
-    std::sort(portals.begin(), portals.end());
-    portals.erase(std::unique(portals.begin(), portals.end()), portals.end());
-    if (portals.size() > kAiMaxPortalSystems) {
-        return false; // Exotic hyper-relay mega-graph -> safe fallback to orig_fn
+    // Bucket valid bypass edges by src_sys in O(N + E_bp)
+    for (int32_t u = 0; u < n; ++u) {
+        bp_row_ptr[static_cast<size_t>(u) + 1u] += bp_row_ptr[static_cast<size_t>(u)];
     }
 
-    const uint32_t k = static_cast<uint32_t>(portals.size());
-    out_snap->k = k;
-    out_snap->portal_sys = portals;
-    out_snap->portal_gidx.resize(k);
-    for (uint32_t i = 0u; i < k; ++i) {
-        out_snap->portal_gidx[i] = graph.sys_to_global_portal[static_cast<size_t>(portals[i])];
-    }
-
-    auto find_pidx = [&](int32_t sys) -> int32_t {
-        auto it = std::lower_bound(portals.begin(), portals.end(), sys);
-        if (it == portals.end() || *it != sys) {
-            return -1;
-        }
-        return static_cast<int32_t>(it - portals.begin());
+    struct BpTargetCost {
+        uint32_t to;
+        int64_t  cost;
     };
-
-    const size_t kk = static_cast<size_t>(k) * static_cast<size_t>(k);
-
-    // 1) Unweighted hop portal matrix dp_hop[k * k]
-    out_snap->dp_hop.resize(kk);
-    uint16_t* dp_h = out_snap->dp_hop.data();
-    for (uint32_t i = 0u; i < k; ++i) {
-        const int32_t pi = portals[i];
-        uint16_t* row = &dp_h[static_cast<size_t>(i) * k];
-        for (uint32_t j = 0u; j < k; ++j) {
-            row[j] = graph.hyperlane_hop(pi, portals[j]);
-        }
-    }
+    std::vector<BpTargetCost> bp_sorted(valid_bp_edges);
+    std::vector<uint32_t>     bp_wpos = bp_row_ptr;
     for (const auto& e : bypass_edges) {
-        if (e.src_sys == e.dst_sys) continue;
-        const int32_t si = find_pidx(e.src_sys);
-        const int32_t di = find_pidx(e.dst_sys);
-        if (si >= 0 && di >= 0) {
-            uint16_t& cell = dp_h[static_cast<size_t>(si) * k + static_cast<size_t>(di)];
-            if (1u < cell) {
-                cell = 1u;
-            }
+        if (e.src_sys == e.dst_sys) {
+            continue;
         }
-    }
-    for (uint32_t m = 0u; m < k; ++m) {
-        const uint16_t* row_m = &dp_h[static_cast<size_t>(m) * k];
-        for (uint32_t i = 0u; i < k; ++i) {
-            uint16_t* row_i = &dp_h[static_cast<size_t>(i) * k];
-            const uint16_t dim = row_i[m];
-            if (dim >= ai_rva::kUnreachableHops) continue;
-            for (uint32_t j = 0u; j < k; ++j) {
-                const uint16_t dmj = row_m[j];
-                if (dmj >= ai_rva::kUnreachableHops) continue;
-                const uint32_t cand = static_cast<uint32_t>(dim) + static_cast<uint32_t>(dmj);
-                if (cand < row_i[j]) {
-                    row_i[j] = static_cast<uint16_t>(cand);
-                }
-            }
-        }
+        const uint32_t pos = bp_wpos[static_cast<size_t>(e.src_sys)]++;
+        bp_sorted[pos] = { static_cast<uint32_t>(e.dst_sys), e.weighted_cost };
     }
 
-    // 2) Weighted travel-time portal matrix dp_time[k * k] (exact lexicographic (dist, hops))
+    // Merge base hyperlane CSR + deduplicated directed bypass edges into Forward CSR
+    const size_t max_merged = graph.edge_to.size() + valid_bp_edges;
+    out_snap->fwd_row_ptr.assign(static_cast<size_t>(n) + 1u, 0u);
+    out_snap->fwd_to.clear();
+    out_snap->fwd_cost.clear();
+    out_snap->fwd_to.reserve(max_merged);
     if (build_weighted) {
-        out_snap->dp_time.resize(kk);
-        AiPortalDist* dp_t = out_snap->dp_time.data();
-        for (uint32_t i = 0u; i < k; ++i) {
-            const int32_t pi = portals[i];
-            AiPortalDist* row = &dp_t[static_cast<size_t>(i) * k];
-            for (uint32_t j = 0u; j < k; ++j) {
-                row[j] = graph.hyperlane_time(pi, portals[j]);
-            }
-        }
-        for (const auto& e : bypass_edges) {
-            if (e.src_sys == e.dst_sys) continue;
-            const int32_t si = find_pidx(e.src_sys);
-            const int32_t di = find_pidx(e.dst_sys);
-            if (si >= 0 && di >= 0) {
-                AiPortalDist& cell = dp_t[static_cast<size_t>(si) * k + static_cast<size_t>(di)];
-                if (lex_less(e.weighted_cost, 1u, cell.dist, cell.hops)) {
-                    cell.dist = e.weighted_cost;
-                    cell.hops = 1u;
+        out_snap->fwd_cost.reserve(max_merged);
+    }
+
+    const uint32_t* const h_rp = graph.row_ptr.data();
+    const uint32_t* const h_to = graph.edge_to.data();
+    const int64_t*  const h_co = graph.edge_cost.data();
+
+    for (int32_t u = 0; u < n; ++u) {
+        out_snap->fwd_row_ptr[static_cast<size_t>(u)] = static_cast<uint32_t>(out_snap->fwd_to.size());
+        const uint32_t hb = h_rp[u];
+        const uint32_t he = h_rp[u + 1];
+        const uint32_t bb = bp_row_ptr[static_cast<size_t>(u)];
+        const uint32_t be = bp_row_ptr[static_cast<size_t>(u) + 1u];
+
+        if (bb == be) {
+            if (hb < he) {
+                out_snap->fwd_to.insert(out_snap->fwd_to.end(), h_to + hb, h_to + he);
+                if (build_weighted) {
+                    out_snap->fwd_cost.insert(out_snap->fwd_cost.end(), h_co + hb, h_co + he);
                 }
             }
+            continue;
         }
-        for (uint32_t m = 0u; m < k; ++m) {
-            const AiPortalDist* row_m = &dp_t[static_cast<size_t>(m) * k];
-            for (uint32_t i = 0u; i < k; ++i) {
-                AiPortalDist* row_i = &dp_t[static_cast<size_t>(i) * k];
-                const int64_t  dim = row_i[m].dist;
-                const uint32_t him = row_i[m].hops;
-                if (dim >= ai_rva::kInfDist) continue;
-                for (uint32_t j = 0u; j < k; ++j) {
-                    const int64_t dmj = row_m[j].dist;
-                    if (dmj >= ai_rva::kInfDist) continue;
-                    const int64_t  cd = dim + dmj;
-                    const uint32_t ch = him + row_m[j].hops;
-                    if (lex_less(cd, ch, row_i[j].dist, row_i[j].hops)) {
-                        row_i[j].dist = cd;
-                        row_i[j].hops = ch;
-                    }
+
+        // Sort & deduplicate row u's outgoing bypasses to minimum cost per target system
+        BpTargetCost* const b_ptr = bp_sorted.data();
+        std::sort(b_ptr + bb, b_ptr + be, [](const BpTargetCost& a, const BpTargetCost& b) {
+            if (a.to != b.to) return a.to < b.to;
+            return a.cost < b.cost;
+        });
+        uint32_t bu = bb;
+        for (uint32_t bi = bb; bi < be; ++bi) {
+            if (bu == bb || b_ptr[bi].to != b_ptr[bu - 1u].to) {
+                b_ptr[bu++] = b_ptr[bi];
+            }
+        }
+
+        // Sorted two-pointer merge of hyperlanes [hb..he) and bypasses [bb..bu)
+        uint32_t hi = hb;
+        uint32_t bi = bb;
+        while (hi < he && bi < bu) {
+            const uint32_t ht = h_to[hi];
+            const uint32_t bt = b_ptr[bi].to;
+            if (ht < bt) {
+                out_snap->fwd_to.push_back(ht);
+                if (build_weighted) {
+                    out_snap->fwd_cost.push_back(h_co[hi]);
                 }
+                ++hi;
+            } else if (bt < ht) {
+                out_snap->fwd_to.push_back(bt);
+                if (build_weighted) {
+                    out_snap->fwd_cost.push_back(b_ptr[bi].cost);
+                }
+                ++bi;
+            } else {
+                out_snap->fwd_to.push_back(ht);
+                if (build_weighted) {
+                    out_snap->fwd_cost.push_back((std::min)(h_co[hi], b_ptr[bi].cost));
+                }
+                ++hi;
+                ++bi;
+            }
+        }
+        while (hi < he) {
+            out_snap->fwd_to.push_back(h_to[hi]);
+            if (build_weighted) {
+                out_snap->fwd_cost.push_back(h_co[hi]);
+            }
+            ++hi;
+        }
+        while (bi < bu) {
+            out_snap->fwd_to.push_back(b_ptr[bi].to);
+            if (build_weighted) {
+                out_snap->fwd_cost.push_back(b_ptr[bi].cost);
+            }
+            ++bi;
+        }
+    }
+    out_snap->fwd_row_ptr[static_cast<size_t>(n)] = static_cast<uint32_t>(out_snap->fwd_to.size());
+
+    const size_t total_e = out_snap->fwd_to.size();
+    if (out_snap->fwd_to.capacity() > total_e + 256u) {
+        out_snap->fwd_to.shrink_to_fit();
+        if (build_weighted) {
+            out_snap->fwd_cost.shrink_to_fit();
+        }
+    }
+    if (!build_weighted) {
+        out_snap->fwd_cost.shrink_to_fit();
+    }
+
+    // Build Reverse CSR via exact 2-pass linear CSR transpose (zero sorting needed!)
+    out_snap->rev_row_ptr.assign(static_cast<size_t>(n) + 1u, 0u);
+    const uint32_t* const f_rp = out_snap->fwd_row_ptr.data();
+    const uint32_t* const f_to = out_snap->fwd_to.data();
+    const int64_t*  const f_co = build_weighted ? out_snap->fwd_cost.data() : nullptr;
+
+    for (size_t ei = 0u; ei < total_e; ++ei) {
+        ++out_snap->rev_row_ptr[static_cast<size_t>(f_to[ei]) + 1u];
+    }
+    for (int32_t u = 0; u < n; ++u) {
+        out_snap->rev_row_ptr[static_cast<size_t>(u) + 1u] += out_snap->rev_row_ptr[static_cast<size_t>(u)];
+    }
+
+    out_snap->rev_from.resize(total_e);
+    if (build_weighted) {
+        out_snap->rev_cost.resize(total_e);
+    } else {
+        out_snap->rev_cost.clear();
+        out_snap->rev_cost.shrink_to_fit();
+    }
+
+    std::vector<uint32_t> rev_wpos = out_snap->rev_row_ptr;
+    uint32_t* const r_fr = out_snap->rev_from.data();
+    int64_t*  const r_co = build_weighted ? out_snap->rev_cost.data() : nullptr;
+
+    for (int32_t u = 0; u < n; ++u) {
+        const uint32_t eb = f_rp[u];
+        const uint32_t ee = f_rp[u + 1];
+        for (uint32_t ei = eb; ei < ee; ++ei) {
+            const uint32_t v   = f_to[ei];
+            const uint32_t pos = rev_wpos[v]++;
+            r_fr[pos] = static_cast<uint32_t>(u);
+            if (build_weighted) {
+                r_co[pos] = f_co[ei];
             }
         }
     }
@@ -514,302 +1202,142 @@ bool build_country_portal_snapshot(
     return true;
 }
 
-static inline AiPortalDist read_sys_to_portal_time(
-    const GalaxyPortalGraph&     graph,
-    const CountryPortalSnapshot& snap,
-    int32_t                      sys,
-    uint32_t                     pidx,
-    const AiPortalDist*          sys_row_or_null)
-{
-    const int32_t gidx = snap.portal_gidx[pidx];
-    if (gidx >= 0 && sys_row_or_null) {
-        return sys_row_or_null[static_cast<size_t>(gidx)];
-    }
-    return graph.hyperlane_time(sys, snap.portal_sys[pidx]);
-}
-
-static inline uint16_t read_sys_to_portal_hop(
-    const GalaxyPortalGraph&     graph,
-    const CountryPortalSnapshot& snap,
-    int32_t                      sys,
-    uint32_t                     pidx,
-    const uint16_t*              sys_row_or_null)
-{
-    const int32_t gidx = snap.portal_gidx[pidx];
-    if (gidx >= 0 && sys_row_or_null) {
-        return sys_row_or_null[static_cast<size_t>(gidx)];
-    }
-    return graph.hyperlane_hop(sys, snap.portal_sys[pidx]);
-}
-
 AiDistResult query_portal_weighted(
-    const GalaxyPortalGraph&     graph,
-    const CountryPortalSnapshot& snap,
+    const GalaxyHyperlaneGraph&  graph,
+    const CountryBypassSnapshot& snap,
     int32_t                      src_sys,
     int32_t                      dst_sys,
     AiThreadCache*               tls_cache,
     uint64_t                     tls_cache_gen)
 {
+    (void)graph;
+    const int32_t n = snap.num_nodes;
+    if (snap.unsupported || !snap.has_time || src_sys < 0 || src_sys >= n || dst_sys < 0 || dst_sys >= n) {
+        return { ai_rva::kUnreachableDist, ai_rva::kUnreachableHops, 0u, 0u };
+    }
     if (src_sys == dst_sys) {
         return { 0LL, 0u, 0u, 0u };
     }
 
-    const AiPortalDist direct = graph.hyperlane_time(src_sys, dst_sys);
-    int64_t  best_d = direct.dist;
-    uint32_t best_h = direct.hops;
-
-    const uint32_t k = snap.k;
-    if (k == 0u || !snap.has_time) {
-        if (best_d >= ai_rva::kInfDist || best_h >= ai_rva::kUnreachableHops) {
-            return { ai_rva::kUnreachableDist, ai_rva::kUnreachableHops, 0u, 0u };
-        }
-        return { best_d, static_cast<uint16_t>(best_h), 0u, 0u };
+    if (!tls_cache) {
+        AiBidirScratch local_sc;
+        return run_bidir_weighted(snap, src_sys, dst_sys, local_sc);
     }
 
-    const uint32_t g_cnt = graph.num_global_portals;
-    const AiPortalDist* src_row = (g_cnt > 0u)
-        ? &graph.sys_to_portal_time[static_cast<size_t>(src_sys) * static_cast<size_t>(g_cnt)]
-        : nullptr;
+    AiQueryScratch* const sc = ensure_query_scratch(tls_cache);
+    const uint64_t suid = snap.snap_uid;
+    const uint64_t qseq = ++tls_cache->query_clock;
 
-    // Look up or populate per-thread `to_dst[0..k-1]` cache slot (zero locks!)
-    AiDstCacheSlot* slot = nullptr;
-    if (tls_cache) {
-        for (size_t s = 0u; s < AiThreadCache::kSlots; ++s) {
-            AiDstCacheSlot& cand = tls_cache->slots[s];
-            if (cand.snap == &snap && cand.gen == tls_cache_gen && cand.dst == dst_sys && cand.mode == 0u) {
-                slot = &cand;
+    // 1. Check 8-slot Resumable Cache for matching Forward (anchor == src) or Reverse (anchor == dst)
+    for (size_t s = 0u; s < AiThreadCache::kResumableSlots; ++s) {
+        AiResumableSlotMeta& m = tls_cache->slots[s];
+        if (m.snap == &snap && m.snap_uid == suid && m.tls_gen == tls_cache_gen && m.mode == 0u) {
+            if (m.dir == 0u && m.anchor == src_sys) {
+                m.lru_tick = ++tls_cache->lru_clock;
                 ++tls_cache->dst_cache_hits;
-                break;
+                return query_resumable_weighted_slot(snap, sc->slots[s], 0u, dst_sys);
             }
-        }
-        if (!slot) {
-            ++tls_cache->dst_cache_misses;
-            slot = &tls_cache->slots[(tls_cache->next_evict++) & (AiThreadCache::kSlots - 1u)];
-            const AiPortalDist* dst_row = (g_cnt > 0u)
-                ? &graph.sys_to_portal_time[static_cast<size_t>(dst_sys) * static_cast<size_t>(g_cnt)]
-                : nullptr;
-
-            // Compact reachable exit portals j
-            uint32_t act_j[kAiMaxPortalSystems];
-            int64_t  act_d[kAiMaxPortalSystems];
-            uint32_t act_h[kAiMaxPortalSystems];
-            uint32_t m = 0u;
-            for (uint32_t j = 0u; j < k; ++j) {
-                const AiPortalDist dj = read_sys_to_portal_time(graph, snap, dst_sys, j, dst_row);
-                if (dj.dist < ai_rva::kInfDist) {
-                    act_j[m] = j;
-                    act_d[m] = dj.dist;
-                    act_h[m] = dj.hops;
-                    ++m;
-                }
-            }
-
-            const AiPortalDist* dp_t = snap.dp_time.data();
-            for (uint32_t i = 0u; i < k; ++i) {
-                int64_t  md = ai_rva::kInfDist;
-                uint32_t mh = ai_rva::kUnreachableHops;
-                const AiPortalDist* row_i = &dp_t[static_cast<size_t>(i) * k];
-                for (uint32_t a = 0u; a < m; ++a) {
-                    const uint32_t j = act_j[a];
-                    const int64_t dij = row_i[j].dist;
-                    if (dij >= ai_rva::kInfDist) continue;
-                    const int64_t  cd = dij + act_d[a];
-                    const uint32_t ch = row_i[j].hops + act_h[a];
-                    if (lex_less(cd, ch, md, mh)) {
-                        md = cd;
-                        mh = ch;
-                    }
-                }
-                slot->dist[i] = md;
-                slot->hops[i] = (mh < ai_rva::kUnreachableHops) ? static_cast<uint16_t>(mh) : ai_rva::kUnreachableHops;
-            }
-            slot->snap = &snap;
-            slot->gen  = tls_cache_gen;
-            slot->dst  = dst_sys;
-            slot->k    = k;
-            slot->mode = 0u;
-        }
-
-        // O(k) contiguous scan combining src -> p_i + to_dst[i]
-        const int64_t*  td = slot->dist;
-        const uint16_t* th = slot->hops;
-        for (uint32_t i = 0u; i < k; ++i) {
-            const int64_t ti = td[i];
-            if (ti >= ai_rva::kInfDist || ti > best_d) continue;
-            const AiPortalDist si = read_sys_to_portal_time(graph, snap, src_sys, i, src_row);
-            if (si.dist >= ai_rva::kInfDist || si.dist > best_d) continue;
-            const int64_t  cd = si.dist + ti;
-            const uint32_t ch = si.hops + static_cast<uint32_t>(th[i]);
-            if (lex_less(cd, ch, best_d, best_h)) {
-                best_d = cd;
-                best_h = ch;
-            }
-        }
-    } else {
-        // Fallback path when TLS slot unavailable: direct stack O(k^2) with early pruning
-        const AiPortalDist* dst_row = (g_cnt > 0u)
-            ? &graph.sys_to_portal_time[static_cast<size_t>(dst_sys) * static_cast<size_t>(g_cnt)]
-            : nullptr;
-        uint32_t act_j[kAiMaxPortalSystems];
-        int64_t  act_d[kAiMaxPortalSystems];
-        uint32_t act_h[kAiMaxPortalSystems];
-        uint32_t m = 0u;
-        for (uint32_t j = 0u; j < k; ++j) {
-            const AiPortalDist dj = read_sys_to_portal_time(graph, snap, dst_sys, j, dst_row);
-            if (dj.dist < ai_rva::kInfDist && dj.dist <= best_d) {
-                act_j[m] = j;
-                act_d[m] = dj.dist;
-                act_h[m] = dj.hops;
-                ++m;
-            }
-        }
-        const AiPortalDist* dp_t = snap.dp_time.data();
-        for (uint32_t i = 0u; i < k; ++i) {
-            const AiPortalDist si = read_sys_to_portal_time(graph, snap, src_sys, i, src_row);
-            if (si.dist >= ai_rva::kInfDist || si.dist > best_d) continue;
-            const AiPortalDist* row_i = &dp_t[static_cast<size_t>(i) * k];
-            for (uint32_t a = 0u; a < m; ++a) {
-                const uint32_t j = act_j[a];
-                const int64_t dij = row_i[j].dist;
-                if (dij >= ai_rva::kInfDist) continue;
-                const int64_t  cd = si.dist + dij + act_d[a];
-                const uint32_t ch = si.hops + row_i[j].hops + act_h[a];
-                if (lex_less(cd, ch, best_d, best_h)) {
-                    best_d = cd;
-                    best_h = ch;
-                }
+            if (m.dir == 1u && m.anchor == dst_sys) {
+                m.lru_tick = ++tls_cache->lru_clock;
+                ++tls_cache->dst_cache_hits;
+                return query_resumable_weighted_slot(snap, sc->slots[s], 1u, src_sys);
             }
         }
     }
 
-    if (best_d >= ai_rva::kInfDist || best_h >= ai_rva::kUnreachableHops) {
-        return { ai_rva::kUnreachableDist, ai_rva::kUnreachableHops, 0u, 0u };
+    ++tls_cache->dst_cache_misses;
+
+    // 2. Check 32-entry recent-anchor tag filters -> 2nd touch within recent window promotes to Resumable Cache!
+    if (lookup_recent_tag(tls_cache->recent_src, suid, tls_cache_gen, qseq, src_sys, 0u, 0u)) {
+        const size_t ev = pick_resumable_evict_slot(tls_cache, tls_cache_gen);
+        init_resumable_weighted_slot(
+            tls_cache->slots[ev], sc->slots[ev], snap, tls_cache_gen, ++tls_cache->lru_clock, src_sys, 0u);
+        ++tls_cache->queries_resumable_promoted;
+        return query_resumable_weighted_slot(snap, sc->slots[ev], 0u, dst_sys);
     }
-    return { best_d, static_cast<uint16_t>(best_h), 0u, 0u };
+    if (lookup_recent_tag(tls_cache->recent_dst, suid, tls_cache_gen, qseq, dst_sys, 0u, 1u)) {
+        insert_recent_tag(tls_cache->recent_src, tls_cache->recent_src_hand, suid, tls_cache_gen, qseq, src_sys, 0u, 0u);
+        const size_t ev = pick_resumable_evict_slot(tls_cache, tls_cache_gen);
+        init_resumable_weighted_slot(
+            tls_cache->slots[ev], sc->slots[ev], snap, tls_cache_gen, ++tls_cache->lru_clock, dst_sys, 1u);
+        ++tls_cache->queries_resumable_promoted;
+        return query_resumable_weighted_slot(snap, sc->slots[ev], 1u, src_sys);
+    }
+
+    // 3. Cold 1st touch: record anchors in 32-entry tag filters & run Bidirectional 4-ary Heap Dijkstra!
+    insert_recent_tag(tls_cache->recent_src, tls_cache->recent_src_hand, suid, tls_cache_gen, qseq, src_sys, 0u, 0u);
+    insert_recent_tag(tls_cache->recent_dst, tls_cache->recent_dst_hand, suid, tls_cache_gen, qseq, dst_sys, 0u, 1u);
+    ++tls_cache->queries_bidir_cold;
+    return run_bidir_weighted(snap, src_sys, dst_sys, sc->bidir);
 }
 
 AiDistResult query_portal_hops(
-    const GalaxyPortalGraph&     graph,
-    const CountryPortalSnapshot& snap,
+    const GalaxyHyperlaneGraph&  graph,
+    const CountryBypassSnapshot& snap,
     int32_t                      src_sys,
     int32_t                      dst_sys,
     AiThreadCache*               tls_cache,
     uint64_t                     tls_cache_gen)
 {
+    (void)graph;
+    const int32_t n = snap.num_nodes;
+    if (snap.unsupported || src_sys < 0 || src_sys >= n || dst_sys < 0 || dst_sys >= n) {
+        return { ai_rva::kUnreachableDist, ai_rva::kUnreachableHops, 0u, 0u };
+    }
     if (src_sys == dst_sys) {
         return { 0LL, 0u, 0u, 0u };
     }
 
-    uint32_t best_h = static_cast<uint32_t>(graph.hyperlane_hop(src_sys, dst_sys));
-    const uint32_t k = snap.k;
-    if (k == 0u) {
-        if (best_h >= ai_rva::kUnreachableHops) {
-            return { ai_rva::kUnreachableDist, ai_rva::kUnreachableHops, 0u, 0u };
-        }
-        return { static_cast<int64_t>(best_h) * ai_rva::kFixedOne, static_cast<uint16_t>(best_h), 0u, 0u };
+    if (!tls_cache) {
+        AiBidirScratch local_sc;
+        return run_bidir_hops(snap, src_sys, dst_sys, local_sc);
     }
 
-    const uint32_t g_cnt = graph.num_global_portals;
-    const uint16_t* src_row = (g_cnt > 0u)
-        ? &graph.sys_to_portal_hop[static_cast<size_t>(src_sys) * static_cast<size_t>(g_cnt)]
-        : nullptr;
+    AiQueryScratch* const sc = ensure_query_scratch(tls_cache);
+    const uint64_t suid = snap.snap_uid;
+    const uint64_t qseq = ++tls_cache->query_clock;
 
-    AiDstCacheSlot* slot = nullptr;
-    if (tls_cache) {
-        for (size_t s = 0u; s < AiThreadCache::kSlots; ++s) {
-            AiDstCacheSlot& cand = tls_cache->slots[s];
-            if (cand.snap == &snap && cand.gen == tls_cache_gen && cand.dst == dst_sys && cand.mode == 1u) {
-                slot = &cand;
+    // 1. Check 8-slot Resumable BFS Cache for matching Forward (src) or Reverse (dst)
+    for (size_t s = 0u; s < AiThreadCache::kResumableSlots; ++s) {
+        AiResumableSlotMeta& m = tls_cache->slots[s];
+        if (m.snap == &snap && m.snap_uid == suid && m.tls_gen == tls_cache_gen && m.mode == 1u) {
+            if (m.dir == 0u && m.anchor == src_sys) {
+                m.lru_tick = ++tls_cache->lru_clock;
                 ++tls_cache->dst_cache_hits;
-                break;
+                return query_resumable_hops_slot(snap, sc->slots[s], 0u, dst_sys);
             }
-        }
-        if (!slot) {
-            ++tls_cache->dst_cache_misses;
-            slot = &tls_cache->slots[(tls_cache->next_evict++) & (AiThreadCache::kSlots - 1u)];
-            const uint16_t* dst_row = (g_cnt > 0u)
-                ? &graph.sys_to_portal_hop[static_cast<size_t>(dst_sys) * static_cast<size_t>(g_cnt)]
-                : nullptr;
-
-            uint32_t act_j[kAiMaxPortalSystems];
-            uint32_t act_h[kAiMaxPortalSystems];
-            uint32_t m = 0u;
-            for (uint32_t j = 0u; j < k; ++j) {
-                const uint16_t hj = read_sys_to_portal_hop(graph, snap, dst_sys, j, dst_row);
-                if (hj < ai_rva::kUnreachableHops) {
-                    act_j[m] = j;
-                    act_h[m] = hj;
-                    ++m;
-                }
-            }
-
-            const uint16_t* dp_h = snap.dp_hop.data();
-            for (uint32_t i = 0u; i < k; ++i) {
-                uint32_t mh = ai_rva::kUnreachableHops;
-                const uint16_t* row_i = &dp_h[static_cast<size_t>(i) * k];
-                for (uint32_t a = 0u; a < m; ++a) {
-                    const uint16_t hij = row_i[act_j[a]];
-                    if (hij >= ai_rva::kUnreachableHops) continue;
-                    const uint32_t ch = static_cast<uint32_t>(hij) + act_h[a];
-                    if (ch < mh) {
-                        mh = ch;
-                    }
-                }
-                slot->hops[i] = (mh < ai_rva::kUnreachableHops) ? static_cast<uint16_t>(mh) : ai_rva::kUnreachableHops;
-            }
-            slot->snap = &snap;
-            slot->gen  = tls_cache_gen;
-            slot->dst  = dst_sys;
-            slot->k    = k;
-            slot->mode = 1u;
-        }
-
-        const uint16_t* th = slot->hops;
-        for (uint32_t i = 0u; i < k; ++i) {
-            const uint32_t ti = static_cast<uint32_t>(th[i]);
-            if (ti >= best_h) continue;
-            const uint16_t si = read_sys_to_portal_hop(graph, snap, src_sys, i, src_row);
-            if (si >= ai_rva::kUnreachableHops) continue;
-            const uint32_t ch = static_cast<uint32_t>(si) + ti;
-            if (ch < best_h) {
-                best_h = ch;
-            }
-        }
-    } else {
-        const uint16_t* dst_row = (g_cnt > 0u)
-            ? &graph.sys_to_portal_hop[static_cast<size_t>(dst_sys) * static_cast<size_t>(g_cnt)]
-            : nullptr;
-        uint32_t act_j[kAiMaxPortalSystems];
-        uint32_t act_h[kAiMaxPortalSystems];
-        uint32_t m = 0u;
-        for (uint32_t j = 0u; j < k; ++j) {
-            const uint16_t hj = read_sys_to_portal_hop(graph, snap, dst_sys, j, dst_row);
-            if (hj < best_h) {
-                act_j[m] = j;
-                act_h[m] = hj;
-                ++m;
-            }
-        }
-        const uint16_t* dp_h = snap.dp_hop.data();
-        for (uint32_t i = 0u; i < k; ++i) {
-            const uint16_t si = read_sys_to_portal_hop(graph, snap, src_sys, i, src_row);
-            if (si >= best_h) continue;
-            const uint16_t* row_i = &dp_h[static_cast<size_t>(i) * k];
-            for (uint32_t a = 0u; a < m; ++a) {
-                const uint16_t hij = row_i[act_j[a]];
-                if (hij >= ai_rva::kUnreachableHops) continue;
-                const uint32_t ch = static_cast<uint32_t>(si) + static_cast<uint32_t>(hij) + act_h[a];
-                if (ch < best_h) {
-                    best_h = ch;
-                }
+            if (m.dir == 1u && m.anchor == dst_sys) {
+                m.lru_tick = ++tls_cache->lru_clock;
+                ++tls_cache->dst_cache_hits;
+                return query_resumable_hops_slot(snap, sc->slots[s], 1u, src_sys);
             }
         }
     }
 
-    if (best_h >= ai_rva::kUnreachableHops) {
-        return { ai_rva::kUnreachableDist, ai_rva::kUnreachableHops, 0u, 0u };
+    ++tls_cache->dst_cache_misses;
+
+    // 2. Check 32-entry recent-anchor tag filters -> 2nd touch within recent window promotes to Resumable BFS Cache!
+    if (lookup_recent_tag(tls_cache->recent_src, suid, tls_cache_gen, qseq, src_sys, 1u, 0u)) {
+        const size_t ev = pick_resumable_evict_slot(tls_cache, tls_cache_gen);
+        init_resumable_hops_slot(
+            tls_cache->slots[ev], sc->slots[ev], snap, tls_cache_gen, ++tls_cache->lru_clock, src_sys, 0u);
+        ++tls_cache->queries_resumable_promoted;
+        return query_resumable_hops_slot(snap, sc->slots[ev], 0u, dst_sys);
     }
-    return { static_cast<int64_t>(best_h) * ai_rva::kFixedOne, static_cast<uint16_t>(best_h), 0u, 0u };
+    if (lookup_recent_tag(tls_cache->recent_dst, suid, tls_cache_gen, qseq, dst_sys, 1u, 1u)) {
+        insert_recent_tag(tls_cache->recent_src, tls_cache->recent_src_hand, suid, tls_cache_gen, qseq, src_sys, 1u, 0u);
+        const size_t ev = pick_resumable_evict_slot(tls_cache, tls_cache_gen);
+        init_resumable_hops_slot(
+            tls_cache->slots[ev], sc->slots[ev], snap, tls_cache_gen, ++tls_cache->lru_clock, dst_sys, 1u);
+        ++tls_cache->queries_resumable_promoted;
+        return query_resumable_hops_slot(snap, sc->slots[ev], 1u, src_sys);
+    }
+
+    // 3. Cold 1st touch: record anchors & run unweighted Bidirectional Level-BFS!
+    insert_recent_tag(tls_cache->recent_src, tls_cache->recent_src_hand, suid, tls_cache_gen, qseq, src_sys, 1u, 0u);
+    insert_recent_tag(tls_cache->recent_dst, tls_cache->recent_dst_hand, suid, tls_cache_gen, qseq, dst_sys, 1u, 1u);
+    ++tls_cache->queries_bidir_cold;
+    return run_bidir_hops(snap, src_sys, dst_sys, sc->bidir);
 }
 
 void compute_lpt_order(const uint64_t* weights, int32_t count, int32_t* out_order) {
@@ -828,6 +1356,30 @@ void compute_lpt_order(const uint64_t* weights, int32_t count, int32_t* out_orde
         }
         return a < b;
     });
+}
+
+void compute_tpt1_interactive_order(
+    const uint64_t* weights,
+    int32_t         count,
+    int32_t         lead_light,
+    int32_t*        out_order)
+{
+    compute_lpt_order(weights, count, out_order);
+    if (!weights || !out_order || count <= 2 || lead_light <= 0) {
+        return;
+    }
+    const int32_t k = (lead_light < count - 1) ? lead_light : (count - 1);
+    // Rotate the `k` lightest items from the tail [count - k .. count - 1] (lightest first)
+    // to the front [0 .. k - 1], preserving descending LPT across [k .. count - 1].
+    int32_t light_buf[8];
+    const int32_t clamped_k = (k <= 8) ? k : 8;
+    for (int32_t i = 0; i < clamped_k; ++i) {
+        light_buf[i] = out_order[count - 1 - i];
+    }
+    std::memmove(out_order + clamped_k, out_order, static_cast<size_t>(count - clamped_k) * sizeof(int32_t));
+    for (int32_t i = 0; i < clamped_k; ++i) {
+        out_order[i] = light_buf[i];
+    }
 }
 
 uint64_t parse_ai_verify_limit(const wchar_t* value) {
@@ -869,12 +1421,43 @@ using AiParallelTptNFn       = void(__fastcall*)(void** arr_ptr, int32_t begin, 
 using AiParallelTpt1Fn       = void(__fastcall*)(void* pfor_ctx, void** arr_ptr);
 using DiploParallelChunkFn   = void(__fastcall*)(void* ctx, void* range);
 
+// Verified 32-byte stack descriptor passed to 0x00c9a6e0 (`ParallelFor_Tpt1`) from 0x00c9a51c..0x00c9a5bd:
+//   +0x00: CPdxTaskPool* task_pool  ([pool + 0x6c8] == normal_worker_count)
+//   +0x08: int32_t       prio       (1 = Normal)
+//   +0x0c: int32_t       begin      (0)
+//   +0x10: int32_t       end        (country count)
+//   +0x14: int32_t       max_tasks  (vanilla sets normal_worker_count + 1)
+//   +0x18: int32_t       grain_size (1)
+//   +0x1c: int32_t       mode       (3)
+struct AiParallelForCtx32 {
+    void*   task_pool;
+    int32_t prio;
+    int32_t begin;
+    int32_t end;
+    int32_t max_tasks;
+    int32_t grain_size;
+    int32_t mode;
+};
+static_assert(sizeof(AiParallelForCtx32) == 32, "AiParallelForCtx32 must be 32 bytes");
+
+struct SharedSnapshotPoolEntry {
+    uint64_t                                     graph_epoch  = 0;
+    uint64_t                                     bypass_hash  = 0;
+    bool                                         allow_always = false;
+    std::vector<uint32_t>                        sorted_ub;
+    std::shared_ptr<const CountryBypassSnapshot> snap;
+};
+
 #pragma warning(push)
 #pragma warning(disable: 4324)
 struct alignas(64) CountryPortalSlot {
-    SRWLOCK                              lock           = SRWLOCK_INIT;
-    std::atomic<CountryPortalSnapshot*>  snap_standard  { nullptr };
-    std::atomic<CountryPortalSnapshot*>  snap_always_bp { nullptr };
+    SRWLOCK                                      lock            = SRWLOCK_INIT;
+    std::atomic<const CountryBypassSnapshot*>    snap_standard   { nullptr };
+    std::atomic<const CountryBypassSnapshot*>    snap_always_bp  { nullptr };
+    std::atomic<uint64_t>                        tick_gen_std    { 0u };
+    std::atomic<uint64_t>                        tick_gen_always { 0u };
+    std::shared_ptr<const CountryBypassSnapshot> owned_standard;
+    std::shared_ptr<const CountryBypassSnapshot> owned_always_bp;
 };
 
 struct AiRuntimeState {
@@ -897,28 +1480,36 @@ struct AiRuntimeState {
     AiThreadCache* threads      = nullptr;
 
     // Topology & immutable snapshot lifecycle
-    std::atomic<uint64_t>           topology_epoch   { 1u };
-    std::atomic<uint64_t>           ai_tick_gen      { 0u };
-    std::atomic<uint32_t>           in_update_ai     { 0u };
-    std::atomic<uint64_t>           tls_cache_gen    { 1u };
-    std::atomic<GalaxyPortalGraph*> active_graph     { nullptr };
-    SRWLOCK                         graph_build_lock = SRWLOCK_INIT;
+    std::atomic<uint64_t>              topology_epoch   { 1u };
+    std::atomic<uint64_t>              ai_tick_gen      { 0u };
+    std::atomic<uint32_t>              in_update_ai     { 0u };
+    std::atomic<uint64_t>              tls_cache_gen    { 1u };
+    std::atomic<GalaxyHyperlaneGraph*> active_graph     { nullptr };
+    SRWLOCK                            graph_build_lock = SRWLOCK_INIT;
+
+    // Cross-country shared snapshot deduplication pool (62 open-border countries share 1 CSR!)
+    SRWLOCK                              shared_snap_lock  = SRWLOCK_INIT;
+    uint64_t                             shared_pool_epoch = 0;
+    std::vector<SharedSnapshotPoolEntry> shared_snap_pool;
 
     // Retired immutable snapshots freed ONLY at single-threaded UpdateAI entry or shutdown (0 UAF!)
-    SRWLOCK                             retire_lock = SRWLOCK_INIT;
-    std::vector<GalaxyPortalGraph*>     retired_graphs;
-    std::vector<CountryPortalSnapshot*> retired_country_snaps;
+    SRWLOCK                                                   retire_lock = SRWLOCK_INIT;
+    std::vector<GalaxyHyperlaneGraph*>                        retired_graphs;
+    std::vector<std::shared_ptr<const CountryBypassSnapshot>> retired_country_snaps;
 
     CountryPortalSlot country_slots[kMaxCountrySlots];
 
     // Global telemetry (updated on rare slow paths)
-    std::atomic<uint64_t> graph_builds            { 0u };
-    std::atomic<int64_t>  graph_build_qpc_total   { 0 };
-    std::atomic<uint32_t> last_num_nodes          { 0u };
-    std::atomic<uint32_t> last_num_global_portals { 0u };
-    std::atomic<uint64_t> country_matrix_builds   { 0u };
-    std::atomic<uint64_t> lpt_dispatches          { 0u };
-    std::atomic<uint64_t> lpt_countries_sorted    { 0u };
+    std::atomic<uint64_t> graph_builds                { 0u };
+    std::atomic<int64_t>  graph_build_qpc_total       { 0 };
+    std::atomic<uint32_t> last_num_nodes              { 0u };
+    std::atomic<uint32_t> last_num_global_portals     { 0u };
+    std::atomic<uint64_t> country_matrix_builds       { 0u };
+    std::atomic<uint64_t> country_snap_dedup_hits     { 0u };
+    std::atomic<uint64_t> country_snap_unsupported    { 0u };
+    std::atomic<uint64_t> lpt_dispatches              { 0u };
+    std::atomic<uint64_t> lpt_countries_sorted        { 0u };
+    std::atomic<uint64_t> tpt1_worker_only_dispatches { 0u };
 
     // Shadow verification (MTS_AI_VERIFY)
     uint64_t              verify_limit      = 0u;
@@ -939,7 +1530,7 @@ struct AiRuntimeState {
 
 AiRuntimeState g_ai{};
 
-static inline AiThreadCache* get_ai_tls_fast() {
+static inline AiThreadCache* get_ai_tls_fast() noexcept {
     if (g_ai.fast_teb_tls) {
         return reinterpret_cast<AiThreadCache*>(
             __readgsqword(static_cast<unsigned long>(kTebTlsSlotsOffset + g_ai.tls_idx * 8u)));
@@ -953,7 +1544,7 @@ static inline AiThreadCache* get_ai_tls_fast() {
     return tc;
 }
 
-static AiThreadCache* get_or_alloc_ai_tls() {
+static AiThreadCache* get_or_alloc_ai_tls() noexcept {
     AiThreadCache* tc = get_ai_tls_fast();
     if (tc) {
         return tc;
@@ -964,6 +1555,7 @@ static AiThreadCache* get_or_alloc_ai_tls() {
     const DWORD gle = GetLastError();
     const LONG idx = InterlockedIncrement(&g_ai.thread_count) - 1;
     if (idx < 0 || static_cast<uint32_t>(idx) >= kMaxAiThreads) {
+        InterlockedDecrement(&g_ai.thread_count);
         SetLastError(gle);
         return nullptr;
     }
@@ -977,7 +1569,7 @@ static inline const uint8_t* lookup_pool_entity(
     const uint8_t* pool,
     uint32_t       handle,
     size_t         entity_handle_offset,
-    const uint8_t* null_sentinel)
+    const uint8_t* null_sentinel) noexcept
 {
     if (!pool) {
         return nullptr;
@@ -1006,7 +1598,7 @@ static inline bool is_valid_gal_obj_ptr(
     const uint8_t* null_gal,
     const uint8_t* sys_ptr,
     int32_t        num_nodes,
-    int32_t*       out_idx)
+    int32_t*       out_idx) noexcept
 {
     if (!gal_pool || !sys_ptr || sys_ptr == null_gal) {
         return false;
@@ -1057,10 +1649,11 @@ static bool extract_stellaris_hyperlane_input(
     out_input->num_nodes = n;
     out_input->row_ptr.assign(static_cast<size_t>(n) + 1u, 0u);
     out_input->edges.clear();
+    out_input->edges.reserve(static_cast<size_t>(n) * 4u);
     out_input->global_portal_sys.clear();
-    out_input->is_symmetric = false;
+    out_input->is_symmetric = true;
 
-    std::vector<uint8_t> has_portal(static_cast<size_t>(n), 0u);
+    std::vector<uint8_t>   has_portal(static_cast<size_t>(n), 0u);
     std::vector<AiCsrEdge> tmp_edges;
     tmp_edges.reserve(16u);
 
@@ -1084,9 +1677,9 @@ static bool extract_stellaris_hyperlane_input(
             }
             tmp_edges.clear();
             for (int32_t i = 0; i < hcnt; ++i) {
-                const uint8_t* eptr   = hdata + static_cast<size_t>(i) * ai_rva::kHyperlaneStride;
-                const uint32_t th     = *reinterpret_cast<const uint32_t*>(eptr + ai_rva::kHyperlaneTargetOffset);
-                const uint32_t tidx   = th & 0x00FFFFFFu;
+                const uint8_t* eptr = hdata + static_cast<size_t>(i) * ai_rva::kHyperlaneStride;
+                const uint32_t th   = *reinterpret_cast<const uint32_t*>(eptr + ai_rva::kHyperlaneTargetOffset);
+                const uint32_t tidx = th & 0x00FFFFFFu;
                 if (tidx >= static_cast<uint32_t>(n) || tidx == static_cast<uint32_t>(u)) {
                     continue;
                 }
@@ -1112,11 +1705,14 @@ static bool extract_stellaris_hyperlane_input(
                         tmp_edges[wpos++] = tmp_edges[r];
                     }
                 }
-                out_input->edges.insert(out_input->edges.end(), tmp_edges.begin(), tmp_edges.begin() + static_cast<ptrdiff_t>(wpos));
+                out_input->edges.insert(
+                    out_input->edges.end(),
+                    tmp_edges.begin(),
+                    tmp_edges.begin() + static_cast<ptrdiff_t>(wpos));
             }
         }
 
-        // Collect portal systems (any system with >= 1 bypass or connected bypass destination)
+        // Collect portal systems (any system with >= 1 bypass or connected bypass destination — no 512 cap!)
         const int32_t bcnt = *reinterpret_cast<const int32_t*>(sys + ai_rva::kGalObjBpCntOffset);
         if (bcnt > 0) {
             has_portal[static_cast<size_t>(u)] = 1u;
@@ -1125,7 +1721,7 @@ static bool extract_stellaris_hyperlane_input(
                 for (int32_t bi = 0; bi < bcnt; ++bi) {
                     const uint8_t* bp = lookup_pool_entity(bp_pool, bdata[bi], ai_rva::kBypassHandleOffset, null_bp);
                     if (!bp) continue;
-                    const int32_t ccnt = *reinterpret_cast<const int32_t*>(bp + ai_rva::kBypassConnCntOffset);
+                    const int32_t   ccnt  = *reinterpret_cast<const int32_t*>(bp + ai_rva::kBypassConnCntOffset);
                     const uint32_t* cdata = *reinterpret_cast<const uint32_t* const*>(bp + ai_rva::kBypassConnDataOffset);
                     if (ccnt > 0 && cdata) {
                         for (int32_t ci = 0; ci < ccnt; ++ci) {
@@ -1144,36 +1740,6 @@ static bool extract_stellaris_hyperlane_input(
     }
     out_input->row_ptr[static_cast<size_t>(n)] = static_cast<uint32_t>(out_input->edges.size());
 
-    // Verify exact hyperlane symmetry (required for upper-triangular H_time/H_hop storage)
-    for (int32_t u = 0; u < n; ++u) {
-        const uint32_t eb = out_input->row_ptr[static_cast<size_t>(u)];
-        const uint32_t ee = out_input->row_ptr[static_cast<size_t>(u) + 1u];
-        for (uint32_t ei = eb; ei < ee; ++ei) {
-            const uint32_t v = out_input->edges[ei].to;
-            const int64_t  c = out_input->edges[ei].cost;
-            const uint32_t vb = out_input->row_ptr[v];
-            const uint32_t ve = out_input->row_ptr[v + 1u];
-            // Sorted by .to -> binary search for reverse edge (v -> u)
-            uint32_t lo = vb;
-            uint32_t hi = ve;
-            bool found = false;
-            while (lo < hi) {
-                const uint32_t mid = lo + ((hi - lo) >> 1u);
-                const uint32_t mt  = out_input->edges[mid].to;
-                if (mt == static_cast<uint32_t>(u)) {
-                    found = (out_input->edges[mid].cost == c);
-                    break;
-                }
-                if (mt < static_cast<uint32_t>(u)) lo = mid + 1u;
-                else hi = mid;
-            }
-            if (!found) {
-                return false;
-            }
-        }
-    }
-
-    out_input->is_symmetric = true;
     for (int32_t u = 0; u < n; ++u) {
         if (has_portal[static_cast<size_t>(u)]) {
             out_input->global_portal_sys.push_back(u);
@@ -1182,15 +1748,15 @@ static bool extract_stellaris_hyperlane_input(
     return true;
 }
 
-static GalaxyPortalGraph* get_or_build_active_graph() {
-    const uint64_t    cur_epoch   = g_ai.topology_epoch.load(std::memory_order_acquire);
-    const auto*       dm_base     = reinterpret_cast<const uint8_t*>(g_ai.exe_base + ai_rva::kGlobalDistMatrix);
-    const void*       cur_dm_data = *reinterpret_cast<const void* const*>(dm_base + 0x08u);
-    const int32_t     cur_dm_size = *reinterpret_cast<const int32_t*>(dm_base + 0x14u);
-    const int64_t     cur_bcost   = *reinterpret_cast<const int64_t*>(g_ai.exe_base + ai_rva::kHyperlaneBaseCostPtr);
-    const int64_t     cur_bspeed  = *reinterpret_cast<const int64_t*>(g_ai.exe_base + ai_rva::kHyperlaneBaseSpeedPtr);
+static GalaxyHyperlaneGraph* get_or_build_active_graph() {
+    const uint64_t cur_epoch   = g_ai.topology_epoch.load(std::memory_order_acquire);
+    const auto*    dm_base     = reinterpret_cast<const uint8_t*>(g_ai.exe_base + ai_rva::kGlobalDistMatrix);
+    const void*    cur_dm_data = *reinterpret_cast<const void* const*>(dm_base + 0x08u);
+    const int32_t  cur_dm_size = *reinterpret_cast<const int32_t*>(dm_base + 0x14u);
+    const int64_t  cur_bcost   = *reinterpret_cast<const int64_t*>(g_ai.exe_base + ai_rva::kHyperlaneBaseCostPtr);
+    const int64_t  cur_bspeed  = *reinterpret_cast<const int64_t*>(g_ai.exe_base + ai_rva::kHyperlaneBaseSpeedPtr);
 
-    GalaxyPortalGraph* g = g_ai.active_graph.load(std::memory_order_acquire);
+    GalaxyHyperlaneGraph* g = g_ai.active_graph.load(std::memory_order_acquire);
     if (g && g->epoch == cur_epoch &&
         g->dist_mat_data == cur_dm_data &&
         g->dist_mat_size == cur_dm_size &&
@@ -1225,22 +1791,21 @@ static GalaxyPortalGraph* get_or_build_active_graph() {
         return nullptr;
     }
 
-    auto* fresh = new GalaxyPortalGraph();
+    auto* fresh = new GalaxyHyperlaneGraph();
     fresh->epoch             = locked_epoch;
     fresh->dist_mat_data     = locked_dm_data;
     fresh->dist_mat_size     = locked_dm_size;
     fresh->base_cost_global  = extracted_cost;
     fresh->base_speed_global = extracted_speed;
 
-    const uint32_t build_threads = (g_ai.physical_cores >= 2u) ? (std::min)(g_ai.physical_cores, 8u) : 1u;
-    if (!build_galaxy_portal_graph(input, build_threads, fresh)) {
+    if (!build_galaxy_hyperlane_graph(input, 1u, fresh)) {
         delete fresh;
         ReleaseSRWLockExclusive(&g_ai.graph_build_lock);
         return nullptr;
     }
 
     const int64_t t1 = read_qpc_i64();
-    GalaxyPortalGraph* prev = g_ai.active_graph.exchange(fresh, std::memory_order_acq_rel);
+    GalaxyHyperlaneGraph* prev = g_ai.active_graph.exchange(fresh, std::memory_order_acq_rel);
     if (prev) {
         AcquireSRWLockExclusive(&g_ai.retire_lock);
         g_ai.retired_graphs.push_back(prev);
@@ -1253,19 +1818,20 @@ static GalaxyPortalGraph* get_or_build_active_graph() {
     g_ai.last_num_global_portals.store(fresh->num_global_portals, std::memory_order_relaxed);
 
     if (g_ai.log_fn) {
-        g_ai.log_fn("OPT_AI: built GalaxyPortalGraph epoch=%llu N=%d G=%u in %.2f ms (%u threads)",
+        g_ai.log_fn("OPT_AI: built sparse GalaxyHyperlaneGraph epoch=%llu N=%d E=%zu G=%u (%.1f KB) in %.3f ms",
                     static_cast<unsigned long long>(locked_epoch),
                     fresh->num_nodes,
+                    fresh->edge_to.size(),
                     fresh->num_global_portals,
-                    qpc_elapsed_ms(t0, t1, g_ai.qpc_freq),
-                    build_threads);
+                    static_cast<double>(fresh->memory_bytes()) / 1024.0,
+                    qpc_elapsed_ms(t0, t1, g_ai.qpc_freq));
     }
 
     ReleaseSRWLockExclusive(&g_ai.graph_build_lock);
     return fresh;
 }
 
-static inline bool sys_contains_bypass(const uint8_t* sys, uint32_t bp_handle) {
+static inline bool sys_contains_bypass(const uint8_t* sys, uint32_t bp_handle) noexcept {
     const int32_t bcnt = *reinterpret_cast<const int32_t*>(sys + ai_rva::kGalObjBpCntOffset);
     if (bcnt <= 0) {
         return false;
@@ -1282,7 +1848,7 @@ static inline bool sys_contains_bypass(const uint8_t* sys, uint32_t bp_handle) {
     return false;
 }
 
-static inline bool sorted_array_contains(const uint32_t* data, int32_t count, uint32_t val) {
+static inline bool sorted_array_contains(const uint32_t* data, int32_t count, uint32_t val) noexcept {
     if (!data || count <= 0) {
         return false;
     }
@@ -1366,10 +1932,26 @@ static uint64_t compute_country_bypass_hash(
     return h;
 }
 
+static void read_country_sorted_usable_bypasses(
+    const uint8_t*         country,
+    std::vector<uint32_t>* out_sorted_ub)
+{
+    out_sorted_ub->clear();
+    const uint32_t* ub_data = *reinterpret_cast<const uint32_t* const*>(country + ai_rva::kCountryUsableBpData);
+    const int32_t   ub_cnt  = *reinterpret_cast<const int32_t*>(country + ai_rva::kCountryUsableBpCnt);
+    if (!ub_data || ub_cnt <= 0) {
+        return;
+    }
+    out_sorted_ub->assign(ub_data, ub_data + ub_cnt);
+    if (!std::is_sorted(out_sorted_ub->begin(), out_sorted_ub->end())) {
+        std::sort(out_sorted_ub->begin(), out_sorted_ub->end());
+    }
+}
+
 static bool extract_country_bypass_edges(
     uintptr_t                          exe_base,
-    const GalaxyPortalGraph&           graph,
-    const uint8_t*                     country,
+    const GalaxyHyperlaneGraph&        graph,
+    const std::vector<uint32_t>&       sorted_ub_vec,
     bool                               allow_always_flag,
     std::vector<AiDirectedBypassEdge>* out_edges)
 {
@@ -1383,22 +1965,14 @@ static bool extract_country_bypass_edges(
         return false;
     }
 
-    const uint32_t* ub_data = *reinterpret_cast<const uint32_t* const*>(country + ai_rva::kCountryUsableBpData);
-    const int32_t   ub_cnt  = *reinterpret_cast<const int32_t*>(country + ai_rva::kCountryUsableBpCnt);
-    if (!ub_data || ub_cnt <= 0) {
+    const int32_t   ub_cnt    = static_cast<int32_t>(sorted_ub_vec.size());
+    const uint32_t* sorted_ub = (ub_cnt > 0) ? sorted_ub_vec.data() : nullptr;
+    if (ub_cnt <= 0 && !allow_always_flag) {
         return true;
     }
 
-    // Confirm usable_bypasses is sorted (vanilla sorts in 0x0082a710); copy+sort only if somehow unsorted
-    const uint32_t* sorted_ub = ub_data;
-    std::vector<uint32_t> local_ub;
-    if (!std::is_sorted(ub_data, ub_data + ub_cnt)) {
-        local_ub.assign(ub_data, ub_data + ub_cnt);
-        std::sort(local_ub.begin(), local_ub.end());
-        sorted_ub = local_ub.data();
-    }
-
     const int32_t n = graph.num_nodes;
+    out_edges->reserve(static_cast<size_t>((std::max)(ub_cnt, 16)) * 4u);
 
     auto emit_from_src_bp = [&](uint32_t src_bph, bool force_always) {
         const uint8_t* src_bp = lookup_pool_entity(bp_pool, src_bph, ai_rva::kBypassHandleOffset, null_bp);
@@ -1410,7 +1984,7 @@ static bool extract_country_bypass_edges(
         const uint8_t* src_sys = lookup_pool_entity(gal_pool, src_sys_h, ai_rva::kGalObjHandleOffset, null_gal);
         if (!src_sys || !sys_contains_bypass(src_sys, src_bph)) return;
 
-        const int32_t ccnt = *reinterpret_cast<const int32_t*>(src_bp + ai_rva::kBypassConnCntOffset);
+        const int32_t   ccnt  = *reinterpret_cast<const int32_t*>(src_bp + ai_rva::kBypassConnCntOffset);
         const uint32_t* cdata = *reinterpret_cast<const uint32_t* const*>(src_bp + ai_rva::kBypassConnDataOffset);
         if (ccnt <= 0 || !cdata) return;
 
@@ -1471,10 +2045,10 @@ static bool extract_country_bypass_edges(
     return true;
 }
 
-static CountryPortalSnapshot* get_or_build_country_snapshot(
-    const GalaxyPortalGraph& graph,
-    const uint8_t*           country,
-    bool                     allow_always_flag)
+static const CountryBypassSnapshot* get_or_build_country_snapshot(
+    const GalaxyHyperlaneGraph& graph,
+    const uint8_t*              country,
+    bool                        allow_always_flag)
 {
     const uint32_t cid = *reinterpret_cast<const uint32_t*>(country + ai_rva::kCountryHandleOffset) & 0x00FFFFFFu;
     if (cid >= kMaxCountrySlots) {
@@ -1483,63 +2057,142 @@ static CountryPortalSnapshot* get_or_build_country_snapshot(
 
     CountryPortalSlot& slot = g_ai.country_slots[cid];
     auto& atomic_ptr = allow_always_flag ? slot.snap_always_bp : slot.snap_standard;
+    auto& slot_tgen  = allow_always_flag ? slot.tick_gen_always : slot.tick_gen_std;
 
-    const bool     in_ai     = (g_ai.in_update_ai.load(std::memory_order_acquire) != 0u);
-    const uint64_t cur_tgen  = in_ai ? g_ai.ai_tick_gen.load(std::memory_order_acquire) : 0u;
+    const bool     in_ai    = (g_ai.in_update_ai.load(std::memory_order_acquire) != 0u);
+    const uint64_t cur_tgen = in_ai ? g_ai.ai_tick_gen.load(std::memory_order_acquire) : 0u;
 
-    // Ultra-fast path inside UpdateAI (game state frozen -> 0 locks, 0 hashing!)
-    CountryPortalSnapshot* cur = atomic_ptr.load(std::memory_order_acquire);
+    // 1. Ultra-fast path inside UpdateAI (per-country tick_gen -> 0 locks, 0 hashing, ~1 ns!)
+    const CountryBypassSnapshot* cur = atomic_ptr.load(std::memory_order_acquire);
     if (cur && cur->graph_epoch == graph.epoch && in_ai &&
-        cur->ai_tick_gen.load(std::memory_order_relaxed) == cur_tgen) {
+        slot_tgen.load(std::memory_order_relaxed) == cur_tgen) {
         return cur;
     }
 
-    // Validate bypass hash (once per country per UpdateAI tick, or per call outside UpdateAI)
+    // 2. Validate bypass hash (once per country per UpdateAI tick, or per call outside UpdateAI)
     const uint64_t bhash = compute_country_bypass_hash(g_ai.exe_base, graph.epoch, country, allow_always_flag);
     if (cur && cur->graph_epoch == graph.epoch && cur->bypass_hash == bhash) {
         if (in_ai) {
-            cur->ai_tick_gen.store(cur_tgen, std::memory_order_relaxed);
+            slot_tgen.store(cur_tgen, std::memory_order_relaxed);
         }
         return cur;
     }
 
-    // Slow path (only when country's usable bypasses changed!): rebuild k x k portal matrix
+    // 3. Slow path: acquire per-country SRWLock, check cross-country shared snapshot pool, or build CSR
     AcquireSRWLockExclusive(&slot.lock);
     cur = atomic_ptr.load(std::memory_order_acquire);
     if (cur && cur->graph_epoch == graph.epoch && cur->bypass_hash == bhash) {
         if (in_ai) {
-            cur->ai_tick_gen.store(cur_tgen, std::memory_order_relaxed);
+            slot_tgen.store(cur_tgen, std::memory_order_relaxed);
         }
         ReleaseSRWLockExclusive(&slot.lock);
         return cur;
     }
 
-    std::vector<AiDirectedBypassEdge> edges;
-    if (!extract_country_bypass_edges(g_ai.exe_base, graph, country, allow_always_flag, &edges)) {
-        ReleaseSRWLockExclusive(&slot.lock);
-        return nullptr;
+    std::vector<uint32_t> sorted_ub;
+    read_country_sorted_usable_bypasses(country, &sorted_ub);
+
+    std::shared_ptr<const CountryBypassSnapshot> chosen;
+    bool dedup_hit = false;
+
+    AcquireSRWLockExclusive(&g_ai.shared_snap_lock);
+    if (g_ai.shared_pool_epoch != graph.epoch) {
+        if (!g_ai.shared_snap_pool.empty()) {
+            AcquireSRWLockExclusive(&g_ai.retire_lock);
+            for (auto& old_e : g_ai.shared_snap_pool) {
+                if (old_e.snap) {
+                    g_ai.retired_country_snaps.push_back(std::move(old_e.snap));
+                }
+            }
+            ReleaseSRWLockExclusive(&g_ai.retire_lock);
+            g_ai.shared_snap_pool.clear();
+        }
+        g_ai.shared_pool_epoch = graph.epoch;
+    } else {
+        for (const auto& entry : g_ai.shared_snap_pool) {
+            if (entry.bypass_hash == bhash &&
+                entry.allow_always == allow_always_flag &&
+                entry.graph_epoch == graph.epoch &&
+                entry.sorted_ub == sorted_ub) {
+                chosen    = entry.snap;
+                dedup_hit = true;
+                break;
+            }
+        }
+    }
+    ReleaseSRWLockExclusive(&g_ai.shared_snap_lock);
+
+    if (dedup_hit && chosen) {
+        g_ai.country_snap_dedup_hits.fetch_add(1u, std::memory_order_relaxed);
+    } else {
+        auto fresh_mut = std::make_shared<CountryBypassSnapshot>();
+        std::vector<AiDirectedBypassEdge> edges;
+        const bool build_weighted = !allow_always_flag;
+
+        if (!extract_country_bypass_edges(g_ai.exe_base, graph, sorted_ub, allow_always_flag, &edges) ||
+            !build_country_bypass_snapshot(graph, edges, build_weighted, fresh_mut.get()))
+        {
+            // Cache immutable negative sentinel so slot.lock is NEVER re-entered on fallback!
+            fresh_mut->snap_uid    = g_next_snap_uid.fetch_add(1u, std::memory_order_relaxed);
+            fresh_mut->graph_epoch = graph.epoch;
+            fresh_mut->bypass_hash = bhash;
+            fresh_mut->num_nodes   = graph.num_nodes;
+            fresh_mut->unsupported = true;
+            fresh_mut->has_time    = false;
+            g_ai.country_snap_unsupported.fetch_add(1u, std::memory_order_relaxed);
+            chosen = std::move(fresh_mut);
+        } else {
+            fresh_mut->bypass_hash = bhash;
+            g_ai.country_matrix_builds.fetch_add(1u, std::memory_order_relaxed);
+
+            AcquireSRWLockExclusive(&g_ai.shared_snap_lock);
+            if (g_ai.shared_pool_epoch == graph.epoch) {
+                bool raced_existing = false;
+                for (const auto& entry : g_ai.shared_snap_pool) {
+                    if (entry.bypass_hash == bhash &&
+                        entry.allow_always == allow_always_flag &&
+                        entry.graph_epoch == graph.epoch &&
+                        entry.sorted_ub == sorted_ub) {
+                        chosen         = entry.snap;
+                        raced_existing = true;
+                        break;
+                    }
+                }
+                if (!raced_existing) {
+                    chosen = std::move(fresh_mut);
+                    g_ai.shared_snap_pool.push_back({
+                        graph.epoch,
+                        bhash,
+                        allow_always_flag,
+                        std::move(sorted_ub),
+                        chosen
+                    });
+                }
+            } else {
+                chosen = std::move(fresh_mut);
+            }
+            ReleaseSRWLockExclusive(&g_ai.shared_snap_lock);
+        }
     }
 
-    auto* fresh = new CountryPortalSnapshot();
-    const bool build_weighted = !allow_always_flag;
-    if (!build_country_portal_snapshot(graph, edges, build_weighted, fresh)) {
-        delete fresh;
-        ReleaseSRWLockExclusive(&slot.lock);
-        return nullptr;
-    }
-    fresh->bypass_hash = bhash;
-    fresh->ai_tick_gen.store(in_ai ? cur_tgen : 0u, std::memory_order_relaxed);
+    auto& owned_ref = allow_always_flag ? slot.owned_always_bp : slot.owned_standard;
+    std::shared_ptr<const CountryBypassSnapshot> prev_owned = std::move(owned_ref);
+    owned_ref = chosen;
 
-    CountryPortalSnapshot* prev = atomic_ptr.exchange(fresh, std::memory_order_acq_rel);
-    if (prev) {
+    const CountryBypassSnapshot* raw_chosen = chosen.get();
+    atomic_ptr.store(raw_chosen, std::memory_order_release);
+    if (in_ai) {
+        slot_tgen.store(cur_tgen, std::memory_order_relaxed);
+    }
+
+    if (prev_owned) {
         AcquireSRWLockExclusive(&g_ai.retire_lock);
-        g_ai.retired_country_snaps.push_back(prev);
+        g_ai.retired_country_snaps.push_back(std::move(prev_owned));
         ReleaseSRWLockExclusive(&g_ai.retire_lock);
     }
 
-    g_ai.country_matrix_builds.fetch_add(1u, std::memory_order_relaxed);
     ReleaseSRWLockExclusive(&slot.lock);
-    return fresh;
+    return raw_chosen;
 }
 
 static void gc_retired_snapshots_single_threaded() {
@@ -1547,15 +2200,11 @@ static void gc_retired_snapshots_single_threaded() {
     AcquireSRWLockExclusive(&g_ai.retire_lock);
     const bool had_any = !g_ai.retired_graphs.empty() || !g_ai.retired_country_snaps.empty();
     if (had_any) {
-        // Bump TLS cache generation so no thread ever matches a recycled snapshot pointer (zero ABA)
         g_ai.tls_cache_gen.fetch_add(1u, std::memory_order_acq_rel);
-        for (GalaxyPortalGraph* p : g_ai.retired_graphs) {
+        for (GalaxyHyperlaneGraph* p : g_ai.retired_graphs) {
             delete p;
         }
         g_ai.retired_graphs.clear();
-        for (CountryPortalSnapshot* p : g_ai.retired_country_snaps) {
-            delete p;
-        }
         g_ai.retired_country_snaps.clear();
     }
     ReleaseSRWLockExclusive(&g_ai.retire_lock);
@@ -1579,8 +2228,8 @@ static AiDistResult* handle_bypass_dist_query(
         return orig_fn(country_v, out, src_v, dst_v);
     }
 
-    const auto* country = static_cast<const uint8_t*>(country_v);
-    AiThreadCache* tc = get_or_alloc_ai_tls();
+    const auto*    country = static_cast<const uint8_t*>(country_v);
+    AiThreadCache* tc      = get_or_alloc_ai_tls();
 
     // Exact vanilla guard (0x0083c94c / 0x0083cc3c / 0x0083d21c):
     // If country->usable_bypasses.size == 0, immediately return {-100000, 0xFFFF}!
@@ -1591,7 +2240,7 @@ static AiDistResult* handle_bypass_dist_query(
         return out;
     }
 
-    const GalaxyPortalGraph* graph = get_or_build_active_graph();
+    const GalaxyHyperlaneGraph* graph = get_or_build_active_graph();
     if (!graph) {
         if (tc) ++tc->queries_fallback;
         return orig_fn(country_v, out, src_v, dst_v);
@@ -1620,8 +2269,8 @@ static AiDistResult* handle_bypass_dist_query(
     }
 
     const bool allow_always = (mode == BypassQueryMode::AlwaysBp);
-    const CountryPortalSnapshot* snap = get_or_build_country_snapshot(*graph, country, allow_always);
-    if (!snap) {
+    const CountryBypassSnapshot* snap = get_or_build_country_snapshot(*graph, country, allow_always);
+    if (!snap || snap->unsupported) {
         if (tc) ++tc->queries_fallback;
         return orig_fn(country_v, out, src_v, dst_v);
     }
@@ -1693,11 +2342,11 @@ static void __fastcall detour_compute_nearest_bypass(void* a1, void* a2, void* a
     g_ai.orig_nearest_bypass(a1, a2, a3);
 }
 
-static uint64_t compute_ai_country_weight(uintptr_t exe_base, const void* ai_country_v) {
+static uint64_t compute_ai_country_weight(uintptr_t exe_base, const void* ai_country_v) noexcept {
     if (!ai_country_v) {
         return 0u;
     }
-    const auto* ai_c = static_cast<const uint8_t*>(ai_country_v);
+    const auto*    ai_c     = static_cast<const uint8_t*>(ai_country_v);
     const uint32_t c_handle = *reinterpret_cast<const uint32_t*>(ai_c + ai_rva::kAiCountryHandleOffset);
     const uint8_t* c_pool   = *reinterpret_cast<const uint8_t* const*>(exe_base + ai_rva::kCountryPoolPtr);
     const uint8_t* null_c   = *reinterpret_cast<const uint8_t* const*>(exe_base + ai_rva::kNullCountryPtr);
@@ -1726,8 +2375,36 @@ static uint64_t compute_ai_country_weight(uintptr_t exe_base, const void* ai_cou
     return w;
 }
 
+// Machine-code verified match to 0x00c9a970..0x00c9a988 + 0x00c9ab0a..0x00c9ab47:
+// Returns true iff we are on the Main Thread during interactive non-minimized tpt == 1 mid-tick rendering.
+static bool is_interactive_midtick_main_thread(uintptr_t exe_base) noexcept {
+    if (*reinterpret_cast<const uint8_t*>(exe_base + ai_rva::kRenderDuringPforFlag) == 0u) {
+        return false;
+    }
+    if (*reinterpret_cast<const int32_t*>(exe_base + ai_rva::kTicksPerTurnGlobal) != 1) {
+        return false;
+    }
+    const uint8_t* app = *reinterpret_cast<const uint8_t* const*>(exe_base + ai_rva::kAppPtr);
+    if (!app || app[ai_rva::kAppMinimizedOffset] != 0u || app[ai_rva::kAppInMidTickOffset] == 0u) {
+        return false;
+    }
+    const uint32_t exe_tls_idx = *reinterpret_cast<const uint32_t*>(exe_base + ai_rva::kExeTlsIndex);
+    const auto*    tls_array   = reinterpret_cast<const uintptr_t*>(__readgsqword(0x58));
+    if (!tls_array) {
+        return false;
+    }
+    const uintptr_t tls_block = tls_array[exe_tls_idx];
+    if (!tls_block) {
+        return false;
+    }
+    const uint32_t init_flag = *reinterpret_cast<const uint32_t*>(tls_block + ai_rva::kTlsMainThreadInitFlag);
+    if ((init_flag & 1u) == 0u) {
+        return false;
+    }
+    return *reinterpret_cast<const uint8_t*>(tls_block + ai_rva::kTlsIsMainThreadByte) != 0u;
+}
+
 static void __fastcall detour_ai_parallel_tptn(void** arr_ptr, int32_t begin, int32_t end, int32_t mode) {
-    // Only manage outer UpdateAI lifecycle on non-reentrant main dispatch
     const uint32_t prev_depth = g_ai.in_update_ai.fetch_add(1u, std::memory_order_acq_rel);
     if (prev_depth == 0u) {
         gc_retired_snapshots_single_threaded();
@@ -1760,22 +2437,68 @@ static void __fastcall detour_ai_parallel_tptn(void** arr_ptr, int32_t begin, in
     g_ai.in_update_ai.fetch_sub(1u, std::memory_order_acq_rel);
 }
 
-static void __fastcall detour_ai_parallel_tpt1(void* pfor_ctx, void** arr_ptr) {
+// ============================================================================
+// Disassembly-Verified Main-Thread Freeze Prevention in 0x00c9a6e0 (`tpt == 1`):
+//   1. `CAICountry::UpdateParallel` (`0x00c9a53f..0x00c9a555`) sets
+//      `pfor_ctx->max_tasks = normal_workers + 1` (e.g. 12 tasks for 11 workers).
+//      In `0x00c9b440`, tasks `0..W-1` go to the worker ring, leaving task `W`
+//      (`M - 1`) unclaimed (`[task + 0x4c] == 0`) so the Main Thread at `0x00c9aaae`
+//      is FORCED to steal task `M - 1` and enter `0x00c9c110` (`0x00c9c167`).
+//   2. Inside `0x00c9c110`, `0x00c9c25e` calls `0x002db4b0` (`TryMidTickRender`)
+//      ONLY between countries — never inside `country->vtable[+0x40]()` (`0x00c9c20c`).
+//      Because the Main Thread is already awake on CPU, it hits `0x00c9c159: lock xadd`
+//      in < 1 us (before sleeping workers wake from `SleepConditionVariableCS`),
+//      claiming `sorted_arr[0]` (the #1 heaviest war mega-empire under pure LPT!)
+//      and freezing D3D11 frames for the entire duration of that single empire!
+//   3. When interactive mid-tick rendering is active on the Main Thread and `W >= 2`:
+//      - Clamp `local_ctx.max_tasks = min(W, end)` (`>= 2`) so no orphan `(W+1)`-th
+//        task forces the Main Thread out of the `0x00c9a9b0..0x00c9ab66` render loop.
+//      - Place `lead_light = min(2, end - W)` lightest countries at `sorted_arr[0..1]`
+//        ahead of the descending LPT mega-empires `sorted_arr[2..end-1]`, so even if
+//        the Main Thread steals a functor before a sleeping worker wakes (~15 us), it
+//        executes a < 0.1 ms minor country and pumps `0x002db4b0` (`MidTickRender`)
+//        while workers claim all `W` heavy war mega-empires!
+// ============================================================================
+static void __fastcall detour_ai_parallel_tpt1(void* pfor_ctx_v, void** arr_ptr) {
     const uint32_t prev_depth = g_ai.in_update_ai.fetch_add(1u, std::memory_order_acq_rel);
     if (prev_depth == 0u) {
         gc_retired_snapshots_single_threaded();
         g_ai.ai_tick_gen.fetch_add(1u, std::memory_order_acq_rel);
     }
 
-    int32_t begin = 0;
-    int32_t end   = 0;
-    if (pfor_ctx) {
-        const auto* ctx_bytes = static_cast<const uint8_t*>(pfor_ctx);
-        begin = *reinterpret_cast<const int32_t*>(ctx_bytes + 0x0cu);
-        end   = *reinterpret_cast<const int32_t*>(ctx_bytes + 0x10u);
+    if (!pfor_ctx_v || !arr_ptr || !*arr_ptr) {
+        g_ai.orig_ai_tpt1(pfor_ctx_v, arr_ptr);
+        g_ai.in_update_ai.fetch_sub(1u, std::memory_order_acq_rel);
+        return;
     }
 
-    if (g_ai.lpt_on && arr_ptr && *arr_ptr && begin == 0 && end >= 2 && end <= 4096) {
+    AiParallelForCtx32 local_ctx = *static_cast<const AiParallelForCtx32*>(pfor_ctx_v);
+    const int32_t begin = local_ctx.begin;
+    const int32_t end   = local_ctx.end;
+
+    int32_t normal_workers = 0;
+    if (local_ctx.task_pool) {
+        normal_workers = *reinterpret_cast<const int32_t*>(
+            static_cast<const uint8_t*>(local_ctx.task_pool) + ai_rva::kTaskPoolNormalCntOff);
+    }
+
+    const bool shield_main_render =
+        (prev_depth == 0u) &&
+        (normal_workers >= 2) &&
+        (begin == 0 && end >= 2 && end <= 4096) &&
+        is_interactive_midtick_main_thread(g_ai.exe_base);
+
+    void* ctx_to_pass = pfor_ctx_v;
+    if (shield_main_render) {
+        const int32_t target_tasks = (std::max)(2, (std::min)(normal_workers, end));
+        if (target_tasks < local_ctx.max_tasks) {
+            local_ctx.max_tasks = target_tasks;
+            ctx_to_pass         = &local_ctx;
+            g_ai.tpt1_worker_only_dispatches.fetch_add(1u, std::memory_order_relaxed);
+        }
+    }
+
+    if (g_ai.lpt_on && begin == 0 && end >= 2 && end <= 4096) {
         auto* orig_arr = static_cast<void**>(*arr_ptr);
         std::vector<uint64_t> weights(static_cast<size_t>(end));
         std::vector<int32_t>  order(static_cast<size_t>(end));
@@ -1784,7 +2507,12 @@ static void __fastcall detour_ai_parallel_tpt1(void* pfor_ctx, void** arr_ptr) {
         for (int32_t i = 0; i < end; ++i) {
             weights[static_cast<size_t>(i)] = compute_ai_country_weight(g_ai.exe_base, orig_arr[i]);
         }
-        compute_lpt_order(weights.data(), end, order.data());
+
+        const int32_t lead_light = (shield_main_render && end > normal_workers)
+            ? (std::min)(2, end - normal_workers)
+            : 0;
+        compute_tpt1_interactive_order(weights.data(), end, lead_light, order.data());
+
         for (int32_t i = 0; i < end; ++i) {
             sorted_arr[static_cast<size_t>(i)] = orig_arr[order[static_cast<size_t>(i)]];
         }
@@ -1793,9 +2521,9 @@ static void __fastcall detour_ai_parallel_tpt1(void* pfor_ctx, void** arr_ptr) {
         g_ai.lpt_countries_sorted.fetch_add(static_cast<uint64_t>(end), std::memory_order_relaxed);
 
         void* sorted_data = sorted_arr.data();
-        g_ai.orig_ai_tpt1(pfor_ctx, &sorted_data);
+        g_ai.orig_ai_tpt1(ctx_to_pass, &sorted_data);
     } else {
-        g_ai.orig_ai_tpt1(pfor_ctx, arr_ptr);
+        g_ai.orig_ai_tpt1(ctx_to_pass, arr_ptr);
     }
 
     g_ai.in_update_ai.fetch_sub(1u, std::memory_order_acq_rel);
@@ -1854,26 +2582,29 @@ static void __fastcall detour_diplo_parallel_chunk(void* ctx, void* range) {
 
 AiStatsSnapshot get_opt_ai_stats() {
     AiStatsSnapshot s{};
-    s.enabled                 = g_ai.enabled;
-    s.installed               = g_ai.installed;
-    s.bypass_dist_on          = g_ai.bypass_dist_on;
-    s.lpt_on                  = g_ai.lpt_on;
-    s.opinion_tls_on          = g_ai.opinion_tls_on;
-    s.hooks_ok                = g_ai.hooks_ok;
-    s.hooks_failed            = g_ai.hooks_failed;
+    s.enabled                     = g_ai.enabled;
+    s.installed                   = g_ai.installed;
+    s.bypass_dist_on              = g_ai.bypass_dist_on;
+    s.lpt_on                      = g_ai.lpt_on;
+    s.opinion_tls_on              = g_ai.opinion_tls_on;
+    s.hooks_ok                    = g_ai.hooks_ok;
+    s.hooks_failed                = g_ai.hooks_failed;
 
-    s.graph_builds            = g_ai.graph_builds.load(std::memory_order_relaxed);
-    s.graph_build_total_ms    = qpc_elapsed_ms(0, g_ai.graph_build_qpc_total.load(std::memory_order_relaxed), g_ai.qpc_freq);
-    s.last_num_nodes          = g_ai.last_num_nodes.load(std::memory_order_relaxed);
-    s.last_num_global_portals = g_ai.last_num_global_portals.load(std::memory_order_relaxed);
-    s.country_matrix_builds   = g_ai.country_matrix_builds.load(std::memory_order_relaxed);
+    s.graph_builds                = g_ai.graph_builds.load(std::memory_order_relaxed);
+    s.graph_build_total_ms        = qpc_elapsed_ms(0, g_ai.graph_build_qpc_total.load(std::memory_order_relaxed), g_ai.qpc_freq);
+    s.last_num_nodes              = g_ai.last_num_nodes.load(std::memory_order_relaxed);
+    s.last_num_global_portals     = g_ai.last_num_global_portals.load(std::memory_order_relaxed);
+    s.country_matrix_builds       = g_ai.country_matrix_builds.load(std::memory_order_relaxed);
+    s.country_snap_dedup_hits     = g_ai.country_snap_dedup_hits.load(std::memory_order_relaxed);
+    s.country_snap_unsupported    = g_ai.country_snap_unsupported.load(std::memory_order_relaxed);
 
-    s.lpt_dispatches          = g_ai.lpt_dispatches.load(std::memory_order_relaxed);
-    s.lpt_countries_sorted    = g_ai.lpt_countries_sorted.load(std::memory_order_relaxed);
+    s.lpt_dispatches              = g_ai.lpt_dispatches.load(std::memory_order_relaxed);
+    s.lpt_countries_sorted        = g_ai.lpt_countries_sorted.load(std::memory_order_relaxed);
+    s.tpt1_worker_only_dispatches = g_ai.tpt1_worker_only_dispatches.load(std::memory_order_relaxed);
 
-    s.verify_limit            = g_ai.verify_limit;
-    s.verify_checked          = g_ai.verify_checked.load(std::memory_order_relaxed);
-    s.verify_mismatches       = g_ai.verify_mismatches.load(std::memory_order_relaxed);
+    s.verify_limit                = g_ai.verify_limit;
+    s.verify_checked              = g_ai.verify_checked.load(std::memory_order_relaxed);
+    s.verify_mismatches           = g_ai.verify_mismatches.load(std::memory_order_relaxed);
 
     if (g_ai.threads) {
         const uint32_t nt = (std::min<uint32_t>)(
@@ -1881,15 +2612,17 @@ AiStatsSnapshot get_opt_ai_stats() {
             kMaxAiThreads);
         for (uint32_t i = 0u; i < nt; ++i) {
             const AiThreadCache& tc = g_ai.threads[i];
-            s.queries_weighted_fast += tc.queries_weighted_fast;
-            s.queries_hops_fast     += tc.queries_hops_fast;
-            s.queries_alwaysbp_fast += tc.queries_alwaysbp_fast;
-            s.queries_zero_bypasses += tc.queries_zero_bypasses;
-            s.queries_fallback      += tc.queries_fallback;
-            s.dst_cache_hits        += tc.dst_cache_hits;
-            s.dst_cache_misses      += tc.dst_cache_misses;
-            s.diplo_chunks_total    += tc.diplo_chunks_total;
-            s.diplo_tls_propagated  += tc.diplo_tls_propagated;
+            s.queries_weighted_fast      += tc.queries_weighted_fast;
+            s.queries_hops_fast          += tc.queries_hops_fast;
+            s.queries_alwaysbp_fast      += tc.queries_alwaysbp_fast;
+            s.queries_zero_bypasses      += tc.queries_zero_bypasses;
+            s.queries_fallback           += tc.queries_fallback;
+            s.dst_cache_hits             += tc.dst_cache_hits;
+            s.dst_cache_misses           += tc.dst_cache_misses;
+            s.queries_bidir_cold         += tc.queries_bidir_cold;
+            s.queries_resumable_promoted += tc.queries_resumable_promoted;
+            s.diplo_chunks_total         += tc.diplo_chunks_total;
+            s.diplo_tls_propagated       += tc.diplo_tls_propagated;
         }
     }
     return s;
@@ -1899,7 +2632,7 @@ OptModuleResult init_opt_ai(const MtContext& ctx) {
     OptModuleResult res{};
     res.name = "opt_ai";
 
-    const bool master = mts_env_bool(L"MTS_OPT_AI", false);
+    const bool master     = mts_env_bool(L"MTS_OPT_AI", false);
     const bool bypass_on  = mts_env_bool(L"MTS_OPT_AI_BYPASSDIST", master);
     const bool lpt_on     = mts_env_bool(L"MTS_OPT_AI_LPT", master);
     const bool opinion_on = mts_env_bool(L"MTS_OPT_AI_OPINIONTLS", master);
@@ -1930,7 +2663,7 @@ OptModuleResult init_opt_ai(const MtContext& ctx) {
     const DWORD vlen = GetEnvironmentVariableW(L"MTS_AI_VERIFY", vbuf, _countof(vbuf));
     g_ai.verify_limit = (vlen > 0 && vlen < _countof(vbuf)) ? parse_ai_verify_limit(vbuf) : 0u;
 
-    // Allocate per-thread TLS cache pool
+    // Allocate lightweight per-thread TLS cache headers (AiQueryScratch is lazily allocated per active thread)
     g_ai.threads = static_cast<AiThreadCache*>(
         VirtualAlloc(nullptr, sizeof(AiThreadCache) * kMaxAiThreads, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
     if (g_ai.threads) {
@@ -1994,7 +2727,7 @@ OptModuleResult init_opt_ai(const MtContext& ctx) {
     std::snprintf(
         res.summary,
         sizeof(res.summary),
-        "bypassdist=%d lpt=%d opiniontls=%d verify=%llu fast_tls=%d",
+        "bypassdist=%d(bidir_csr) lpt=%d opiniontls=%d verify=%llu fast_tls=%d",
         bypass_on ? 1 : 0,
         lpt_on ? 1 : 0,
         opinion_on ? 1 : 0,
@@ -2009,12 +2742,21 @@ void shutdown_opt_ai(bool process_terminating) {
         return;
     }
     if (!process_terminating) {
-        GalaxyPortalGraph* g = g_ai.active_graph.exchange(nullptr, std::memory_order_acq_rel);
+        GalaxyHyperlaneGraph* g = g_ai.active_graph.exchange(nullptr, std::memory_order_acq_rel);
         delete g;
+
         for (uint32_t i = 0u; i < kMaxCountrySlots; ++i) {
-            delete g_ai.country_slots[i].snap_standard.exchange(nullptr, std::memory_order_acq_rel);
-            delete g_ai.country_slots[i].snap_always_bp.exchange(nullptr, std::memory_order_acq_rel);
+            g_ai.country_slots[i].snap_standard.store(nullptr, std::memory_order_release);
+            g_ai.country_slots[i].snap_always_bp.store(nullptr, std::memory_order_release);
+            g_ai.country_slots[i].owned_standard.reset();
+            g_ai.country_slots[i].owned_always_bp.reset();
         }
+
+        AcquireSRWLockExclusive(&g_ai.shared_snap_lock);
+        g_ai.shared_snap_pool.clear();
+        g_ai.shared_pool_epoch = 0u;
+        ReleaseSRWLockExclusive(&g_ai.shared_snap_lock);
+
         gc_retired_snapshots_single_threaded();
 
         if (g_ai.tls_idx != TLS_OUT_OF_INDEXES) {
@@ -2022,6 +2764,12 @@ void shutdown_opt_ai(bool process_terminating) {
             g_ai.tls_idx = TLS_OUT_OF_INDEXES;
         }
         if (g_ai.threads) {
+            const uint32_t nt = (std::min<uint32_t>)(
+                static_cast<uint32_t>(InterlockedExchange(&g_ai.thread_count, 0)),
+                kMaxAiThreads);
+            for (uint32_t i = 0u; i < nt; ++i) {
+                release_ai_thread_cache_scratch(&g_ai.threads[i]);
+            }
             VirtualFree(g_ai.threads, 0, MEM_RELEASE);
             g_ai.threads = nullptr;
         }
@@ -2040,11 +2788,12 @@ void append_opt_ai_json(char* buf, size_t buf_cap, size_t* pos) {
         "{\"enabled\": true, \"installed\": %s, \"hooks_ok\": %u, \"hooks_failed\": %u, "
         "\"bypass_dist\": %s, \"lpt\": %s, \"opinion_tls\": %s, "
         "\"graph_builds\": %llu, \"graph_build_ms\": %.2f, \"last_nodes\": %u, \"last_global_portals\": %u, "
-        "\"country_matrix_builds\": %llu, "
+        "\"country_matrix_builds\": %llu, \"country_snap_dedup_hits\": %llu, \"country_snap_unsupported\": %llu, "
         "\"queries_weighted_fast\": %llu, \"queries_hops_fast\": %llu, \"queries_alwaysbp_fast\": %llu, "
         "\"queries_zero_bypasses\": %llu, \"queries_fallback\": %llu, "
         "\"dst_cache_hits\": %llu, \"dst_cache_misses\": %llu, "
-        "\"lpt_dispatches\": %llu, \"lpt_countries_sorted\": %llu, "
+        "\"queries_bidir_cold\": %llu, \"queries_resumable_promoted\": %llu, "
+        "\"lpt_dispatches\": %llu, \"lpt_countries_sorted\": %llu, \"tpt1_worker_only_dispatches\": %llu, "
         "\"diplo_chunks_total\": %llu, \"diplo_tls_propagated\": %llu, "
         "\"verify_limit\": %llu, \"verify_checked\": %llu, \"verify_mismatches\": %llu}",
         s.installed ? "true" : "false",
@@ -2058,6 +2807,8 @@ void append_opt_ai_json(char* buf, size_t buf_cap, size_t* pos) {
         s.last_num_nodes,
         s.last_num_global_portals,
         static_cast<unsigned long long>(s.country_matrix_builds),
+        static_cast<unsigned long long>(s.country_snap_dedup_hits),
+        static_cast<unsigned long long>(s.country_snap_unsupported),
         static_cast<unsigned long long>(s.queries_weighted_fast),
         static_cast<unsigned long long>(s.queries_hops_fast),
         static_cast<unsigned long long>(s.queries_alwaysbp_fast),
@@ -2065,8 +2816,11 @@ void append_opt_ai_json(char* buf, size_t buf_cap, size_t* pos) {
         static_cast<unsigned long long>(s.queries_fallback),
         static_cast<unsigned long long>(s.dst_cache_hits),
         static_cast<unsigned long long>(s.dst_cache_misses),
+        static_cast<unsigned long long>(s.queries_bidir_cold),
+        static_cast<unsigned long long>(s.queries_resumable_promoted),
         static_cast<unsigned long long>(s.lpt_dispatches),
         static_cast<unsigned long long>(s.lpt_countries_sorted),
+        static_cast<unsigned long long>(s.tpt1_worker_only_dispatches),
         static_cast<unsigned long long>(s.diplo_chunks_total),
         static_cast<unsigned long long>(s.diplo_tls_propagated),
         static_cast<unsigned long long>(s.verify_limit),

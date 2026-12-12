@@ -1,10 +1,17 @@
+#include "hook.h"
 #include "opt_s5_daily.h"
 
 #include <algorithm>
 #include <cstdio>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <vector>
+#include <windows.h>
+
+namespace mts {
+bool run_s5_pacing_fixes_selftest();
+}
 
 namespace {
 
@@ -23,14 +30,81 @@ void check(bool cond, const char* msg) {
 void test_verify_table() {
     const mts::S5DailyVerifyEntry* entries = nullptr;
     const size_t n = mts::get_s5_daily_verify_table(&entries);
-    check(n == 28u && entries != nullptr, "verify_table has 28 entries");
+    check(n == 29u && entries != nullptr, "verify_table has 29 entries (incl. S5A8_FleetDailyUpdateSerial)");
+    bool found_s5a8 = false;
     for (size_t i = 0; i < n; ++i) {
         check(entries[i].name != nullptr && entries[i].rva >= 0x1000u &&
               entries[i].expected_bytes != nullptr && entries[i].len == 12u,
               "verify_table entry valid");
+        if (entries[i].rva == 0x00d7f150u && !entries[i].is_code_patch) {
+            found_s5a8 = true;
+            // Verify zero overlap with S4D4a_FleetOriginPatch (0x00d7f180..0x00d7f188) & S5A3 (0x00d7f309..0x00d7f315)
+            check(entries[i].rva + 14u <= 0x00d7f180u, "S5A8 prologue detour has zero byte overlap with S4D4a @ 0x00d7f180");
+        }
         for (size_t j = i + 1; j < n; ++j) {
             check(entries[i].rva != entries[j].rva, "verify_table unique RVAs");
         }
+    }
+    check(found_s5a8, "verify_table contains S5A8_FleetDailyUpdateSerial @ 0x00d7f150");
+
+    // Live PE64 byte-for-byte & x64 prologue relocation verification against Stellaris 4.6.2 binary
+    const wchar_t* exe_path = L"D:\\SteamLibrary\\steamapps\\common\\Stellaris_4.6.2\\stellaris.exe";
+    HANDLE hf = CreateFileW(exe_path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                            nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hf == INVALID_HANDLE_VALUE) {
+        exe_path = L"D:\\SteamLibrary\\steamapps\\common\\Stellaris\\stellaris.exe";
+        hf = CreateFileW(exe_path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                         nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    }
+    if (hf != INVALID_HANDLE_VALUE) {
+        uint8_t hdr[4096] = {};
+        DWORD rd = 0;
+        if (ReadFile(hf, hdr, sizeof(hdr), &rd, nullptr) && rd >= 1024) {
+            auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(hdr);
+            auto* nt  = reinterpret_cast<IMAGE_NT_HEADERS64*>(hdr + dos->e_lfanew);
+            if (dos->e_magic == IMAGE_DOS_SIGNATURE && nt->Signature == IMAGE_NT_SIGNATURE &&
+                nt->FileHeader.TimeDateStamp != 0x67E6BAF7u) {
+                auto* secs = IMAGE_FIRST_SECTION(nt);
+                const WORD nsec = nt->FileHeader.NumberOfSections;
+                for (size_t i = 0; i < n; ++i) {
+                    uint32_t foff = 0;
+                    bool mapped = false;
+                    for (WORD s = 0; s < nsec; ++s) {
+                        const uint32_t va = secs[s].VirtualAddress;
+                        const uint32_t sz = secs[s].SizeOfRawData;
+                        if (entries[i].rva >= va && entries[i].rva < va + sz) {
+                            foff = secs[s].PointerToRawData + (entries[i].rva - va);
+                            mapped = true;
+                            break;
+                        }
+                    }
+                    uint8_t actual[32] = {};
+                    LARGE_INTEGER pos{};
+                    pos.QuadPart = foff;
+                    DWORD nr = 0;
+                    const bool ok_bytes = mapped &&
+                        SetFilePointerEx(hf, pos, nullptr, FILE_BEGIN) &&
+                        ReadFile(hf, actual, static_cast<DWORD>(entries[i].len), &nr, nullptr) &&
+                        nr == entries[i].len &&
+                        std::memcmp(actual, entries[i].expected_bytes, entries[i].len) == 0;
+                    check(ok_bytes, entries[i].name);
+                    if (ok_bytes && !entries[i].is_code_patch) {
+                        uint32_t stolen = 0;
+                        bool dec_ok = true;
+                        while (stolen < 5u) {
+                            mts::DecodedInsn d = mts::decode_x64_insn(actual + stolen, entries[i].len - stolen);
+                            if (!d.valid || d.is_short_br || d.is_ret) {
+                                dec_ok = false;
+                                break;
+                            }
+                            stolen += d.len;
+                        }
+                        check(dec_ok, entries[i].name);
+                    }
+                }
+            }
+        }
+        CloseHandle(hf);
     }
 }
 
@@ -119,6 +193,11 @@ void test_pool_stress() {
     check(mts::run_s5_daily_pool_selftest(8u, 400u, 257u), "S5DailyWorkerPool 8T x 400 alternating batches");
 }
 
+void test_pacing_fixes() {
+    check(mts::run_s5_pacing_fixes_selftest(),
+          "S5A7 double ABI + outer-render gate & S5A8 64-fleet TryMidTickRender checkpoint");
+}
+
 } // namespace
 
 int main() {
@@ -128,6 +207,7 @@ int main() {
     test_lpt_bucket_order();
     test_cloak_sparse_merge();
     test_pool_stress();
+    test_pacing_fixes();
 
     std::printf("test_s5_daily: %d passed, %d failed\n", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;

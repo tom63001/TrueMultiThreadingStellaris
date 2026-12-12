@@ -1,6 +1,7 @@
 #pragma once
 
 #include "hook.h"
+#include "target_detect.h"
 #include "topology.h"
 
 #include <cstdint>
@@ -21,9 +22,9 @@ constexpr uint32_t kMaxShadowDepth = 64;
 
 enum HookFlags : uint32_t {
     kHookFlagNone            = 0,
-    kHookFlagAdvanceTick     = 1u << 0, // Checks CGameState+0x95c perf-run window, snapshots entities & sets main TID
+    kHookFlagAdvanceTick     = 1u << 0, // Checks CGameState perf-run window (+0x95c v4.6.2 / +0xa24 v3.14), snapshots entities & sets main TID
     kHookFlagMonthlyUpdate   = 1u << 1, // Triggers periodic JSON flush & planet pool snapshot on exit
-    kHookFlagSubmitBatchTask = 1u << 2, // Counts main_submits vs worker_nested_submits via exe PE TLS
+    kHookFlagSubmitBatchTask = 1u << 2, // Counts main_submits vs worker_nested_submits
     kHookFlagInner           = 1u << 3, // High-frequency per-entity inner hook (skipped when MTS_SKIP_INNER_HOOKS=1)
 };
 
@@ -62,16 +63,17 @@ struct GalaxyEntitySnapshot {
 };
 
 struct ProbeConfig {
-    uintptr_t exe_base              = 0;
-    bool      is_stellaris_exe      = false;
-    bool      enable_profiling      = false;
-    bool      bg_silent             = false;
-    bool      stop_after_bench      = false;
-    bool      only_perf_run         = false; // MTS_PROBE_ONLY_PERF_RUN=1: gate & reset on CGameState+0x95c
-    bool      skip_inner_hooks      = false; // MTS_SKIP_INNER_HOOKS=1: skip 5 per-entity inner hooks
-    bool      allow_gamestate_read  = false; // Internal/test override for CGameState+0x95c/entity reads
-    wchar_t   out_json_path[MAX_PATH] = {};
-    wchar_t   log_path[MAX_PATH]      = {};
+    uintptr_t       exe_base              = 0;
+    bool            is_stellaris_exe      = false;
+    StellarisTarget target_build          = StellarisTarget::V462_9281;
+    bool            enable_profiling      = false;
+    bool            bg_silent             = false;
+    bool            stop_after_bench      = false;
+    bool            only_perf_run         = false; // MTS_PROBE_ONLY_PERF_RUN=1: gate & reset on CGameState perf_active
+    bool            skip_inner_hooks      = false; // MTS_SKIP_INNER_HOOKS=1: skip 5 per-entity inner hooks
+    bool            allow_gamestate_read  = false; // Internal/test override for CGameState perf_active/entity reads
+    wchar_t         out_json_path[MAX_PATH] = {};
+    wchar_t         log_path[MAX_PATH]      = {};
 };
 
 using OptModulesJsonCallback = void (*)(char* buf, size_t buf_cap, size_t* pos);

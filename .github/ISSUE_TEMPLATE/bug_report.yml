@@ -13,8 +13,8 @@ body:
     id: game_version
     attributes:
       label: "群星版本与 4 位校验和 / Stellaris Version & Checksum"
-      description: "可在游戏主菜单左下角查看（当前 v1.0.0 仅适配 v4.6.2 `9281`）/ Shown at the bottom-left of the main menu"
-      placeholder: "v4.6.2 (9281)"
+      description: "可在游戏主菜单左下角查看（当前 v1.1.0 支持 v4.6.2 `9281` 与 v3.14.1592653 `b9c5`）/ Shown at the bottom-left of the main menu (supports v4.6.2 `9281` and v3.14.1592653 `b9c5`)"
+      placeholder: "v4.6.2 (9281) 或 v3.14.1592653 (b9c5)"
     validations:
       required: true
 
@@ -22,8 +22,8 @@ body:
     id: plugin_version
     attributes:
       label: "插件版本或来源 / Plugin Version or Commit"
-      description: "可在 stellaris_mt.log 中查看 ver=v1.x.x，或填写自行编译的 git commit hash / Check ver=v1.x.x in stellaris_mt.log or enter git commit hash"
-      placeholder: "Release v1.0.2"
+      description: "可在 stellaris_mt.log 第 1 行查看（stellaris_mt v1.x.x initialized ...），或填写自行编译的 git commit hash / Check line 1 of stellaris_mt.log or enter git commit hash"
+      placeholder: "Release v1.1.0"
     validations:
       required: true
 
@@ -81,7 +81,8 @@ body:
       description: "请打开 stellaris.exe 同目录下的 stellaris_mt.log，完整复制粘贴到下方（若未生成该文件请注明）/ Paste full stellaris_mt.log from your Stellaris folder"
       render: text
       placeholder: |
-        [     0.05 ms][tid=...] stellaris_probe initialized ...
+        [     0.05 ms][tid=...] stellaris_mt v1.1.0 initialized (...)
+        [     1.00 ms][tid=...] TARGET: ...
         [     1.20 ms][tid=...] CONFIG: loaded ...
         [     2.40 ms][tid=...] OPT MODULE ...
     validations:
@@ -93,7 +94,7 @@ body:
       label: "启用的 Mod 列表 & 二分排查结果（可选） / Active Mods & Module Bisect (Optional)"
       description: |
         如有启用 Mod 请列出主要大型 Mod（如巨构、NSC3、UIOD 等）。
-        如果你在 `stellaris_mt.ini` 中尝试将某个模块（如 `MTS_OPT_S6_RENDER = 0`、`MTS_OPT_S5_DAILY = 0`、`MTS_OPT_ALLOCATOR = 0`）设为 `0` 后问题消失，请务必告诉我们，这能帮我们秒级定位！
+        如果你在 `stellaris_mt.ini` 中尝试将某个模块（如 `MTS_OPT_S6_RENDER = 0`、`MTS_OPT_S5_DAILY = 0`、`MTS_OPT_ALLOCATOR = 0`、`MTS_OPT_V314_POPS = 0`、`MTS_OPT_V314_TRADE = 0`、`MTS_OPT_TRIGGER_UAF_GUARD = 0`）设为 `0` 后问题消失，请务必告诉我们，这能帮我们秒级定位！
       placeholder: |
         - 开启的主要 Mod：
         - 修改过的 stellaris_mt.ini 项 / 单个模块关闭测试结果：

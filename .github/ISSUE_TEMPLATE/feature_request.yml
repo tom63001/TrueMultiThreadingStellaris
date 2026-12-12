@@ -19,7 +19,7 @@ body:
     id: env_summary
     attributes:
       label: "游戏版本、CPU 型号与银河规模 / Game Version, CPU & Galaxy Scale"
-      placeholder: "例如：Stellaris v4.6.x (xxxx) | Ryzen 7 9800X3D | 2,500 星 2420 年 + 30 个 Mod"
+      placeholder: "例如：Stellaris v4.6.2 (9281) 或 v3.14.1592653 (b9c5) | Ryzen 7 9800X3D | 2,500 星 2420 年 + 30 个 Mod"
     validations:
       required: true
 

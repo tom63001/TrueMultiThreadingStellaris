@@ -23,8 +23,14 @@ namespace mts {
 namespace {
 
 // ============================================================================
-// Audited Hook & Patch Verification Table (28 clean sites, 0 collisions)
+// Audited Hook & Patch Verification Table (29 clean sites, 0 collisions)
 // ============================================================================
+constexpr uint32_t kFleetDailyUpdateSerial       = 0x00d7f150u; // S5A8 detour: CFleet::DailyUpdateSerial(CFleet*)
+constexpr uint32_t kTryMidTickRender             = 0x002e8540u; // TryMidTickRender(CGameState*, uint8_t force)
+constexpr uint32_t kInGameIdlerPtr               = 0x0335a3d8u; // CInGameIdler* (+0x5d0 uint8_t in_midtick)
+constexpr size_t   kIdlerInMidTickOff            = 0x5d0u;
+constexpr size_t   kGameStatePerfActiveOff       = 0x95cu;
+
 constexpr uint8_t kSigDelayedEventsDaily[12]      = { 0x48,0x89,0x5c,0x24,0x18,0x55,0x56,0x57,0x41,0x54,0x41,0x55 };
 constexpr uint8_t kSigDeadCodeShipArr[12]         = { 0x40,0x55,0x48,0x83,0xec,0x20,0x48,0x8d,0x6c,0x24,0x20,0x48 };
 constexpr uint8_t kSigDeadCodeGetLeader[12]       = { 0x48,0x8b,0x15,0x88,0xb0,0x5d,0x02,0x48,0x85,0xd2,0x74,0x2d };
@@ -32,6 +38,7 @@ constexpr uint8_t kSigFleetSetShipsCloakVis[12]   = { 0x48,0x89,0x6c,0x24,0x10,0
 constexpr uint8_t kSigCloakDetectCompUpdate[12]   = { 0x48,0x89,0x5c,0x24,0x18,0x48,0x89,0x74,0x24,0x20,0x57,0x48 };
 constexpr uint8_t kSigShipDailyRegen[12]          = { 0x48,0x89,0x5c,0x24,0x08,0x55,0x56,0x57,0x41,0x54,0x41,0x55 };
 constexpr uint8_t kSigShouldRenderMidTickQpc[12]  = { 0x40,0x53,0x48,0x83,0xec,0x30,0x48,0x8b,0xd9,0x0f,0x29,0x74 };
+constexpr uint8_t kSigFleetDailyUpdateSerial[12]  = { 0x48,0x89,0x5c,0x24,0x08,0x48,0x89,0x74,0x24,0x18,0x57,0x48 };
 
 constexpr uint8_t kSigShipCalcRegenAll[12]        = { 0x48,0x89,0x5c,0x24,0x10,0x55,0x48,0x8b,0xec,0x48,0x81,0xec };
 constexpr uint8_t kSigShipCalcPower[12]           = { 0x48,0x89,0x5c,0x24,0x18,0x48,0x89,0x6c,0x24,0x20,0x56,0x57 };
@@ -91,6 +98,7 @@ constexpr S5DailyVerifyEntry kS5DailyVerifyTable[] = {
     { "S5E2a_Pass2Dispatch",         s5_daily_rva::kPass2Dispatch,              kSigPass2Dispatch,           sizeof(kSigPass2Dispatch),           false },
     { "S5E2b_UpdateVisibleFleets",   s5_daily_rva::kCountryUpdateVisibleFleets, kSigCountryUpdateVisFleets,  sizeof(kSigCountryUpdateVisFleets),  false },
     { "S5E3_Pass4Dispatch",          s5_daily_rva::kPass4Dispatch,              kSigPass4Dispatch,           sizeof(kSigPass4Dispatch),           false },
+    { "S5A8_FleetDailyUpdateSerial", kFleetDailyUpdateSerial,                   kSigFleetDailyUpdateSerial,  sizeof(kSigFleetDailyUpdateSerial),  false },
 };
 
 // ============================================================================
@@ -101,7 +109,9 @@ using DeadShipArrFn          = void     (__fastcall*)(void* fleet);
 using FleetSetCloakVisFn     = void     (__fastcall*)(void* fleet, uint8_t vis);
 using CloakCompUpdateFn      = void     (__fastcall*)(void* comp, int32_t mode);
 using ShipDailyRegenFn       = void     (__fastcall*)(void* ship);
-using ShouldRenderMidTickFn  = uint8_t  (__fastcall*)(void* app, float arg1);
+using ShouldRenderMidTickFn  = uint8_t  (__fastcall*)(void* app, double arg1);
+using FleetDailySerialFn     = void     (__fastcall*)(void* fleet);
+using TryMidTickRenderFn     = void     (__fastcall*)(void* game_state, uint8_t force_flag);
 
 using ShipCalcRegenAllFn     = void     (__fastcall*)(void* ship);
 using ShipCalcPowerFn        = int64_t* (__fastcall*)(int64_t* out, void* ship);
@@ -188,6 +198,7 @@ struct alignas(64) S5ThreadStats {
     uint64_t ship_regen_active_runs    = 0;
     uint64_t qpc_render_skips          = 0;
     uint64_t qpc_render_calls          = 0;
+    uint64_t fleet_serial_midtick_checks = 0;
 
     uint64_t regen_all_fast            = 0;
     uint64_t regen_all_fallback        = 0;
@@ -503,12 +514,16 @@ struct S5DailyState {
     bool      enabled           = false;
     bool      installed         = false;
     bool      enable_serial     = false;
+    bool      enable_fleet_midtick = false;
     bool      enable_shipstats  = false;
     bool      enable_fleetpar   = false;
     bool      enable_modifier   = false;
     bool      enable_sensor     = false;
     bool      has_avx2          = false;
     bool      verify_enabled    = false;
+    bool      in_fleet_midtick_render = false;
+    DWORD     main_tid          = 0;
+    uint32_t  fleet_serial_render_tick = 0;
     uint32_t  hooks_ok          = 0;
     uint32_t  hooks_failed      = 0;
     uintptr_t exe_base          = 0;
@@ -523,6 +538,7 @@ struct S5DailyState {
     CloakCompUpdateFn      orig_cloak_comp_upd   = nullptr;
     ShipDailyRegenFn       orig_ship_daily_regen = nullptr;
     ShouldRenderMidTickFn  orig_should_render    = nullptr;
+    FleetDailySerialFn     orig_fleet_daily_serial = nullptr;
 
     ShipCalcRegenAllFn     orig_calc_regen_all   = nullptr;
     ShipCalcPowerFn        orig_calc_power       = nullptr;
@@ -588,6 +604,9 @@ struct S5DailyState {
     CountryHasAccessFn     fn_has_access         = nullptr;
     CountryBypassAccessFn  fn_bypass_access      = nullptr;
     CountrySysAccessFn     fn_sys_access         = nullptr;
+    TryMidTickRenderFn     fn_try_midtick_render = nullptr;
+    const void*            mock_idler_slot       = nullptr;
+    const void*            mock_gamestate_slot   = nullptr;
 
     // S5A1: cached logger singleton init flag
     std::atomic<bool>      logger_inited{false};
@@ -883,8 +902,17 @@ void __fastcall detour_ship_daily_regen(void* ship) {
     g_s5.orig_ship_daily_regen(ship);
 }
 
-// S5A7: ShouldRenderMidTick (0x00a44970) — RDTSC 1ms throttle eliminates 3,204 QPC vcalls/day
-uint8_t __fastcall detour_should_render_midtick_qpc(void* app, float arg1) {
+// S5A7: ShouldRenderMidTickQpc (0x00a44970) — 64-bit double arg1 in XMM1 + outer-render bypass.
+// Verified disassembly:
+//   - 0x002e83ba, 0x002e8587, 0x00a3b18c pass 64-bit double 0.001 via `movsd xmm1, [0x027a31f8]`
+//   - 0x00a449e4 executes `subsd xmm2, xmm6` (64-bit double)
+//   - Called BOTH during mid-tick (`[app + 0x5d0] != 0`, set @ 0x002ee319 / cleared @ 0x002eedcd)
+//     AND by outer `CInGameIdler::Render(1)` (`0x00a3b194`, where `[app + 0x5d0] == 0`).
+uint8_t __fastcall detour_should_render_midtick_qpc(void* app, double arg1) {
+    const bool in_midtick = (app != nullptr) && (static_cast<const uint8_t*>(app)[kIdlerInMidTickOff] != 0u);
+    if (!in_midtick) {
+        return g_s5.orig_should_render(app, arg1);
+    }
     S5ThreadStats* const st = get_s5_stats();
     const uint64_t now = __rdtsc();
     if (g_s5.qpc_throttle_tsc > 0u && (now - g_s5.last_render_tsc) < g_s5.qpc_throttle_tsc) {
@@ -898,6 +926,38 @@ uint8_t __fastcall detour_should_render_midtick_qpc(void* app, float arg1) {
     }
     ++st->qpc_render_calls;
     return g_s5.orig_should_render(app, arg1);
+}
+
+// S5A8: CFleet::DailyUpdateSerial (0x00d7f150) — sub-16ms TryMidTickRender checkpoint every 64th fleet.
+// Verified disassembly of DailyUpdate (0x002fc6bd..0x002fc78d) & 0x00d7f150..0x00d7f465:
+//   - 0x00d7f150 prologue is `48 89 5c 24 08` (5B), zero byte overlap with S4D4a @ 0x00d7f180 (+0x30)
+//     or S5A3 @ 0x00d7f309 (+0x1b9).
+//   - All 3 parallel fleet passes (0x0034b2b0, 0x0034b3b0, 0x0034b4b0) join before 0x002fc6bd, so
+//     0 background workers mutate game state during the serial loop, and `[rbp + 0x238]` is a
+//     stack-local handle snapshot (zero iterator invalidation).
+//   - Only runs on Main Thread when `in_midtick` (`[app + 0x5d0] != 0`) and `!perf_active`
+//     (`[gs + 0x95c] == 0`), so `--one-year` pure perf benchmarks incur zero extra render checks.
+void __fastcall detour_fleet_daily_update_serial(void* fleet) {
+    g_s5.orig_fleet_daily_serial(fleet);
+
+    if (g_s5.main_tid != 0u && GetCurrentThreadId() == g_s5.main_tid && !g_s5.in_fleet_midtick_render) {
+        if ((++g_s5.fleet_serial_render_tick & 63u) == 0u) {
+            const uint8_t* const app = g_s5.mock_idler_slot
+                ? *reinterpret_cast<const uint8_t* const*>(g_s5.mock_idler_slot)
+                : (g_s5.exe_base ? read_gptr(kInGameIdlerPtr) : nullptr);
+            if (app != nullptr && app[kIdlerInMidTickOff] != 0u) {
+                uint8_t* const gs = g_s5.mock_gamestate_slot
+                    ? *reinterpret_cast<uint8_t* const*>(g_s5.mock_gamestate_slot)
+                    : (g_s5.exe_base ? read_gptr(s5_daily_rva::kGameStatePtr) : nullptr);
+                if (gs != nullptr && gs[kGameStatePerfActiveOff] == 0u && g_s5.fn_try_midtick_render != nullptr) {
+                    g_s5.in_fleet_midtick_render = true;
+                    ++get_s5_stats()->fleet_serial_midtick_checks;
+                    g_s5.fn_try_midtick_render(gs, 0u);
+                    g_s5.in_fleet_midtick_render = false;
+                }
+            }
+        }
+    }
 }
 
 // ============================================================================
@@ -3607,6 +3667,155 @@ bool run_s5_daily_pool_selftest(uint32_t num_threads, uint32_t num_batches, uint
     return ok;
 }
 
+bool run_s5_pacing_fixes_selftest() {
+    static double  s_seen_double      = 0.0;
+    static uint32_t s_orig_qpc_calls  = 0;
+    static bool    s_pregate_allow    = true;
+    static uint32_t s_orig_fleet_runs = 0;
+    static uint32_t s_midtick_renders = 0;
+    static void*   s_last_gs          = nullptr;
+    static uint8_t s_last_force       = 0xFFu;
+
+    auto mock_orig_qpc = [](void* /*app*/, double arg1) -> uint8_t {
+        s_seen_double = arg1;
+        ++s_orig_qpc_calls;
+        return 1u;
+    };
+    auto mock_pregate = []() noexcept -> bool {
+        return s_pregate_allow;
+    };
+    auto mock_orig_fleet = [](void* /*fleet*/) {
+        ++s_orig_fleet_runs;
+    };
+    auto mock_try_midtick = [](void* gs, uint8_t force_flag) {
+        ++s_midtick_renders;
+        s_last_gs    = gs;
+        s_last_force = force_flag;
+    };
+
+    // Save g_s5 fields touched by test
+    const auto saved_orig_render  = g_s5.orig_should_render;
+    const auto saved_orig_fleet   = g_s5.orig_fleet_daily_serial;
+    const auto saved_try_midtick  = g_s5.fn_try_midtick_render;
+    const auto saved_throttle_tsc = g_s5.qpc_throttle_tsc;
+    const auto saved_last_tsc     = g_s5.last_render_tsc;
+    const auto saved_main_tid     = g_s5.main_tid;
+    const auto saved_tick         = g_s5.fleet_serial_render_tick;
+    const auto saved_in_mid       = g_s5.in_fleet_midtick_render;
+    const auto saved_mock_idler   = g_s5.mock_idler_slot;
+    const auto saved_mock_gs      = g_s5.mock_gamestate_slot;
+
+    bool ok = true;
+
+    // 1. Test S5A7: 64-bit double ABI & outer-render ([app + 0x5d0] == 0) bypass
+    alignas(16) uint8_t fake_app[0x600] = {};
+    g_s5.orig_should_render = +mock_orig_qpc;
+    g_s5.qpc_throttle_tsc   = 500000000ULL; // huge (~150 ms) window to guarantee deterministic RDTSC skip in mid-tick
+    g_s5.last_render_tsc    = 0ULL;
+    mts_set_midtick_pregate(+mock_pregate);
+
+    s_orig_qpc_calls = 0;
+    s_seen_double    = 0.0;
+    s_pregate_allow  = true;
+
+    // Mid-tick call #1 ([app + 0x5d0] == 1): passes through and arms last_render_tsc
+    fake_app[kIdlerInMidTickOff] = 1u;
+    const double kExpectedDouble = 0.001;
+    uint8_t r1 = detour_should_render_midtick_qpc(fake_app, kExpectedDouble);
+    uint64_t expected_bits = 0, seen_bits = 0;
+    std::memcpy(&expected_bits, &kExpectedDouble, sizeof(double));
+    std::memcpy(&seen_bits, &s_seen_double, sizeof(double));
+    if (r1 != 1u || s_orig_qpc_calls != 1u || seen_bits != expected_bits) ok = false;
+
+    // Mid-tick call #2 immediately (<1ms): throttled by RDTSC!
+    uint8_t r2 = detour_should_render_midtick_qpc(fake_app, kExpectedDouble);
+    if (r2 != 0u || s_orig_qpc_calls != 1u) ok = false;
+
+    // Outer render call ([app + 0x5d0] == 0) immediately (<1ms) AND even with pregate=false:
+    // MUST NEVER be suppressed by mid-tick RDTSC throttle or mid-tick pregate!
+    fake_app[kIdlerInMidTickOff] = 0u;
+    s_pregate_allow = false;
+    s_seen_double   = 0.0;
+    uint8_t r3 = detour_should_render_midtick_qpc(fake_app, kExpectedDouble);
+    std::memcpy(&seen_bits, &s_seen_double, sizeof(double));
+    if (r3 != 1u || s_orig_qpc_calls != 2u || seen_bits != expected_bits) ok = false;
+
+    // Mid-tick call #3 with last_render_tsc reset & pregate=false: blocked by pregate!
+    fake_app[kIdlerInMidTickOff] = 1u;
+    g_s5.last_render_tsc = 0ULL;
+    uint8_t r4 = detour_should_render_midtick_qpc(fake_app, kExpectedDouble);
+    if (r4 != 0u || s_orig_qpc_calls != 2u) ok = false;
+
+    mts_set_midtick_pregate(nullptr);
+
+    // 2. Test S5A8: CFleet::DailyUpdateSerial 64-fleet TryMidTickRender checkpoint
+    alignas(16) uint8_t fake_gs[0xa00] = {};
+    uint8_t* p_app = fake_app;
+    uint8_t* p_gs  = fake_gs;
+    g_s5.orig_fleet_daily_serial  = +mock_orig_fleet;
+    g_s5.fn_try_midtick_render    = +mock_try_midtick;
+    g_s5.main_tid                 = GetCurrentThreadId();
+    g_s5.fleet_serial_render_tick = 0u;
+    g_s5.in_fleet_midtick_render  = false;
+    g_s5.mock_idler_slot          = &p_app;
+    g_s5.mock_gamestate_slot      = &p_gs;
+
+    s_orig_fleet_runs = 0;
+    s_midtick_renders = 0;
+    s_last_gs         = nullptr;
+    s_last_force      = 0xFFu;
+    fake_app[kIdlerInMidTickOff]      = 1u;
+    fake_gs[kGameStatePerfActiveOff]  = 0u;
+
+    for (int i = 1; i <= 130; ++i) {
+        detour_fleet_daily_update_serial(nullptr);
+        const uint32_t exp_renders = static_cast<uint32_t>(i / 64);
+        if (s_midtick_renders != exp_renders) ok = false;
+    }
+    if (s_orig_fleet_runs != 130u || s_midtick_renders != 2u || s_last_gs != fake_gs || s_last_force != 0u) {
+        ok = false;
+    }
+
+    // When perf_active ([gs + 0x95c] != 0, `--one-year` benchmark): ZERO extra render checks!
+    fake_gs[kGameStatePerfActiveOff] = 1u;
+    g_s5.fleet_serial_render_tick    = 0u;
+    for (int i = 0; i < 128; ++i) {
+        detour_fleet_daily_update_serial(nullptr);
+    }
+    if (s_midtick_renders != 2u) ok = false;
+
+    // When !in_midtick ([app + 0x5d0] == 0): ZERO extra render checks!
+    fake_gs[kGameStatePerfActiveOff] = 0u;
+    fake_app[kIdlerInMidTickOff]     = 0u;
+    g_s5.fleet_serial_render_tick    = 0u;
+    for (int i = 0; i < 128; ++i) {
+        detour_fleet_daily_update_serial(nullptr);
+    }
+    if (s_midtick_renders != 2u) ok = false;
+
+    // When thread ID != main_tid: ZERO extra render checks!
+    fake_app[kIdlerInMidTickOff]  = 1u;
+    g_s5.main_tid                 = GetCurrentThreadId() ^ 0xFFFFu;
+    g_s5.fleet_serial_render_tick = 0u;
+    for (int i = 0; i < 128; ++i) {
+        detour_fleet_daily_update_serial(nullptr);
+    }
+    if (s_midtick_renders != 2u) ok = false;
+
+    // Restore g_s5
+    g_s5.orig_should_render       = saved_orig_render;
+    g_s5.orig_fleet_daily_serial  = saved_orig_fleet;
+    g_s5.fn_try_midtick_render    = saved_try_midtick;
+    g_s5.qpc_throttle_tsc         = saved_throttle_tsc;
+    g_s5.last_render_tsc          = saved_last_tsc;
+    g_s5.main_tid                 = saved_main_tid;
+    g_s5.fleet_serial_render_tick = saved_tick;
+    g_s5.in_fleet_midtick_render  = saved_in_mid;
+    g_s5.mock_idler_slot          = saved_mock_idler;
+    g_s5.mock_gamestate_slot      = saved_mock_gs;
+    return ok;
+}
+
 // ============================================================================
 // Module Lifecycle & Telemetry
 // ============================================================================
@@ -3691,9 +3900,15 @@ OptModuleResult init_opt_s5_daily(const MtContext& ctx) {
     g_s5.log_fn           = ctx.log_fn;
     g_s5.has_avx2         = s5_daily_cpu_supports_avx2();
     g_s5.verify_enabled   = mts_env_bool(L"MTS_S5_DAILY_VERIFY", false);
+    g_s5.main_tid         = GetCurrentThreadId();
+    g_s5.fleet_serial_render_tick = 0u;
+    g_s5.in_fleet_midtick_render  = false;
+    g_s5.mock_idler_slot          = nullptr;
+    g_s5.mock_gamestate_slot      = nullptr;
 
-    g_s5.enable_serial    = mts_env_bool(L"MTS_OPT_S5_DAILY_SERIAL",    true);
-    g_s5.enable_shipstats = mts_env_bool(L"MTS_OPT_S5_DAILY_SHIPSTATS", true);
+    g_s5.enable_serial        = mts_env_bool(L"MTS_OPT_S5_DAILY_SERIAL",    true);
+    g_s5.enable_fleet_midtick = g_s5.enable_serial && mts_env_bool(L"MTS_OPT_S5_FLEET_MIDTICK", true);
+    g_s5.enable_shipstats     = mts_env_bool(L"MTS_OPT_S5_DAILY_SHIPSTATS", true);
     g_s5.enable_fleetpar  = mts_env_bool(L"MTS_OPT_S5_DAILY_FLEETPAR",  true);
     g_s5.enable_modifier  = mts_env_bool(L"MTS_OPT_S5_DAILY_MODIFIER",  true);
     g_s5.enable_sensor    = mts_env_bool(L"MTS_OPT_S5_DAILY_SENSOR",    true);
@@ -3770,6 +3985,7 @@ OptModuleResult init_opt_s5_daily(const MtContext& ctx) {
     g_s5.fn_has_access      = reinterpret_cast<CountryHasAccessFn>(base + s5_daily_rva::kCountryHasAccessTo);
     g_s5.fn_bypass_access   = reinterpret_cast<CountryBypassAccessFn>(base + s5_daily_rva::kCountryBypassAccess);
     g_s5.fn_sys_access      = reinterpret_cast<CountrySysAccessFn>(base + s5_daily_rva::kCountrySysAccess);
+    g_s5.fn_try_midtick_render = reinterpret_cast<TryMidTickRenderFn>(base + kTryMidTickRender);
 
     auto install_detour_idx = [&](size_t idx, void* detour_fn, void** out_orig) -> bool {
         const auto& e = kS5DailyVerifyTable[idx];
@@ -3807,6 +4023,10 @@ OptModuleResult init_opt_s5_daily(const MtContext& ctx) {
                            reinterpret_cast<void**>(&g_s5.orig_ship_daily_regen));
         install_detour_idx(6, reinterpret_cast<void*>(&detour_should_render_midtick_qpc),
                            reinterpret_cast<void**>(&g_s5.orig_should_render));
+        if (g_s5.enable_fleet_midtick) {
+            install_detour_idx(28, reinterpret_cast<void*>(&detour_fleet_daily_update_serial),
+                               reinterpret_cast<void**>(&g_s5.orig_fleet_daily_serial));
+        }
     }
 
     // S5B: Fused Ship Regen & Power/MaxHP (indices 7..11)
@@ -3900,6 +4120,12 @@ void shutdown_opt_s5_daily(bool process_terminating) {
 
 void append_opt_s5_daily_json(char* buf, size_t buf_cap, size_t* pos) {
     const S5DailyStatsSnapshot s = get_opt_s5_daily_stats();
+    uint64_t fleet_serial_midtick_checks = 0;
+    uint32_t n_tls = g_s5_tls_count.load(std::memory_order_relaxed);
+    if (n_tls > kMaxS5StatThreads) n_tls = static_cast<uint32_t>(kMaxS5StatThreads);
+    for (uint32_t i = 0; i < n_tls; ++i) {
+        fleet_serial_midtick_checks += g_s5_tls_slots[i].fleet_serial_midtick_checks;
+    }
     mts_json_appendf(
         buf, buf_cap, pos,
         "{\n"
@@ -3920,6 +4146,7 @@ void append_opt_s5_daily_json(char* buf, size_t buf_cap, size_t* pos) {
         "      \"ship_regen_active_runs\": %llu,\n"
         "      \"qpc_render_skips\": %llu,\n"
         "      \"qpc_render_calls\": %llu,\n"
+        "      \"fleet_serial_midtick_checks\": %llu,\n"
         "      \"regen_all_fast\": %llu,\n"
         "      \"regen_all_fallback\": %llu,\n"
         "      \"calc_power_fast\": %llu,\n"
@@ -3964,6 +4191,7 @@ void append_opt_s5_daily_json(char* buf, size_t buf_cap, size_t* pos) {
         static_cast<unsigned long long>(s.ship_regen_active_runs),
         static_cast<unsigned long long>(s.qpc_render_skips),
         static_cast<unsigned long long>(s.qpc_render_calls),
+        static_cast<unsigned long long>(fleet_serial_midtick_checks),
         static_cast<unsigned long long>(s.regen_all_fast),
         static_cast<unsigned long long>(s.regen_all_fallback),
         static_cast<unsigned long long>(s.calc_power_fast),

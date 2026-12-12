@@ -1,5 +1,6 @@
 #include "probe.h"
 #include "mt_module.h"
+#include "version_info.h"
 
 #include <algorithm>
 #include <cstdarg>
@@ -11,7 +12,7 @@ namespace mts {
 
 namespace {
 
-// Verified Stellaris v4.6.2 (9281) PE TLS & CGameState / CEntityPool offsets
+// Verified Stellaris Corona Borealis v4.6.2 (9281) PE TLS & CGameState / CEntityPool offsets
 constexpr uintptr_t kExeTlsIndexRva      = 0x0334f560ULL;
 constexpr uintptr_t kTlsSThreadInfoInit  = 0x10630ULL;
 constexpr uintptr_t kTlsSThreadInfoMain  = 0x10648ULL;
@@ -29,6 +30,25 @@ constexpr uintptr_t kGameStateCombats    = 0x514ULL;
 constexpr uintptr_t kGameStatePerfActive = 0x95cULL;
 
 constexpr uintptr_t kPlanetPoolGlobalRva = 0x0335a388ULL;
+
+// Verified Stellaris Circinus v3.14.1592653 (b9c5) CGameState / CEntityPool / CPdxTaskPool offsets
+constexpr uintptr_t kV314GameStateDateTicks   = 0x0a8ULL;
+constexpr uintptr_t kV314GameStateColonies    = 0x44cULL; // CPlanetManager+0x14 active colonies
+constexpr uintptr_t kV314GameStateFleets      = 0x4b4ULL;
+constexpr uintptr_t kV314GameStateShips       = 0x4fcULL;
+constexpr uintptr_t kV314GameStateCountries   = 0x514ULL;
+constexpr uintptr_t kV314GameStateSystems     = 0x544ULL;
+constexpr uintptr_t kV314GameStatePops        = 0x5dcULL; // CPop active array
+constexpr uintptr_t kV314GameStateImpl        = 0x838ULL; // CGameStateImpl*
+constexpr uintptr_t kV314ImplCombats          = 0xc7cULL; // CCombat active array inside CGameStateImpl
+constexpr uintptr_t kV314GameStatePerfActive  = 0xa24ULL;
+
+constexpr uintptr_t kV314PlanetPoolGlobalRva  = 0x02c11878ULL;
+constexpr uintptr_t kV314EnableTaskThreadsRva = 0x0228fb40ULL;
+constexpr uintptr_t kV314NormalWorkersRva     = 0x02b0c75cULL; // 0x02b0c680 + 0xdc ("Short Task")
+constexpr uintptr_t kV314BelowNormalWorkersRva = 0x02b0ca5cULL; // 0x02b0c980 + 0xdc ("Long Task")
+constexpr uintptr_t kV314TaskThreadCountRva   = 0x02c08268ULL;
+
 constexpr int32_t   kDateEpochTicks      = 0x029c55c0;
 
 struct HookEntry {
@@ -162,8 +182,38 @@ static ThreadSlot* get_or_alloc_thread_slot() {
     return slot;
 }
 
+static inline uintptr_t query_perf_active_offset() noexcept {
+    return (g_cfg.target_build == StellarisTarget::V314_B9C5)
+        ? kV314GameStatePerfActive
+        : kGameStatePerfActive;
+}
+
+static StellarisPoolInfo query_stellaris_pool_v314(uintptr_t exe_base) {
+    StellarisPoolInfo out{};
+    if (!exe_base) {
+        return out;
+    }
+
+    const volatile uint8_t* enable_ptr = reinterpret_cast<const volatile uint8_t*>(exe_base + kV314EnableTaskThreadsRva);
+    out.enable_task_threads = (*enable_ptr != 0);
+
+    const int32_t normal_w = *reinterpret_cast<const volatile int32_t*>(exe_base + kV314NormalWorkersRva);
+    const int32_t below_w  = *reinterpret_cast<const volatile int32_t*>(exe_base + kV314BelowNormalWorkersRva);
+    const int32_t task_cnt = *reinterpret_cast<const volatile int32_t*>(exe_base + kV314TaskThreadCountRva);
+
+    out.abovenormal_workers = 0;
+    out.normal_workers      = (normal_w >= 0 && normal_w <= 256) ? normal_w : 0;
+    out.belownormal_workers = (below_w >= 0 && below_w <= 256) ? below_w : 0;
+    out.pool_initialized    = (out.normal_workers > 0 || out.belownormal_workers > 0);
+    if (out.pool_initialized) {
+        const int32_t p = (task_cnt > 0 && task_cnt <= 256) ? task_cnt : out.normal_workers;
+        out.parallelfor_participants = p + 1;
+    }
+    return out;
+}
+
 static inline uintptr_t get_stellaris_tls_block() {
-    if (!g_cfg.is_stellaris_exe || !g_cfg.exe_base) {
+    if (!g_cfg.is_stellaris_exe || !g_cfg.exe_base || g_cfg.target_build != StellarisTarget::V462_9281) {
         return 0;
     }
     const uint32_t exe_tls_idx = *reinterpret_cast<const uint32_t*>(g_cfg.exe_base + kExeTlsIndexRva);
@@ -175,7 +225,7 @@ static inline uintptr_t get_stellaris_tls_block() {
 }
 
 static inline bool is_current_thread_worker() {
-    if (g_cfg.is_stellaris_exe) {
+    if (g_cfg.is_stellaris_exe && g_cfg.target_build == StellarisTarget::V462_9281) {
         uintptr_t tls = get_stellaris_tls_block();
         if (tls) {
             uint32_t init_flags = *reinterpret_cast<const uint32_t*>(tls + kTlsWorkerInit);
@@ -212,7 +262,15 @@ static int32_t count_planet_pool_active() {
     if (!g_cfg.is_stellaris_exe || !g_cfg.exe_base) {
         return -1;
     }
-    const uintptr_t pool = *reinterpret_cast<const volatile uintptr_t*>(g_cfg.exe_base + kPlanetPoolGlobalRva);
+    uintptr_t pool_rva = 0;
+    if (g_cfg.target_build == StellarisTarget::V462_9281) {
+        pool_rva = kPlanetPoolGlobalRva;
+    } else if (g_cfg.target_build == StellarisTarget::V314_B9C5) {
+        pool_rva = kV314PlanetPoolGlobalRva;
+    } else {
+        return -1;
+    }
+    const uintptr_t pool = *reinterpret_cast<const volatile uintptr_t*>(g_cfg.exe_base + pool_rva);
     if (pool <= 0x10000ULL) {
         return -1;
     }
@@ -239,21 +297,37 @@ static inline void snapshot_gamestate_on_main(uintptr_t gs, bool scan_planet_poo
     g_last_gamestate_ptr = gs;
 
     GalaxyEntitySnapshot snap = g_galaxy_snapshot;
-    snap.date_ticks = *reinterpret_cast<const volatile int32_t*>(gs + kGameStateDateTicks);
-    decode_stellaris_date(snap.date_ticks, &snap.game_year, &snap.game_month, &snap.game_day);
-
-    auto read_nonneg = [gs](uintptr_t off) -> int32_t {
-        int32_t v = *reinterpret_cast<const volatile int32_t*>(gs + off);
+    auto read_nonneg = [](uintptr_t base_ptr, uintptr_t off) -> int32_t {
+        int32_t v = *reinterpret_cast<const volatile int32_t*>(base_ptr + off);
         return v >= 0 ? v : -1;
     };
 
-    snap.fleets     = read_nonneg(kGameStateFleets);
-    snap.ships      = read_nonneg(kGameStateShips);
-    snap.countries  = read_nonneg(kGameStateCountries);
-    snap.systems    = read_nonneg(kGameStateSystems);
-    snap.colonies   = read_nonneg(kGameStateColonies);
-    snap.pop_groups = read_nonneg(kGameStatePopGroups);
-    snap.combats    = read_nonneg(kGameStateCombats);
+    if (g_cfg.target_build == StellarisTarget::V314_B9C5) {
+        snap.date_ticks = *reinterpret_cast<const volatile int32_t*>(gs + kV314GameStateDateTicks);
+        decode_stellaris_date(snap.date_ticks, &snap.game_year, &snap.game_month, &snap.game_day);
+
+        snap.fleets     = read_nonneg(gs, kV314GameStateFleets);
+        snap.ships      = read_nonneg(gs, kV314GameStateShips);
+        snap.countries  = read_nonneg(gs, kV314GameStateCountries);
+        snap.systems    = read_nonneg(gs, kV314GameStateSystems);
+        snap.colonies   = read_nonneg(gs, kV314GameStateColonies);
+        snap.pop_groups = read_nonneg(gs, kV314GameStatePops);
+        const uintptr_t impl = *reinterpret_cast<const volatile uintptr_t*>(gs + kV314GameStateImpl);
+        snap.combats    = (impl > 0x10000ULL) ? read_nonneg(impl, kV314ImplCombats) : -1;
+    } else if (g_cfg.target_build == StellarisTarget::V462_9281) {
+        snap.date_ticks = *reinterpret_cast<const volatile int32_t*>(gs + kGameStateDateTicks);
+        decode_stellaris_date(snap.date_ticks, &snap.game_year, &snap.game_month, &snap.game_day);
+
+        snap.fleets     = read_nonneg(gs, kGameStateFleets);
+        snap.ships      = read_nonneg(gs, kGameStateShips);
+        snap.countries  = read_nonneg(gs, kGameStateCountries);
+        snap.systems    = read_nonneg(gs, kGameStateSystems);
+        snap.colonies   = read_nonneg(gs, kGameStateColonies);
+        snap.pop_groups = read_nonneg(gs, kGameStatePopGroups);
+        snap.combats    = read_nonneg(gs, kGameStateCombats);
+    } else {
+        return;
+    }
 
     if (scan_planet_pool) {
         int32_t p = count_planet_pool_active();
@@ -395,7 +469,11 @@ static bool write_file_atomic_win32(const wchar_t* dest_path, const void* data, 
 
 bool probe_core_init(const ProbeConfig& cfg) {
     g_cfg = cfg;
-    g_main_tid = cfg.is_stellaris_exe ? 0 : GetCurrentThreadId();
+    if (!cfg.is_stellaris_exe || cfg.target_build == StellarisTarget::V314_B9C5) {
+        g_main_tid = GetCurrentThreadId();
+    } else {
+        g_main_tid = 0;
+    }
 
     InterlockedExchange(&g_bench_completed, 0);
     InterlockedExchange(&g_final_flushed, 0);
@@ -438,10 +516,12 @@ bool probe_core_init(const ProbeConfig& cfg) {
         }
     }
 
-    probe_logf("stellaris_mt initialized (pid=%lu, exe_base=0x%llx, is_stellaris=%d, qpc_freq=%lld, tls_idx=%lu, fast_teb=%d, only_perf_run=%d, skip_inner=%d)",
+    probe_logf("stellaris_mt %s initialized (pid=%lu, exe_base=0x%llx, is_stellaris=%d, target=%s, qpc_freq=%lld, tls_idx=%lu, fast_teb=%d, only_perf_run=%d, skip_inner=%d)",
+               kMtsPluginVersion,
                GetCurrentProcessId(),
                static_cast<unsigned long long>(g_cfg.exe_base),
                g_cfg.is_stellaris_exe ? 1 : 0,
+               stellaris_target_name(g_cfg.target_build),
                static_cast<long long>(g_qpc_freq),
                static_cast<unsigned long>(g_tls_idx),
                g_fast_teb_tls ? 1 : 0,
@@ -678,7 +758,14 @@ bool probe_flush_json(const char* reason, bool allow_lock) {
         submit_worker   += g_thread_slots[t].submit_worker_nested_count;
     }
 
-    StellarisPoolInfo    pool = g_cfg.is_stellaris_exe ? query_stellaris_pool(g_cfg.exe_base) : StellarisPoolInfo{};
+    StellarisPoolInfo pool{};
+    if (g_cfg.is_stellaris_exe) {
+        if (g_cfg.target_build == StellarisTarget::V314_B9C5) {
+            pool = query_stellaris_pool_v314(g_cfg.exe_base);
+        } else if (g_cfg.target_build == StellarisTarget::V462_9281) {
+            pool = query_stellaris_pool(g_cfg.exe_base);
+        }
+    }
     GalaxyEntitySnapshot gs   = g_galaxy_snapshot;
 
     char date_str[32] = "0000.00.00";
@@ -690,6 +777,9 @@ bool probe_flush_json(const char* reason, bool allow_lock) {
     w.appendf("{\n");
     w.appendf("  \"schema_version\": 3,\n");
     w.appendf("  \"dll\": \"stellaris_mt\",\n");
+    w.appendf("  \"target_build\": ");
+    w.append_escaped_str(stellaris_target_name(g_cfg.target_build));
+    w.appendf(",\n");
     w.appendf("  \"pid\": %lu,\n", GetCurrentProcessId());
     w.appendf("  \"exe_base\": \"0x%016llx\",\n", static_cast<unsigned long long>(g_cfg.exe_base));
     w.appendf("  \"qpc_frequency_hz\": %lld,\n", static_cast<long long>(g_qpc_freq));
@@ -908,13 +998,15 @@ extern "C" uintptr_t probe_on_enter(
         }
     }
 
-    const bool can_read_gs = (g_cfg.is_stellaris_exe || g_cfg.allow_gamestate_read);
+    const bool can_read_gs = (g_cfg.is_stellaris_exe || g_cfg.allow_gamestate_read) &&
+                             (g_cfg.target_build != StellarisTarget::Unsupported);
+    const uintptr_t perf_off = query_perf_active_offset();
 
     uint8_t was_perf_active = 0;
     if (e.flags & kHookFlagAdvanceTick) {
         if (can_read_gs && orig_rcx > 0x10000ULL) {
             g_last_gamestate_ptr = orig_rcx;
-            was_perf_active = *reinterpret_cast<const volatile uint8_t*>(orig_rcx + kGameStatePerfActive);
+            was_perf_active = *reinterpret_cast<const volatile uint8_t*>(orig_rcx + perf_off);
 
             if (g_cfg.only_perf_run) {
                 if (was_perf_active != 0 && g_prev_perf_active == 0) {
@@ -925,7 +1017,8 @@ extern "C" uintptr_t probe_on_enter(
                     snapshot_gamestate_on_main(orig_rcx, true);
                     InterlockedExchange(&g_perf_window_active, 1);
                     DWORD gle = GetLastError();
-                    probe_logf("Perf-run window OPENED (CGameState+0x95c 0->1): all counters reset");
+                    probe_logf("Perf-run window OPENED (CGameState+0x%llx 0->1): all counters reset",
+                               static_cast<unsigned long long>(perf_off));
                     SetLastError(gle);
                 } else if (was_perf_active == 0) {
                     if (g_prev_perf_active != 0) {
@@ -1024,7 +1117,9 @@ extern "C" uintptr_t probe_on_exit(uintptr_t entry_rsp) {
         }
 
         const uint32_t flags = g_hooks[f.hook_id].flags;
-        const bool can_read_gs = (g_cfg.is_stellaris_exe || g_cfg.allow_gamestate_read);
+        const bool can_read_gs = (g_cfg.is_stellaris_exe || g_cfg.allow_gamestate_read) &&
+                                 (g_cfg.target_build != StellarisTarget::Unsupported);
+        const uintptr_t perf_off = query_perf_active_offset();
 
         if (flags & kHookFlagMonthlyUpdate) {
             const int64_t min_interval = g_qpc_freq / 4;
@@ -1040,7 +1135,7 @@ extern "C" uintptr_t probe_on_exit(uintptr_t entry_rsp) {
             }
         } else if (flags & kHookFlagAdvanceTick) {
             if (can_read_gs && f.arg1_rcx > 0x10000ULL) {
-                const uint8_t now_active = *reinterpret_cast<const volatile uint8_t*>(f.arg1_rcx + kGameStatePerfActive);
+                const uint8_t now_active = *reinterpret_cast<const volatile uint8_t*>(f.arg1_rcx + perf_off);
                 const bool perf_just_finished = (f.was_perf_active != 0 && now_active == 0);
 
                 snapshot_gamestate_on_main(f.arg1_rcx, perf_just_finished || g_galaxy_snapshot.planets < 0);
@@ -1053,7 +1148,8 @@ extern "C" uintptr_t probe_on_exit(uintptr_t entry_rsp) {
                         InterlockedExchange(&g_perf_window_active, 0);
                     }
                     InterlockedExchange(&g_bench_completed, 1);
-                    probe_logf("Benchmark completion detected: CGameState+0x95c transitioned 1 -> 0 after AdvanceTick (year=%d, sys=%d, countries=%d, colonies=%d, pops=%d, fleets=%d, ships=%d)",
+                    probe_logf("Benchmark completion detected: CGameState+0x%llx transitioned 1 -> 0 after AdvanceTick (year=%d, sys=%d, countries=%d, colonies=%d, pops=%d, fleets=%d, ships=%d)",
+                               static_cast<unsigned long long>(perf_off),
                                g_galaxy_snapshot.game_year,
                                g_galaxy_snapshot.systems,
                                g_galaxy_snapshot.countries,

@@ -1,6 +1,6 @@
-# Stellaris Multi-Thread Optimizer (`stellaris_mt.dll` / `version.dll`)
+# Stellaris Multi-Thread Optimizer (`stellaris_mt.dll` / `version.dll`, `v1.1.0`)
 
-Plug-and-play native C++20 runtime performance module for **Stellaris v4.6.2 "Corona Borealis" (checksum `9281`)** on Windows x64.
+Plug-and-play universal single-binary C++20 runtime performance module for **Stellaris v4.6.2 "Corona Borealis" (`9281`)** and **Stellaris v3.14.1592653 "Circinus" (`b9c5`)** on Windows x64.
 
 ---
 
@@ -8,13 +8,15 @@ Plug-and-play native C++20 runtime performance module for **Stellaris v4.6.2 "Co
 
 1. **Open your Stellaris game folder**: In Steam, right-click **Stellaris** → **Manage** → **Browse local files** (the folder containing `stellaris.exe`, e.g. `...\SteamLibrary\steamapps\common\Stellaris\`).
 2. **Place `version.dll` and `stellaris_mt.ini` directly next to `stellaris.exe`** (do not leave them inside a subfolder):
-   - From a **GitHub Release zip**: extract `version.dll` and `stellaris_mt.ini` directly into the `Stellaris\` folder (`stellaris_mt.ini` is ready to use out of the box!).
-   - From **source build**: copy `mt\build\stellaris_mt.dll` → `version.dll` and `mt\dist\stellaris_mt.ini.example` → `stellaris_mt.ini`.
+   - From a **GitHub Release zip** (`stellaris_mt_universal_win64.zip`): extract `version.dll` and `stellaris_mt.ini` directly into the `Stellaris\` folder (`stellaris_mt.ini` is ready to use out of the box on both v4.6.2 and v3.14.1592653!).
+   - From **source build**: copy `mt\build\stellaris_mt.dll` → `version.dll` and `mt\dist\stellaris_mt.ini.example` → `stellaris_mt.ini` (or run `build.bat` and copy from `build\`).
 3. **(Optional) Tune `stellaris_mt.ini` in Notepad for your CPU**:
-   - **Single-CCD AMD 3D V-Cache** (`5800X3D` / `5700X3D` / `7800X3D` / `9800X3D`) — **active by default; no changes needed**.
+   - **Single-CCD AMD 3D V-Cache** (`5800X3D` / `5700X3D` / `7800X3D` / `9800X3D`) or standard 6–8 core CPUs — **active by default; no changes needed**.
    - **Dual-CCD AMD 3D V-Cache** (`7950X3D` / `9950X3D`) — remove the leading `# ` on each line under `[preset_dual_ccd_x3d]` and save.
+   - **Dual-CCD Non-X3D AMD Ryzen 9** (`5900X` / `5950X` / `7900X` / `7950X` / `9900X` / `9950X`) — already runs Main + Normal workers unpinned across both CCDs with `BelowNormal` offloaded to CCD1 by default; optionally remove the leading `# ` under `[preset_dual_ccd_non_x3d]` to scale `MTS_SMT_THREADS` to `14–16`.
    - **Intel Hybrid / Non-AMD** (`13900KF` / `14900KF` / Core Ultra) — remove the leading `# ` on each line under `[preset_intel_hybrid]` and save.
 4. **Launch Stellaris normally** from Steam or the Paradox Launcher (**no mod activation in Launcher and no launch options needed**). Open `stellaris_mt.log` beside `stellaris.exe` to confirm:
+   - Line 1 shows `stellaris_mt v1.1.0 initialized (... target=v4.6.2-9281 ...)` or `target=v3.14.1592653-b9c5`
    - `CONFIG: loaded N keys from ...\stellaris_mt.ini`
    - Every enabled `OPT MODULE` reports `installed=1 hooks_failed=0`.
 
@@ -28,8 +30,10 @@ Delete `version.dll` and `stellaris_mt.ini` (and optional `stellaris_mt.log`) fr
 
 - **Environment variables ALWAYS win over `stellaris_mt.ini`.** Any `MTS_*` variable already present in the process environment is never overwritten by `stellaris_mt.ini`.
 - **Zero-overhead pass-through default:** If `stellaris_mt.ini` is not present beside `version.dll` and no `MTS_*` environment variables are set, no hooks or patches are installed.
-- **Strict version guard:** Every hook and in-place patch verifies exact x64 machine-code signatures against Stellaris v4.6.2 (`9281`) before patching. On a different game version, mismatched signatures safely refuse to patch instead of crashing.
-- **Bit-exactness verified:** Validated on Stellaris **v4.6.2 (`9281`)** with **100.000% SHA-256 bit-identical** `debug_dumpgamestate` parity on 30-day test saves (`9,529,518 bytes`, `0` diffs; `3,846,550` live shadow checks, `0` mismatches) and an 80-year continuous 5,000-star stability run (`2220 -> 2300`, `0` crashes, flat `PeakWS = 5,268 MB`); previously validated on **v4.6.1 (`25d2`)** (`674,562/674,562` lines, `0` diffs; **`149.7M+` live modded shadow checks with `0` mismatches** across all **153 verified hook/patch sites**, 11 optimization modules Stages 3A–6.5 + 1 IAT hook) and 20-year (`2200 -> 2220`, 72,018 ticks) crash-free stability.
+- **Strict version guard:** Every hook and in-place patch verifies exact x64 machine-code signatures against **Stellaris v4.6.2 (`9281`)** (11 modules, 154 verified sites) or **Stellaris v3.14.1592653 (`b9c5`)** (9 modules, 101 verified sites) before patching. On any unrecognized game version or executable, it acts as a zero-hook pass-through proxy instead of crashing.
+- **Bit-exactness verified:**
+  - **Stellaris v4.6.2 (`9281`)**: **100.000% SHA-256 bit-identical** `debug_dumpgamestate` parity on 30-day test saves (`9,529,518 bytes`, `0` diffs; `3,846,550` live shadow checks, `0` mismatches), 80-year continuous 5,000-star stability run (`2220 -> 2300`, `0` crashes, flat `PeakWS = 5,268 MB`), and `149.7M+` live modded shadow checks on v4.6.1 (`25d2`) with `0` mismatches.
+  - **Stellaris v3.14.1592653 (`b9c5`)**: **100.000% SHA-256 bit-identical** `debug_dumpgamestate` parity on 30-day test saves (`11,859,109 bytes`, `random_count` delta `0`), plus `4.81M` new-game smoke shadow checks across all 9/9 modules with `0` mismatches.
 
 ---
 
@@ -41,6 +45,17 @@ Delete `version.dll` and `stellaris_mt.ini` (and optional `stellaris_mt.log`) fr
 |---|---:|---:|---:|
 | **Save Load** | `483.42 s` (`8m 03s`) | **`41.61 s`** | **`11.62×` faster** |
 | **1-Year Live Sim (`360d`)** | `371.70 s` (`6m 11.7s`) | **`111.68 s` (`1m 51.7s`)** | **`3.33×` faster (`310.2 ms/day`)** |
+
+- **`v1.1.0` L2 Sparse CSR (`opt_ai`) on 920-Hyper-Relay Late-Game Galaxies**: Replaces `O(K^3)` Floyd-Warshall and the `512`-portal cap with `<220 KB` L2-resident Forward/Reverse Sparse CSR + Bidirectional 4-ary Heap Dijkstra / Resumable Source Cache (**`10.49×` faster `RecalcCachedData` save-load** and **`+22.4%` faster simulation** vs `v1.0.0`, `-120 MB` lower RAM on 5,000-star galaxies, `0` fallbacks).
+
+### Stellaris v3.14.1592653 (`b9c5`) — 2,500-Star & 1,000-Star Late-Game Galaxies (`2450 -> 2451`)
+
+| Scenario (`360d` / Save Load) | Vanilla v3.14 | Full MT v1.1.0 (9 Modules) | Improvement |
+|---|---:|---:|---:|
+| **2,500-Star Pure Save Load** | `77.61 s` | **`37.80 s`** (`DistMatrix 41.60 ms`) | **`2.05×` faster load** |
+| **2,500-Star 1-Yr Sim (`tpt=1`, Smart 30Hz)** | `265.44 s` | **`165.03 s`** (`458.4 ms/day`) | **`1.61×` faster** (**`-930 MB` RAM**, **`3.90×` less kernel CPU**) |
+| **2,500-Star 1-Yr Pure Sim (`tpt=10`)** | `216.95 s` | **`119.15 s`** (`331.0 ms/day`) | **`1.82×` faster** (**`4.54×` less kernel CPU**, **`11.1×` fewer page faults**) |
+| **1,000-Star DistMatrix / 1-Yr `tpt=1`** | `602.4 ms` / `145.94 s` | **`6.82 ms`** / **`113.76 s`** | **`88.3×` DistMatrix** / **`1.28×` sim** (`-26.5×` `CModifierNode` stalls) |
 
 ### Stellaris v4.6.1 (`25d2`) Historical Deep-Dive — 5,000-Star Year-2700 Save (`53,678` ships)
 
@@ -84,4 +99,4 @@ Delete `version.dll` and `stellaris_mt.ini` (and optional `stellaris_mt.log`) fr
 
 - **Nothing happened / no `stellaris_mt.log`:** Ensure the DLL is named `version.dll` (not `stellaris_mt.dll`) in the exact same folder as `stellaris.exe`, and `stellaris_mt.ini` (not `.ini.example`) is in that same folder with `MTS_MT_LOG = stellaris_mt.log`.
 - **Want faster Galaxy-Map fast-forwarding without losing combat FPS?** Uncomment `MTS_RENDER_FAST_HZ = 30` (or `15`) in `[render_stage6]` — solar-system view, pause, camera movement, and mouse/keyboard input automatically run at full native 60–240 FPS!
-- **Bisecting a mod conflict:** Set any individual module (`MTS_OPT_AI`, `MTS_OPT_DAILY`, `MTS_OPT_MICRO`, `MTS_OPT_S4_DAILY`, `MTS_OPT_S4_MICRO`, `MTS_OPT_S4_AI`, `MTS_OPT_S5_DAILY`, `MTS_OPT_S6_RENDER`, `MTS_OPT_ALLOCATOR`, `MTS_OPT_DISTMATRIX`, or any sub-toggle listed in `stellaris_mt.ini.example`) to `0` in `stellaris_mt.ini` and relaunch.
+- **Bisecting a mod conflict or v3.14 behavior:** Set any individual module (`MTS_OPT_AI`, `MTS_OPT_DAILY`, `MTS_OPT_MICRO`, `MTS_OPT_S4_DAILY`, `MTS_OPT_S4_MICRO`, `MTS_OPT_S4_AI`, `MTS_OPT_S5_DAILY`, `MTS_OPT_S6_RENDER`, `MTS_OPT_V314_POPS`, `MTS_OPT_V314_TRADE`, `MTS_OPT_ALLOCATOR`, `MTS_OPT_DISTMATRIX`, or any sub-toggle such as `MTS_OPT_TRIGGER_UAF_GUARD` or `MTS_OPT_S5_FLEET_MIDTICK` listed in `stellaris_mt.ini.example`) to `0` in `stellaris_mt.ini` and relaunch.

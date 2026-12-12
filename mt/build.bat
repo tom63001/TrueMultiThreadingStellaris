@@ -68,16 +68,18 @@ if exist "%ROOT%third_party\mimalloc\src\static.c" (
     echo [3/7] WARNING: third_party\mimalloc\src\static.c not found yet
 )
 
-echo [4/7] Compiling stellaris_mt C++20 core and all 11 Stage 3A+3B+4+5+6 optimization modules (/O2 /MT /W4 /std:c++20)...
+echo [4/7] Compiling stellaris_mt C++20 universal core, v4.6.2 (11 modules) and v3.14 (9 modules) (/O2 /MT /W4 /std:c++20)...
 cl /nologo /c /O2 /Oi /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
     /DMI_STATIC_LIB /DMI_BUILD_RELEASE /DMI_DEBUG=0 ^
     /DMTS_ENABLE_OPT_AI /DMTS_ENABLE_OPT_DAILY /DMTS_ENABLE_OPT_MICRO ^
     /DMTS_ENABLE_OPT_S4_DAILY /DMTS_ENABLE_OPT_S4_MICRO /DMTS_ENABLE_OPT_S4_AI ^
     /DMTS_ENABLE_OPT_S5_DAILY /DMTS_ENABLE_OPT_S6_RENDER ^
+    /DMTS_ENABLE_V314_MODULES ^
     /I"%ROOT%src" !MIMALLOC_INC! /Fo"%OBJ%\\" ^
     "%ROOT%src\config.cpp" ^
     "%ROOT%src\hook.cpp" ^
     "%ROOT%src\topology.cpp" ^
+    "%ROOT%src\target_detect.cpp" ^
     "%ROOT%src\probe.cpp" ^
     "%ROOT%src\opt_distmatrix.cpp" ^
     "%ROOT%src\opt_allocator.cpp" ^
@@ -90,10 +92,20 @@ cl /nologo /c /O2 /Oi /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /D
     "%ROOT%src\opt_s4_ai.cpp" ^
     "%ROOT%src\opt_s5_daily.cpp" ^
     "%ROOT%src\opt_s6_render.cpp" ^
+    "%ROOT%src\v314\v314_dispatch.cpp" ^
+    "%ROOT%src\v314\opt_v314_allocator.cpp" ^
+    "%ROOT%src\v314\opt_v314_fastmath.cpp" ^
+    "%ROOT%src\v314\opt_v314_distmatrix.cpp" ^
+    "%ROOT%src\v314\opt_v314_scheduler.cpp" ^
+    "%ROOT%src\v314\opt_v314_ai.cpp" ^
+    "%ROOT%src\v314\opt_v314_daily.cpp" ^
+    "%ROOT%src\v314\opt_v314_micro.cpp" ^
+    "%ROOT%src\v314\opt_v314_pops_trade.cpp" ^
+    "%ROOT%src\v314\opt_v314_render.cpp" ^
     "%ROOT%src\dllmain.cpp"
 if errorlevel 1 exit /b 1
 
-echo [5/7] Linking stellaris_mt.dll (with all 17 version.dll proxy forwards)...
+echo [5/7] Linking universal stellaris_mt.dll (with all 17 version.dll proxy forwards)...
 link /nologo /DLL /OPT:REF /OPT:ICF /PDBALTPATH:%%_PDB%% ^
     /DEF:"%ROOT%src\version_proxy.def" ^
     /OUT:"%BUILD%\stellaris_mt.dll" ^
@@ -102,6 +114,7 @@ link /nologo /DLL /OPT:REF /OPT:ICF /PDBALTPATH:%%_PDB%% ^
     "%OBJ%\config.obj" ^
     "%OBJ%\hook.obj" ^
     "%OBJ%\topology.obj" ^
+    "%OBJ%\target_detect.obj" ^
     "%OBJ%\probe.obj" ^
     "%OBJ%\opt_distmatrix.obj" ^
     "%OBJ%\opt_allocator.obj" ^
@@ -114,6 +127,16 @@ link /nologo /DLL /OPT:REF /OPT:ICF /PDBALTPATH:%%_PDB%% ^
     "%OBJ%\opt_s4_ai.obj" ^
     "%OBJ%\opt_s5_daily.obj" ^
     "%OBJ%\opt_s6_render.obj" ^
+    "%OBJ%\v314_dispatch.obj" ^
+    "%OBJ%\opt_v314_allocator.obj" ^
+    "%OBJ%\opt_v314_fastmath.obj" ^
+    "%OBJ%\opt_v314_distmatrix.obj" ^
+    "%OBJ%\opt_v314_scheduler.obj" ^
+    "%OBJ%\opt_v314_ai.obj" ^
+    "%OBJ%\opt_v314_daily.obj" ^
+    "%OBJ%\opt_v314_micro.obj" ^
+    "%OBJ%\opt_v314_pops_trade.obj" ^
+    "%OBJ%\opt_v314_render.obj" ^
     "%OBJ%\dllmain.obj" ^
     !MIMALLOC_OBJ! ^
     "%OBJ%\sys_version_stub.lib" ^
@@ -123,7 +146,7 @@ if errorlevel 1 exit /b 1
 copy /Y "%BUILD%\stellaris_mt.dll" "%BUILD%\version.dll" >nul
 if exist "%BUILD%\stellaris_mt.ini" del /Q "%BUILD%\stellaris_mt.ini" >nul 2>&1
 
-echo [6/7] Building standalone self-test executables (12 suites)...
+echo [6/7] Building standalone self-test executables (19 suites)...
 cl /nologo /O2 /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
     /I"%ROOT%src" /Fo"%OBJ%\\" /Fe"%BUILD%\test_hook.exe" ^
     "%ROOT%test\test_hook.cpp" ^
@@ -131,9 +154,35 @@ cl /nologo /O2 /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /DNOMINMA
     "%OBJ%\config.obj" ^
     "%OBJ%\hook.obj" ^
     "%OBJ%\topology.obj" ^
+    "%OBJ%\target_detect.obj" ^
     "%OBJ%\probe.obj" ^
     /link kernel32.lib user32.lib
 if errorlevel 1 exit /b 1
+
+if exist "%ROOT%test\test_target_detect.cpp" (
+    cl /nologo /O2 /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
+        /I"%ROOT%src" /Fo"%OBJ%\\" /Fe"%BUILD%\test_target_detect.exe" ^
+        "%ROOT%test\test_target_detect.cpp" ^
+        "%OBJ%\trampoline.obj" ^
+        "%OBJ%\config.obj" ^
+        "%OBJ%\hook.obj" ^
+        "%OBJ%\topology.obj" ^
+        "%OBJ%\target_detect.obj" ^
+        "%OBJ%\probe.obj" ^
+        "%OBJ%\v314_dispatch.obj" ^
+        "%OBJ%\opt_v314_allocator.obj" ^
+        "%OBJ%\opt_v314_fastmath.obj" ^
+        "%OBJ%\opt_v314_distmatrix.obj" ^
+        "%OBJ%\opt_v314_scheduler.obj" ^
+        "%OBJ%\opt_v314_ai.obj" ^
+        "%OBJ%\opt_v314_daily.obj" ^
+        "%OBJ%\opt_v314_micro.obj" ^
+        "%OBJ%\opt_v314_pops_trade.obj" ^
+        "%OBJ%\opt_v314_render.obj" ^
+        !MIMALLOC_OBJ! ^
+        /link kernel32.lib user32.lib advapi32.lib bcrypt.lib
+    if errorlevel 1 exit /b 1
+)
 
 if exist "%ROOT%test\test_distmatrix.cpp" (
     cl /nologo /O2 /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
@@ -248,6 +297,72 @@ if exist "%ROOT%test\test_s6_render.cpp" (
     if errorlevel 1 exit /b 1
 )
 
+if exist "%ROOT%test\test_v314_alloc_math.cpp" (
+    cl /nologo /O2 /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
+        /DMI_STATIC_LIB /DMI_BUILD_RELEASE /DMI_DEBUG=0 ^
+        /I"%ROOT%src" !MIMALLOC_INC! /Fo"%OBJ%\\" /Fe"%BUILD%\test_v314_alloc_math.exe" ^
+        "%ROOT%test\test_v314_alloc_math.cpp" ^
+        "%OBJ%\hook.obj" ^
+        "%OBJ%\opt_v314_allocator.obj" ^
+        "%OBJ%\opt_v314_fastmath.obj" ^
+        !MIMALLOC_OBJ! ^
+        /link kernel32.lib user32.lib advapi32.lib bcrypt.lib
+    if errorlevel 1 exit /b 1
+)
+
+if exist "%ROOT%test\test_v314_scheduler.cpp" (
+    cl /nologo /O2 /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
+        /I"%ROOT%src" /Fo"%OBJ%\\" /Fe"%BUILD%\test_v314_scheduler.exe" ^
+        "%ROOT%test\test_v314_scheduler.cpp" ^
+        "%OBJ%\hook.obj" ^
+        "%OBJ%\topology.obj" ^
+        "%OBJ%\opt_v314_scheduler.obj" ^
+        /link kernel32.lib user32.lib
+    if errorlevel 1 exit /b 1
+)
+
+if exist "%ROOT%test\test_v314_graph_ai.cpp" (
+    cl /nologo /O2 /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
+        /I"%ROOT%src" /Fo"%OBJ%\\" /Fe"%BUILD%\test_v314_graph_ai.exe" ^
+        "%ROOT%test\test_v314_graph_ai.cpp" ^
+        "%OBJ%\hook.obj" ^
+        "%OBJ%\opt_v314_distmatrix.obj" ^
+        "%OBJ%\opt_v314_ai.obj" ^
+        /link kernel32.lib user32.lib
+    if errorlevel 1 exit /b 1
+)
+
+if exist "%ROOT%test\test_v314_daily_micro.cpp" (
+    cl /nologo /O2 /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
+        /I"%ROOT%src" /Fo"%OBJ%\\" /Fe"%BUILD%\test_v314_daily_micro.exe" ^
+        "%ROOT%test\test_v314_daily_micro.cpp" ^
+        "%OBJ%\hook.obj" ^
+        "%OBJ%\opt_v314_daily.obj" ^
+        "%OBJ%\opt_v314_micro.obj" ^
+        /link kernel32.lib user32.lib
+    if errorlevel 1 exit /b 1
+)
+
+if exist "%ROOT%test\test_v314_pops_trade.cpp" (
+    cl /nologo /O2 /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
+        /I"%ROOT%src" /Fo"%OBJ%\\" /Fe"%BUILD%\test_v314_pops_trade.exe" ^
+        "%ROOT%test\test_v314_pops_trade.cpp" ^
+        "%OBJ%\hook.obj" ^
+        "%OBJ%\opt_v314_pops_trade.obj" ^
+        /link kernel32.lib user32.lib
+    if errorlevel 1 exit /b 1
+)
+
+if exist "%ROOT%test\test_v314_render.cpp" (
+    cl /nologo /O2 /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
+        /I"%ROOT%src" /Fo"%OBJ%\\" /Fe"%BUILD%\test_v314_render.exe" ^
+        "%ROOT%test\test_v314_render.cpp" ^
+        "%OBJ%\hook.obj" ^
+        "%OBJ%\opt_v314_render.obj" ^
+        /link kernel32.lib user32.lib
+    if errorlevel 1 exit /b 1
+)
+
 if exist "%ROOT%tools\rip_profiler.cpp" (
     echo [7/7] Building multi-thread x64 stack-walk profiler rip_profiler.exe...
     cl /nologo /O2 /EHsc /MT /W4 /std:c++20 /DNDEBUG ^
@@ -258,9 +373,9 @@ if exist "%ROOT%tools\rip_profiler.cpp" (
 )
 
 echo.
-echo [OK] Stage 3A+3B+4+5+6 Build Succeeded:
+echo [OK] Universal (v4.6.2 + v3.14.1592653) Build Succeeded:
 echo   DLL  : %BUILD%\version.dll (and %BUILD%\stellaris_mt.dll)
 echo   TOOL : %BUILD%\rip_profiler.exe
-echo   TESTS: test_hook, test_distmatrix, test_allocator, test_scheduler, test_ai, test_daily, test_micro, test_s4_daily, test_s4_micro, test_s4_ai, test_s5_daily, test_s6_render
+echo   TESTS: 19 suites (test_hook, test_target_detect, 11 v4.6.2 suites, 6 v3.14 suites)
 endlocal
 exit /b 0

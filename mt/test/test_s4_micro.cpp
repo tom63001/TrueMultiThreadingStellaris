@@ -58,7 +58,25 @@ bool read_pe_rva_bytes(const char* exe_path, uint32_t rva, uint8_t* out, size_t 
     return false;
 }
 
-constexpr const char* kStellarisExe = "D:\\SteamLibrary\\steamapps\\common\\Stellaris\\stellaris.exe";
+bool is_v462_stellaris_pe(const char* exe_path) {
+    std::ifstream f(exe_path, std::ios::binary);
+    if (!f) return false;
+    IMAGE_DOS_HEADER dos{};
+    f.read(reinterpret_cast<char*>(&dos), sizeof(dos));
+    if (!f || dos.e_magic != IMAGE_DOS_SIGNATURE) return false;
+    f.seekg(dos.e_lfanew, std::ios::beg);
+    IMAGE_NT_HEADERS64 nt{};
+    f.read(reinterpret_cast<char*>(&nt), sizeof(nt));
+    return f && nt.Signature == IMAGE_NT_SIGNATURE && nt.FileHeader.TimeDateStamp == 0x6b12a621u;
+}
+
+const char* resolve_v462_stellaris_exe() {
+    constexpr const char* kV462Exe = "D:\\SteamLibrary\\steamapps\\common\\Stellaris_4.6.2\\stellaris.exe";
+    if (is_v462_stellaris_pe(kV462Exe)) return kV462Exe;
+    constexpr const char* kDefaultExe = "D:\\SteamLibrary\\steamapps\\common\\Stellaris\\stellaris.exe";
+    if (is_v462_stellaris_pe(kDefaultExe)) return kDefaultExe;
+    return nullptr;
+}
 
 // ============================================================================
 // [Test 1] S4M4 Stateless Counter-PRNG vs REAL stellaris.exe 0x01c3e33b..0x01c3e387
@@ -70,13 +88,20 @@ void test_crandom_exact() {
     check(exec_mem != nullptr, "VirtualAlloc RWX for real CRandom hash kernel");
     if (!exec_mem) return;
 
+    const char* exe = resolve_v462_stellaris_exe();
+    if (!exe) {
+        std::printf("  [SKIP] v4.6.2 stellaris.exe not found; skipping live CRandom PE check\n");
+        VirtualFree(exec_mem, 0, MEM_RELEASE);
+        return;
+    }
+
     // Extract real stellaris.exe machine code:
     //   0x01c3e33b (7B): imul eax, r8d, 0x4ad685b3
     //   0x01c3e353 (52B): sub ecx, eax ... btr edi, 0x1f (ends at 0x01c3e387)
     uint8_t part1[7]  = {};
     uint8_t part2[52] = {};
-    const bool ok1 = read_pe_rva_bytes(kStellarisExe, 0x01c3e33bu, part1, sizeof(part1));
-    const bool ok2 = read_pe_rva_bytes(kStellarisExe, 0x01c3e353u, part2, sizeof(part2));
+    const bool ok1 = read_pe_rva_bytes(exe, 0x01c3e33bu, part1, sizeof(part1));
+    const bool ok2 = read_pe_rva_bytes(exe, 0x01c3e353u, part2, sizeof(part2));
     check(ok1 && ok2, "Loaded real stellaris.exe CRandom hash kernel bytes");
 
     if (ok1 && ok2) {
@@ -135,11 +160,19 @@ void test_murmur3_exact() {
     check(exec_mem != nullptr, "VirtualAlloc RWX for real Murmur3");
     if (!exec_mem) return;
 
+    check(mts::s4_murmur3_u32_exact(nullptr, 0) == 0u, "Murmur3(nullptr, 0) == 0");
+    const char* exe = resolve_v462_stellaris_exe();
+    if (!exe) {
+        std::printf("  [SKIP] v4.6.2 stellaris.exe not found; skipping live Murmur3 PE check\n");
+        VirtualFree(exec_mem, 0, MEM_RELEASE);
+        return;
+    }
+
     // 0x01d066b0..0x01d068d6 (0x226 bytes): 100% PIC, 0 external refs (0x01d06850 calls 0x01d066b0 via rel32!)
     constexpr uint32_t kStartRva = 0x01d066b0u;
     constexpr uint32_t kHashRva  = 0x01d06850u;
     constexpr size_t   kLen      = 0x226u;
-    const bool loaded = read_pe_rva_bytes(kStellarisExe, kStartRva, exec_mem, kLen);
+    const bool loaded = read_pe_rva_bytes(exe, kStartRva, exec_mem, kLen);
     check(loaded, "Loaded real stellaris.exe Murmur3 bytes 0x01d066b0..0x01d068d6");
 
     if (loaded) {
@@ -189,20 +222,25 @@ void test_sin_lut_and_math() {
     uint8_t* exec_mem = static_cast<uint8_t*>(VirtualAlloc(nullptr, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
     check(exec_mem != nullptr, "VirtualAlloc RWX for real Sin_QuarterTurn");
     if (exec_mem) {
-        const bool loaded = read_pe_rva_bytes(kStellarisExe, 0x01d0cbf0u, exec_mem, 0x32bu);
-        check(loaded, "Loaded real stellaris.exe 0x01d0cbf0..0x01d0cf1b");
-        if (loaded) {
-            FlushInstructionCache(GetCurrentProcess(), exec_mem, 0x32bu);
-            using QSinFn = int64_t* (__fastcall*)(int64_t*, const int64_t*);
-            auto real_qsin = reinterpret_cast<QSinFn>(exec_mem);
-            int mm = 0;
-            for (size_t i = 0; i < mts::kS4SinLutSize; ++i) {
-                const int64_t in_v = static_cast<int64_t>(i);
-                int64_t out_v = 0;
-                real_qsin(&out_v, &in_v);
-                if (out_v != static_cast<int64_t>(lut[i])) ++mm;
+        const char* exe = resolve_v462_stellaris_exe();
+        if (!exe) {
+            std::printf("  [SKIP] v4.6.2 stellaris.exe not found; skipping live Sin_QuarterTurn PE check\n");
+        } else {
+            const bool loaded = read_pe_rva_bytes(exe, 0x01d0cbf0u, exec_mem, 0x32bu);
+            check(loaded, "Loaded real stellaris.exe 0x01d0cbf0..0x01d0cf1b");
+            if (loaded) {
+                FlushInstructionCache(GetCurrentProcess(), exec_mem, 0x32bu);
+                using QSinFn = int64_t* (__fastcall*)(int64_t*, const int64_t*);
+                auto real_qsin = reinterpret_cast<QSinFn>(exec_mem);
+                int mm = 0;
+                for (size_t i = 0; i < mts::kS4SinLutSize; ++i) {
+                    const int64_t in_v = static_cast<int64_t>(i);
+                    int64_t out_v = 0;
+                    real_qsin(&out_v, &in_v);
+                    if (out_v != static_cast<int64_t>(lut[i])) ++mm;
+                }
+                check(mm == 0, "0 / 157,081 mismatches vs REAL stellaris.exe 0x01d0cbf0!");
             }
-            check(mm == 0, "0 / 157,081 mismatches vs REAL stellaris.exe 0x01d0cbf0!");
         }
         VirtualFree(exec_mem, 0, MEM_RELEASE);
     }
@@ -408,9 +446,15 @@ void test_pe64_verify_table() {
     const size_t n = mts::get_s4_micro_verify_table(&entries);
     check(n == 7u, "Verify table contains exactly 7 sites");
 
+    const char* exe = resolve_v462_stellaris_exe();
+    if (!exe) {
+        std::printf("  [SKIP] v4.6.2 stellaris.exe not found; skipping live PE check\n");
+        return;
+    }
+
     for (size_t i = 0; i < n; ++i) {
         uint8_t actual[32] = {};
-        const bool ok_read = read_pe_rva_bytes(kStellarisExe, entries[i].rva, actual, entries[i].len);
+        const bool ok_read = read_pe_rva_bytes(exe, entries[i].rva, actual, entries[i].len);
         const bool ok_cmp  = ok_read && (std::memcmp(actual, entries[i].expected_bytes, entries[i].len) == 0);
         if (!ok_cmp) {
             std::printf("  [FAIL] PE mismatch at %s (0x%08x)\n", entries[i].name, entries[i].rva);

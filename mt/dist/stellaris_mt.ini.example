@@ -1,11 +1,14 @@
 # ==============================================================================
-# stellaris_mt.ini - Plug-and-Play Configuration for Stellaris v4.6.2 (9281)
+# stellaris_mt.ini - Universal Config for Stellaris v4.6.2 (9281) & v3.14.1592653 (b9c5)
 # ==============================================================================
 # HOW TO USE:
 #   1. Copy `stellaris_mt.dll` next to `stellaris.exe` and rename it to `version.dll`.
 #   2. Copy this file next to `version.dll` and rename it to `stellaris_mt.ini`.
-#   3. Pick ONE hardware preset below (Single-CCD AMD X3D is active by default).
+#   3. Pick ONE hardware preset below (Single-CCD AMD X3D is active by default;
+#      dual-CCD non-X3D Ryzen 9 CPUs also run unpinned across both CCDs by default).
 #   4. Launch Stellaris normally from Steam or the Paradox Launcher.
+#      (`version.dll` auto-detects v4.6.2 `9281` and v3.14.1592653 `b9c5` at startup,
+#       and runs as a zero-hook pass-through proxy on any unrecognized binary.)
 #
 # PRECEDENCE RULE:
 #   - Any `MTS_*` environment variable set before launching `stellaris.exe`
@@ -22,27 +25,32 @@
 #   Ryzen 7 5800X3D / 5700X3D / 7800X3D / 9800X3D (8C / 16T, single 96 MB L3 CCD)
 # ------------------------------------------------------------------------------
 [core_stage3a]
-MTS_OPT_DISTMATRIX = 1     # 10x+ faster save load (parallel all-pairs galactic distance matrix)
-MTS_OPT_ALLOCATOR  = 1     # Microsoft mimalloc L3-preserving thread-local allocator
-MTS_OPT_WAKEFIX    = 1     # Eliminate Clausewitz worker wake storms & WaitGroup contention
-MTS_OPT_TASKSLAB   = 1     # Lock-free per-thread task slab allocator
-MTS_OPT_AFFINITY   = 1     # Keep sim threads on V-Cache CCD & cap BelowNormal background pool
+MTS_OPT_DISTMATRIX = 1     # 10x-88x faster save load (parallel all-pairs galactic distance matrix)
+MTS_OPT_ALLOCATOR  = 1     # Microsoft mimalloc v2.2.7 L3-preserving thread-local allocator
+MTS_OPT_WAKEFIX    = 1     # Eliminate Clausewitz wake storms (v4.6.2 WaitGroup + v3.14 lock-free MPMC CPdxTaskPool)
+MTS_OPT_TASKSLAB   = 1     # Lock-free per-thread task slab / CTask recycler
+MTS_OPT_AFFINITY   = 1     # X3D: pin sim to V-Cache CCD0; Dual-CCD non-X3D: unpinned sim + CCD1 BelowNormal offload
 MTS_OPT_ZEN_SPIN   = 1     # Zen-tuned PAUSE cadence for task spin-wait loops
 MTS_OPT_TTAS       = 1     # Test-and-Test-and-Set patches for hot RW-spinlocks
 MTS_SMT_THREADS    = 12    # Verified 8C/16T X3D sweet spot (maximizes scaling, minimizes L3 thrash)
 
 [simulation_stage3b]
-MTS_OPT_AI         = 1     # UpdateAI: O(1) bypass-distance cache, LPT dispatch, diplo TLS fix (7.5x)
+MTS_OPT_AI         = 1     # UpdateAI: L2 sparse CSR + Bidir/Resumable Dijkstra (no 512 cap), LPT + tpt=1 freeze shield, TLS fix
 MTS_OPT_DAILY      = 1     # DailyUpdate: sector BFS, parallel ship recalc, AVX2 mod scan, access cache
 MTS_OPT_MICRO      = 1     # MicroUpdate: parallel ShipMicroSerial, sin LUT, zero-copy ship batches, aura/map
 
 [simulation_stage4]
 MTS_OPT_S4_DAILY   = 1     # Stage 4 Daily: parallel any_relation, empty-bucket skip, sensor/vis, sector cache, AVX2 ship regen
 MTS_OPT_S4_MICRO   = 1     # Stage 4 Micro: 8T FleetMove + zero-write stationary, parallel Aura+Murmur3, O(1) counter-PRNG, Combat/Hangar
-MTS_OPT_S4_AI      = 1     # Stage 4 AI/Monthly/Triggers: sentinel spin-storm fix, resumable Dijkstra, fleet sort, NPlanetJobs, CTrigger AST
+MTS_OPT_S4_AI      = 1     # Stage 4 AI/Monthly/Triggers: sentinel spin-storm fix, resumable pathing, fleet sort, NPlanetJobs, CTrigger AST + UAF guard
 
 [simulation_stage5]
-MTS_OPT_S5_DAILY   = 1     # Stage 5 Daily: empty DelayedEvents, dead-code removal, fused CalcRegenAll/CalcPower+HSA, FleetPar LPT+dedup, zero-RFO CModifier, Cloak/Pass2/Pass4 overhaul
+MTS_OPT_S5_DAILY   = 1     # Stage 5 Daily: empty DelayedEvents, fused CalcRegenAll/CalcPower+HSA, FleetPar LPT, zero-RFO CModifier, Cloak/S5A7/S5A8 64-fleet midtick
+
+[v314_circinus]
+# Automatically active ONLY on Stellaris v3.14.1592653 (b9c5); safely ignored on v4.6.2 (9281):
+MTS_OPT_V314_POPS  = 1     # Pre-4.0 CPop/CJobType job-slot & weight deduplication + AVX2 housing/political-power
+MTS_OPT_V314_TRADE = 1     # Physical starbase CTradeRouteManager bounded BFS & trade-route pathfinding
 
 [render_stage6]
 MTS_OPT_S6_RENDER  = 1     # Stage 6+6.5 Render: 8T Per-Parent Mirror CollectRenderObjects, zero-alloc CullIcons, 8T HandleInput filter, O(N) GalIcons+viewport gate, cached GetDoubleClickTime, minimized skip, smooth zoom/system-entry
@@ -80,16 +88,17 @@ MTS_MT_LOG         = stellaris_mt.log
 #   Ryzen 9 5900X / 7900X / 9900X (12C / 24T: 2 x 6C CCDs)
 #   Ryzen 9 5950X / 7950X / 9950X (16C / 32T: 2 x 8C CCDs)
 #
-#   Keeps Zen spin-wait tuning active while letting Windows schedule helper pools
-#   and ParallelFor workers across all 12-16 physical cores on both CCDs.
-#   (Alternative low-latency CCD0 mode: keep MTS_OPT_AFFINITY = 1 and set
-#   MTS_SMT_THREADS = 10 on 12C or 12 on 16C; BelowNormal auto-offloads to CCD1.)
+#   On symmetric dual-CCD CPUs, `MTS_OPT_AFFINITY = 1` already leaves Main +
+#   Normal workers unpinned across both CCDs while offloading BelowNormal tasks
+#   to CCD1. Uncomment below to scale `MTS_SMT_THREADS` to 14-16 across all
+#   physical cores (or set `MTS_OPT_AFFINITY = 0` for zero pinning anywhere).
 # ------------------------------------------------------------------------------
 # [preset_dual_ccd_non_x3d]
-# MTS_OPT_AFFINITY    = 0
-# MTS_OPT_ZEN_SPIN    = 1
-# MTS_SMT_THREADS     = 14  # Use 12..14 on 12C (5900X/7900X/9900X), 16 on 16C (5950X/7950X/9950X)
-# MTS_BELOWNORMAL_MAX = 6   # Use 6 on 12C, 8 on 16C
+# MTS_OPT_AFFINITY      = 1
+# MTS_SYMMETRIC_CCD_PIN = 0 # Set to 1 only if you explicitly want CCD0 pinning on non-X3D
+# MTS_OPT_ZEN_SPIN      = 1
+# MTS_SMT_THREADS       = 14  # Use 12..14 on 12C (5900X/7900X/9900X), 16 on 16C (5950X/7950X/9950X)
+# MTS_BELOWNORMAL_MAX   = 6   # Use 6 on 12C, 8 on 16C
 
 
 # ------------------------------------------------------------------------------
@@ -127,17 +136,24 @@ MTS_MT_LOG         = stellaris_mt.log
 # MTS_S4_MICRO_THREADS     = 8
 # MTS_OPT_S5_DAILY_THREADS = 8
 
-# Individual sub-feature troubleshooting toggles (all default to 1 when parent MTS_OPT_*=1):
+# Scheduler / dual-CCD / priority tuning overrides:
+# MTS_SYMMETRIC_CCD_PIN     = 0   # 1 = pin Normal workers to CCD0 even on non-X3D Dual-CCD Ryzen 9
+# MTS_BELOWNORMAL_LOWEST    = 0   # 1 = demote BelowNormal workers to THREAD_PRIORITY_LOWEST (-2) on single-CCD
+
+# Individual sub-feature troubleshooting toggles (all default to 1 when parent MTS_OPT_*=1, unless noted):
 # MTS_OPT_AI_BYPASSDIST      = 1
 # MTS_OPT_AI_LPT             = 1
 # MTS_OPT_AI_OPINIONTLS      = 1
 # MTS_OPT_DAILY_SECTOR       = 1
 # MTS_OPT_DAILY_SHIP         = 1
 # MTS_OPT_DAILY_MODAVX2      = 1
+# MTS_OPT_DAILY_MODMTX       = 1   # v3.14 CModifierNode mutex fast-path
 # MTS_OPT_DAILY_ACCESS       = 1
 # MTS_OPT_DAILY_FOCUS        = 1
 # MTS_OPT_MICRO_SHIPSERIAL   = 1
 # MTS_OPT_MICRO_MOVE         = 1
+# MTS_OPT_MICRO_FORMSNAP     = 1
+# MTS_OPT_MICRO_SERIALPOST   = 1
 # MTS_OPT_MICRO_SHIPPAR      = 1
 # MTS_OPT_MICRO_MAP          = 1
 # MTS_OPT_MICRO_AURA         = 1
@@ -153,17 +169,23 @@ MTS_MT_LOG         = stellaris_mt.log
 # MTS_OPT_S4_MICRO_SHIPPAR   = 1
 # MTS_OPT_S4_MICRO_COMBAT    = 1
 # MTS_OPT_S4_MICRO_HANGAR    = 1
+# MTS_OPT_S4_MICRO_SECTION   = 1
 # MTS_OPT_S4_AI_SENTINEL     = 1
 # MTS_OPT_S4_AI_SAFEPATH     = 1
 # MTS_OPT_S4_AI_FLEETPATH    = 1
 # MTS_OPT_S4_AI_FLEETSORT    = 1
 # MTS_OPT_S4_AI_MONTHLY      = 1
 # MTS_OPT_S4_AI_TRIGGER      = 1
+# MTS_OPT_TRIGGER_UAF_GUARD  = 1   # .rdata CCompositeTrigger::CheckSynchronized UAF-child sanitizer
 # MTS_OPT_S5_DAILY_SERIAL    = 1
 # MTS_OPT_S5_DAILY_SHIPSTATS = 1
+# MTS_OPT_S5_DAILY_FLEET     = 1
 # MTS_OPT_S5_DAILY_FLEETPAR  = 1
 # MTS_OPT_S5_DAILY_MODIFIER  = 1
+# MTS_OPT_S5_DAILY_MODMERGE  = 1
 # MTS_OPT_S5_DAILY_SENSOR    = 1
+# MTS_OPT_S5_FLEET_MIDTICK   = 1   # v4.6.2 64-fleet DailyUpdateSerial mid-tick render checkpoint
+# MTS_OPT_V314_POPS_JOBMEMO  = 0   # v3.14 cross-call CPop::CalcJobWeights cache (default 0 for 100% mod parity)
 # MTS_OPT_S6_RENDER_GUI        = 1
 # MTS_OPT_S6_RENDER_GUITREE    = 1
 # MTS_OPT_S6_RENDER_CULLICONS  = 1
@@ -175,4 +197,4 @@ MTS_MT_LOG         = stellaris_mt.log
 # MTS_OPT_S6_RENDER_THREADS    = 8
 # MTS_RENDER_INPUT_GRACE_MS    = 500
 # MTS_SMOOTH_INTERACT_MS       = 400
-# MTS_SMOOTH_INTERACT_TICK_MS  = 50
+# MTS_SMOOTH_INTERACT_TICK_MS  = 16
