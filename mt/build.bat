@@ -2,26 +2,40 @@
 setlocal enabledelayedexpansion
 
 where cl >nul 2>&1
-if errorlevel 1 (
-    set "VCVARS="
-    if exist "%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" (
-        for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do (
-            if exist "%%i\VC\Auxiliary\Build\vcvars64.bat" set "VCVARS=%%i\VC\Auxiliary\Build\vcvars64.bat"
-        )
-    )
-    if not defined VCVARS if exist "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat" set "VCVARS=C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat"
-    if not defined VCVARS if exist "C:\Program Files\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat" set "VCVARS=C:\Program Files\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
-    if not defined VCVARS if exist "D:\VisualStudio\VC\Auxiliary\Build\vcvars64.bat" set "VCVARS=D:\VisualStudio\VC\Auxiliary\Build\vcvars64.bat"
-    if not defined VCVARS (
-        echo [ERROR] Could not locate Visual Studio vcvars64.bat. Run from an x64 Native Tools Command Prompt.
-        exit /b 1
-    )
-    call "!VCVARS!" >nul
-    if errorlevel 1 (
-        echo [ERROR] Failed to initialize !VCVARS!
-        exit /b 1
+if not errorlevel 1 goto :msvc_ready
+
+set "VCVARS="
+if exist "%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" (
+    for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do (
+        if exist "%%i\VC\Auxiliary\Build\vcvars64.bat" set "VCVARS=%%i\VC\Auxiliary\Build\vcvars64.bat"
     )
 )
+if not defined VCVARS (
+    for %%D in (C D E F) do (
+        for %%Y in (2026 18 2022 2019) do (
+            for %%E in (Community Professional Enterprise BuildTools Preview) do (
+                if not defined VCVARS if exist "%%D:\Program Files\Microsoft Visual Studio\%%Y\%%E\VC\Auxiliary\Build\vcvars64.bat" set "VCVARS=%%D:\Program Files\Microsoft Visual Studio\%%Y\%%E\VC\Auxiliary\Build\vcvars64.bat"
+                if not defined VCVARS if exist "%%D:\Program Files (x86)\Microsoft Visual Studio\%%Y\%%E\VC\Auxiliary\Build\vcvars64.bat" set "VCVARS=%%D:\Program Files (x86)\Microsoft Visual Studio\%%Y\%%E\VC\Auxiliary\Build\vcvars64.bat"
+                if not defined VCVARS if exist "%%D:\VisualStudio\%%Y\%%E\VC\Auxiliary\Build\vcvars64.bat" set "VCVARS=%%D:\VisualStudio\%%Y\%%E\VC\Auxiliary\Build\vcvars64.bat"
+            )
+        )
+        if not defined VCVARS if exist "%%D:\VisualStudio\VC\Auxiliary\Build\vcvars64.bat" set "VCVARS=%%D:\VisualStudio\VC\Auxiliary\Build\vcvars64.bat"
+    )
+)
+if not defined VCVARS (
+    echo [ERROR] Could not locate Visual Studio C++ x64 build tools ^(vcvars64.bat^).
+    echo         Install "Desktop development with C++" ^(MSVC v143 x64^) in Visual Studio 2022 / Build Tools,
+    echo         or download prebuilt version.dll directly from GitHub Releases.
+    exit /b 1
+)
+echo [0/7] Initializing MSVC x64 toolchain: "%VCVARS%"
+call "%VCVARS%" >nul
+if errorlevel 1 (
+    echo [ERROR] Failed to initialize "%VCVARS%".
+    exit /b 1
+)
+
+:msvc_ready
 
 set "ROOT=%~dp0"
 set "BUILD=%ROOT%build"
@@ -107,7 +121,7 @@ link /nologo /DLL /OPT:REF /OPT:ICF /PDBALTPATH:%%_PDB%% ^
 if errorlevel 1 exit /b 1
 
 copy /Y "%BUILD%\stellaris_mt.dll" "%BUILD%\version.dll" >nul
-if exist "%ROOT%dist\stellaris_mt.ini.example" copy /Y "%ROOT%dist\stellaris_mt.ini.example" "%BUILD%\stellaris_mt.ini" >nul
+if exist "%BUILD%\stellaris_mt.ini" del /Q "%BUILD%\stellaris_mt.ini" >nul 2>&1
 
 echo [6/7] Building standalone self-test executables (12 suites)...
 cl /nologo /O2 /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
@@ -246,7 +260,6 @@ if exist "%ROOT%tools\rip_profiler.cpp" (
 echo.
 echo [OK] Stage 3A+3B+4+5+6 Build Succeeded:
 echo   DLL  : %BUILD%\version.dll (and %BUILD%\stellaris_mt.dll)
-echo   INI  : %BUILD%\stellaris_mt.ini
 echo   TOOL : %BUILD%\rip_profiler.exe
 echo   TESTS: test_hook, test_distmatrix, test_allocator, test_scheduler, test_ai, test_daily, test_micro, test_s4_daily, test_s4_micro, test_s4_ai, test_s5_daily, test_s6_render
 endlocal

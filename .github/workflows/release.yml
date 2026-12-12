@@ -142,6 +142,12 @@ jobs:
 
           Plug-and-play native C++20 runtime performance & multi-threading optimizer for **Stellaris v4.6.2 "Corona Borealis" (checksum `9281`)** on Windows x64. Zero gameplay rule cuts, no checksum change, strict x64 machine-code signature verification across all **153 hook/patch sites** (11 optimization modules, Stages 3A–6.5), and **bit-exact SHA-256 gamestate parity**.
 
+          ### What's New in `__TAG__` (Hotfix Release)
+          - **Fixed Hover Tooltip / Popup Text Flickering ([#3](https://github.com/tom63001/TrueMultiThreadingStellaris/issues/3))**: Preserves `CGui::m_pTopHoveredElement` and `m_HoveredElements` across `MidTickRender` and paced frames so hover tooltips, nested lock-circle popups, and focused edit boxes remain 100% stable during unpaused simulation.
+          - **Fixed Modded Broken-Trigger Startup/Load Crash ([#2](https://github.com/tom63001/TrueMultiThreadingStellaris/issues/2))**: Added a zero-overhead `CCompositeTrigger::CheckSynchronized` UAF-child sanitizer and iterative `CTrigger` null/vtable guard protecting `mimalloc` against dangling child triggers left behind by broken Workshop script macros.
+          - **Smoother Interactive Fast-Forward Pacing ([#1](https://github.com/tom63001/TrueMultiThreadingStellaris/issues/1))**: Restricted `S6R7` smooth-interaction frame budgeting strictly to active camera zoom/pan and galaxy/system transitions (`16 ms` / ~60 Hz budget), avoiding unintended tick throttling on simple cursor hover or Spacebar unpause.
+          - **Hardened `build.bat` & CI Build**: Improved MSVC `vcvars64.bat` auto-detection across Visual Studio editions/drives, added clear interactive prompts when double-clicked without C++ Build Tools, and fixed standalone `test_hook` isolation.
+
           ### Quick Install & How to Use (Out of the Box — No Mod Activation, Zero Launch Options)
           1. **Open your Stellaris folder**: In Steam, right-click **Stellaris** → **Manage** → **Browse local files** (the root folder containing `stellaris.exe`).
           2. **Extract next to `stellaris.exe`**: Download **`stellaris_mt_v4.6.2_win64.zip`** below and extract **`version.dll`** and **`stellaris_mt.ini`** directly into the folder containing `stellaris.exe` (do **not** place them inside a subfolder!).
@@ -165,6 +171,12 @@ jobs:
           ## 群星（Stellaris）多线程性能优化插件 `__TAG__` — 适配版本：Stellaris v4.6.2 "Corona Borealis"（校验和 `9281`，Windows x64）
 
           面向 **Stellaris《群星》v4.6.2 "Corona Borealis"（校验和 `9281`）Windows x64** 的即插即用原生 C++20 运行时性能与多线程优化插件——**不阉割人口、不砍 AI、不修改游戏规则与校验和**，全部 **153 个 Hook/补丁位点**（11 个优化模块，Stage 3A–6.5）均执行严格 x64 机器码特征校验，在不支持的游戏版本上自动安全跳过。
+
+          ### `__TAG__` 更新内容（热修复版本）
+          - **修复鼠标悬停文本框 / Tooltip 闪烁问题（[#3](https://github.com/tom63001/TrueMultiThreadingStellaris/issues/3)）**：修复 `S6R3a` 在日内渲染帧（`MidTickRender`）与快进节流帧中误清空 `CGui` 当前悬停控件指针的问题，科技、舰队、顶栏资源及嵌套锁定悬浮小窗在日常推演期间保持 100% 稳定不闪烁。
+          - **修复加载含残缺脚本触发器的大型 Mod 组合时启动/读档崩溃（[#2](https://github.com/tom63001/TrueMultiThreadingStellaris/issues/2)）**：新增 `CCompositeTrigger::CheckSynchronized` 悬垂子触发器自愈防护与 `S4A6` 空节点/虚表边界保护，解决部分创意工坊 Mod 宏参数缺失触发原版悬垂指针后在 `mimalloc` 下访问 `0x3DE366` 崩溃的问题。
+          - **优化最快档交互平滑过渡（[#1](https://github.com/tom63001/TrueMultiThreadingStellaris/issues/1)）**：将 `S6R7` 交互帧预算收紧为仅在真实镜头缩放/平移或切入星系时触发（平滑至 `16ms` / ~60Hz），消除前期普通移动鼠标或按空格解暂停时的推日速度跳变。
+          - **完善源码编译脚本 `build.bat`**：增强多盘符/多版本 Visual Studio C++ 工具链自动识别；未安装 MSVC 编译环境双击运行时不再闪退并给出清晰提示，同时修复 CI 单元测试目录隔离。
 
           ### 下载与使用教程（解压即用，无需勾选 Mod / 无需启动项）
           1. **打开游戏根目录**：在 Steam 库右键 **《Stellaris（群星）》** → **管理** → **浏览本地文件**，打开包含 `stellaris.exe` 的安装根目录。

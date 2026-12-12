@@ -364,8 +364,18 @@ struct S4AiState {
 
     CalcSystemDistFn      fn_calc_sys_dist        = nullptr;
 
-    // S4A6: Immutable read-only trigger vtable hash table (built once at init)
+    // S4A6: Immutable read-only trigger vtable hash table (built once at init) + Issue #2 UAF guard
+    uintptr_t             text_lo                 = 0;
+    uintptr_t             text_hi                 = 0;
+    uintptr_t             rdata_lo                = 0;
+    uintptr_t             rdata_hi                = 0;
     uintptr_t             va_trigger_eval         = 0;
+    uintptr_t             va_trigger_chk_scope    = 0;
+    uintptr_t             va_composite_check_sync = 0;
+    bool                  enable_uaf_guard        = false;
+    uint32_t              check_sync_vt_patched   = 0;
+    uintptr_t*            patched_check_sync_slots[256]{};
+    std::atomic<uint32_t> uaf_children_sanitized{0};
     uint32_t              trig_vtables_indexed    = 0;
     uint32_t              trig_vtables_and        = 0;
     uint32_t              trig_vtables_or         = 0;
@@ -1814,23 +1824,31 @@ void build_trigger_vtable_index(uintptr_t exe_base) noexcept {
     }
     if (text_lo == 0 || rdata_lo == 0 || rdata_hi <= rdata_lo + 24u * 8u) return;
 
+    g_s4a.text_lo               = text_lo;
+    g_s4a.text_hi               = text_hi;
+    g_s4a.rdata_lo              = rdata_lo;
+    g_s4a.rdata_hi              = rdata_hi;
     const uintptr_t va_eval     = exe_base + s4_ai_rva::kTriggerEvaluate;
     const uintptr_t va_chk      = exe_base + s4_ai_rva::kTriggerCheckScope;
     const uintptr_t va_and      = exe_base + s4_ai_rva::kAndTriggerEvalImpl;
     const uintptr_t va_or       = exe_base + s4_ai_rva::kOrTriggerEvalImpl;
     const uintptr_t va_scripted = exe_base + s4_ai_rva::kScriptedTriggerEvalImpl;
-    g_s4a.va_trigger_eval = va_eval;
+    g_s4a.va_trigger_eval       = va_eval;
+    g_s4a.va_trigger_chk_scope  = va_chk;
 
     const auto* const qwords = reinterpret_cast<const uintptr_t*>(rdata_lo);
     const size_t total_q = (rdata_hi - rdata_lo) / sizeof(uintptr_t);
-    if (total_q <= 24u) return;
-    const size_t limit_q = total_q - 24u;
+    if (total_q <= 26u) return;
+    const size_t limit_q = total_q - 26u;
 
     for (size_t i = 0; i < limit_q; ++i) {
         if (qwords[i + 2] != va_eval) continue;
         if (qwords[i + 23] != va_chk) continue;
 
         const uintptr_t fn_impl = qwords[i + 3];
+        if (fn_impl == va_and && qwords[i + 25] >= text_lo && qwords[i + 25] < text_hi) {
+            g_s4a.va_composite_check_sync = qwords[i + 25];
+        }
         const uintptr_t fn_mask = qwords[i + 14];
         if (fn_impl < text_lo || fn_impl >= text_hi) continue;
         if (fn_mask < text_lo || fn_mask + 16u > text_hi) continue;
@@ -1854,6 +1872,142 @@ void build_trigger_vtable_index(uintptr_t exe_base) noexcept {
             else                                ++g_s4a.trig_vtables_leaf;
         }
     }
+}
+
+// Issue #2 UAF-Child Sanitizer for CCompositeTrigger::CheckSynchronized (vt[25] = +0xC8):
+// Vanilla Stellaris can leave a freed child CTrigger* inside a parent's m_children array when
+// heavy script mods fail macro/trigger resolution. Under Win32 LFH, [child+0] kept &CTrigger::vftable;
+// under mimalloc, mi_free writes the intrusive free-list pointer into [child+0], faulting at 0x3DE366.
+static bool seh_probe_live_trigger_ptr(
+    const void* child,
+    uintptr_t   rdata_lo,
+    uintptr_t   rdata_hi,
+    uintptr_t   text_lo,
+    uintptr_t   text_hi,
+    uintptr_t   va_eval,
+    uintptr_t   va_chk) noexcept
+{
+    const uintptr_t addr = reinterpret_cast<uintptr_t>(child);
+    if (addr == 0u || (addr & 7u) != 0u) return false;
+    __try {
+        const uintptr_t vt = *reinterpret_cast<const uintptr_t*>(child);
+        if ((vt & 7u) != 0u) return false;
+        if (rdata_lo != 0u && (vt < rdata_lo || vt + 26u * sizeof(uintptr_t) > rdata_hi)) {
+            return false;
+        }
+        const auto* const vq = reinterpret_cast<const uintptr_t*>(vt);
+        if (va_eval != 0u && va_chk != 0u && vq[2] != va_eval && vq[23] != va_chk) {
+            return false;
+        }
+        if (text_lo != 0u && (vq[3] < text_lo || vq[3] >= text_hi || vq[25] < text_lo || vq[25] >= text_hi)) {
+            return false;
+        }
+        // Abstract base ~CTrigger::vftable sets both pure-virtual slots vt[3] (EvalImpl)
+        // and vt[14] (GetAllowedScopeMask) to _purecall.
+        if (vq[3] == vq[14]) {
+            uint64_t dummy_mask = 0;
+            if (!s4_ai_decode_scope_mask_stub(reinterpret_cast<const uint8_t*>(vq[14]), 16u, &dummy_mask)) {
+                return false;
+            }
+        }
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+uint8_t __fastcall hk_composite_check_synchronized(void* self) noexcept {
+    if (!self) return 1u;
+    using CheckSyncFn = uint8_t (__fastcall*)(void*);
+    const uintptr_t self_vt = *reinterpret_cast<const uintptr_t*>(self);
+    const auto fn_is_sync = reinterpret_cast<CheckSyncFn>(
+        reinterpret_cast<const uintptr_t*>(self_vt)[24]); // +0xC0 IsSynchronized
+    if (fn_is_sync(self) == 0u) {
+        const auto orig_fn = reinterpret_cast<CheckSyncFn>(g_s4a.va_composite_check_sync);
+        return orig_fn ? orig_fn(self) : 0u;
+    }
+
+    auto* const tb = static_cast<uint8_t*>(self);
+    int32_t cnt = *reinterpret_cast<const int32_t*>(tb + s4_ai_rva::kTrigChildrenCntOff);
+    void** const kids = *reinterpret_cast<void***>(tb + s4_ai_rva::kTrigChildrenDataOff);
+    if (cnt <= 0 || kids == nullptr) return 1u;
+
+    int32_t write_idx = 0;
+    for (int32_t i = 0; i < cnt; ++i) {
+        void* const child = kids[i];
+        if (!seh_probe_live_trigger_ptr(
+                child, g_s4a.rdata_lo, g_s4a.rdata_hi, g_s4a.text_lo, g_s4a.text_hi,
+                g_s4a.va_trigger_eval, g_s4a.va_trigger_chk_scope))
+        {
+            const uint32_t n = g_s4a.uaf_children_sanitized.fetch_add(1u, std::memory_order_relaxed);
+            if (n < 16u) {
+                s4a_logf("OPT_S4_AI: sanitized invalid/freed child CTrigger* %p at idx=%d/%d in parent=%p",
+                         child, i, cnt, self);
+            }
+            continue;
+        }
+        kids[write_idx++] = child;
+    }
+    if (write_idx != cnt) {
+        *reinterpret_cast<int32_t*>(tb + s4_ai_rva::kTrigChildrenCntOff) = write_idx;
+        cnt = write_idx;
+    }
+
+    for (int32_t i = 0; i < cnt; ++i) {
+        void* const child = kids[i];
+        const uintptr_t cvt = *reinterpret_cast<const uintptr_t*>(child);
+        const auto fn_chk = reinterpret_cast<CheckSyncFn>(
+            reinterpret_cast<const uintptr_t*>(cvt)[25]); // +0xC8 CheckSynchronized
+        if (fn_chk(child) == 0u) return 0u;
+    }
+    return 1u;
+}
+
+void install_composite_check_sync_guard() noexcept {
+    g_s4a.check_sync_vt_patched = 0;
+    if (g_s4a.rdata_lo == 0u || g_s4a.va_composite_check_sync == 0u) return;
+
+    auto* const qwords = reinterpret_cast<uintptr_t*>(g_s4a.rdata_lo);
+    const size_t total_q = (g_s4a.rdata_hi - g_s4a.rdata_lo) / sizeof(uintptr_t);
+    if (total_q <= 26u) return;
+    const size_t limit_q = total_q - 26u;
+    const uintptr_t target_fn = g_s4a.va_composite_check_sync;
+    const uintptr_t guard_fn  = reinterpret_cast<uintptr_t>(&hk_composite_check_synchronized);
+
+    for (size_t i = 0; i < limit_q; ++i) {
+        if (qwords[i + 2] != g_s4a.va_trigger_eval && qwords[i + 23] != g_s4a.va_trigger_chk_scope) {
+            continue;
+        }
+        if (qwords[i + 25] != target_fn) continue;
+        if (g_s4a.check_sync_vt_patched >= 256u) break;
+
+        uintptr_t* const slot = &qwords[i + 25];
+        DWORD old_prot = 0;
+        if (VirtualProtect(slot, sizeof(uintptr_t), PAGE_READWRITE, &old_prot)) {
+            *slot = guard_fn;
+            DWORD dummy = 0;
+            VirtualProtect(slot, sizeof(uintptr_t), old_prot, &dummy);
+            g_s4a.patched_check_sync_slots[g_s4a.check_sync_vt_patched++] = slot;
+        }
+    }
+}
+
+void uninstall_composite_check_sync_guard() noexcept {
+    const uintptr_t orig_fn = g_s4a.va_composite_check_sync;
+    if (orig_fn != 0u) {
+        for (uint32_t i = 0; i < g_s4a.check_sync_vt_patched; ++i) {
+            uintptr_t* const slot = g_s4a.patched_check_sync_slots[i];
+            if (!slot) continue;
+            DWORD old_prot = 0;
+            if (VirtualProtect(slot, sizeof(uintptr_t), PAGE_READWRITE, &old_prot)) {
+                *slot = orig_fn;
+                DWORD dummy = 0;
+                VirtualProtect(slot, sizeof(uintptr_t), old_prot, &dummy);
+            }
+            g_s4a.patched_check_sync_slots[i] = nullptr;
+        }
+    }
+    g_s4a.check_sync_vt_patched = 0;
 }
 
 inline bool check_scope_valid_cached(void* scope, int8_t* scope_valid_cache) noexcept {
@@ -1893,7 +2047,19 @@ uint8_t eval_trigger_iterative(
             const bool is_base = direct_base_call;
             direct_base_call   = false;
 
+            if (cur == nullptr || (reinterpret_cast<uintptr_t>(cur) & 7u) != 0u) {
+                cur_res = 0u;
+                have_result = true;
+                break;
+            }
             const uintptr_t vt = *reinterpret_cast<const uintptr_t*>(cur);
+            if ((vt & 7u) != 0u ||
+                (g_s4a.rdata_lo != 0u && (vt < g_s4a.rdata_lo || vt + 24u * sizeof(uintptr_t) > g_s4a.rdata_hi)))
+            {
+                cur_res = 0u;
+                have_result = true;
+                break;
+            }
             const TrigVtableEntry* const e = trig_vt_lookup(vt);
             if (e == nullptr) {
                 ++ts->trig_table_misses;
@@ -2745,6 +2911,27 @@ bool s4_ai_run_trigger_dispatch_selftest() {
     int8_t sv = -1;
     const uint8_t res = eval_trigger_iterative(&root_and, &sc, &sv, ctx.ts, true);
 
+    // Issue #2 null / freed-vtable child safety tests (eval_trigger_iterative + hk_composite_check_synchronized)
+    void* broken_kids[3] = { &leaf_t1, nullptr, nullptr };
+    MockTrig freed_child{}; freed_child.vt = nullptr; // simulates mi_free overwriting [child+0] = 0
+    broken_kids[2] = &freed_child;
+    MockTrig broken_and{}; broken_and.vt = vt_and; broken_and.children_80 = broken_kids; broken_and.count_8c = 3;
+    int8_t sv2 = -1;
+    const uint8_t broken_res = eval_trigger_iterative(&broken_and, &sc, &sv2, ctx.ts, true);
+
+    // Verify hk_composite_check_synchronized compacts out nullptr & mi_free-zeroed children in-place
+    auto stub_sync_true = [](void*) -> uint8_t { return 1u; };
+    void* vt_comp_sync[26]{};
+    vt_comp_sync[2]  = reinterpret_cast<void*>(0x11111111ULL);
+    vt_comp_sync[3]  = reinterpret_cast<void*>(static_cast<TriggerEvalFn>(leaf_eval_impl));
+    vt_comp_sync[14] = reinterpret_cast<void*>(static_cast<uint8_t (__fastcall*)(void*)>(stub_sync_true));
+    vt_comp_sync[24] = reinterpret_cast<void*>(static_cast<uint8_t (__fastcall*)(void*)>(stub_sync_true));
+    vt_comp_sync[25] = reinterpret_cast<void*>(static_cast<uint8_t (__fastcall*)(void*)>(stub_sync_true));
+    MockTrig sync_live{}; sync_live.vt = vt_comp_sync;
+    void* sync_kids[3] = { nullptr, &freed_child, &sync_live };
+    MockTrig sync_parent{}; sync_parent.vt = vt_comp_sync; sync_parent.children_80 = sync_kids; sync_parent.count_8c = 3;
+    const uint8_t sync_ok = hk_composite_check_synchronized(&sync_parent);
+
     // Restore global state
     std::memcpy(g_s4a.trig_table, saved_tbl.data(), sizeof(g_s4a.trig_table));
     g_s4a.orig_trigger_eval = saved_orig_eval;
@@ -2752,13 +2939,17 @@ bool s4_ai_run_trigger_dispatch_selftest() {
     s_ctx = nullptr;
 
     return res == 1u &&
+           broken_res == 0u &&
+           sync_ok == 1u &&
+           sync_parent.count_8c == 1 &&
+           sync_kids[0] == &sync_live &&
            ctx.scope_override_calls == 1 &&
            ctx.orig_base_calls == 1 &&
-           leaf_t1.leaf_calls == 1 &&
+           leaf_t1.leaf_calls == 2 &&
            leaf_t2.leaf_calls == 1 &&
            leaf_f1.leaf_calls == 1 &&
            leaf_unreached.leaf_calls == 0 &&
-           sc.valid_calls <= 2; // cached per-scope call (once in root, once inside scope_trig)
+           sc.valid_calls <= 3; // cached per-scope call (once in root, once inside scope_trig)
 }
 
 void s4_ai_get_sum_country_patch(
@@ -2853,10 +3044,30 @@ OptModuleResult init_opt_s4_ai(const MtContext& ctx) {
     res.name = "opt_s4_ai";
 
     const bool master = mts_env_bool(L"MTS_OPT_S4_AI", false);
-    if (!master) {
+    const bool uaf_guard_only = !master &&
+                                mts_env_bool(L"MTS_OPT_ALLOCATOR", false) &&
+                                mts_env_bool(L"MTS_OPT_TRIGGER_UAF_GUARD", true);
+    if (!master && !uaf_guard_only) {
         g_s4a.enabled   = false;
         g_s4a.installed = false;
         std::snprintf(res.summary, sizeof(res.summary), "disabled (MTS_OPT_S4_AI=0)");
+        return res;
+    }
+
+    if (uaf_guard_only) {
+        g_s4a.exe_base         = ctx.exe_base;
+        g_s4a.log_fn           = ctx.log_fn;
+        g_s4a.enabled          = true;
+        g_s4a.enable_uaf_guard = true;
+        build_trigger_vtable_index(ctx.exe_base);
+        install_composite_check_sync_guard();
+        g_s4a.installed  = (g_s4a.check_sync_vt_patched > 0u);
+        res.enabled      = true;
+        res.installed    = g_s4a.installed;
+        res.hooks_ok     = g_s4a.check_sync_vt_patched > 0u ? 1u : 0u;
+        res.hooks_failed = 0u;
+        std::snprintf(res.summary, sizeof(res.summary),
+                      "S4A=0 uaf_guard=1(vt25=%u)", g_s4a.check_sync_vt_patched);
         return res;
     }
 
@@ -2873,6 +3084,7 @@ OptModuleResult init_opt_s4_ai(const MtContext& ctx) {
     g_s4a.enable_fleetsort = mts_env_bool(L"MTS_OPT_S4_AI_FLEETSORT", true);
     g_s4a.enable_monthly   = mts_env_bool(L"MTS_OPT_S4_AI_MONTHLY",   true);
     g_s4a.enable_trigger   = mts_env_bool(L"MTS_OPT_S4_AI_TRIGGER",   true);
+    g_s4a.enable_uaf_guard = mts_env_bool(L"MTS_OPT_TRIGGER_UAF_GUARD", true);
 
     wchar_t ver_buf[32]{};
     const DWORD ver_len = GetEnvironmentVariableW(L"MTS_S4_AI_VERIFY", ver_buf, 32u);
@@ -2916,8 +3128,11 @@ OptModuleResult init_opt_s4_ai(const MtContext& ctx) {
     g_s4a.fn_calc_sys_dist        = reinterpret_cast<CalcSystemDistFn>(base + s4_ai_rva::kCalcSystemDistance);
 
     // IMPORTANT: Build S4A6 trigger vtable index BEFORE installing any detours so .text/.rdata are untouched!
-    if (g_s4a.enable_trigger) {
+    if (g_s4a.enable_trigger || g_s4a.enable_uaf_guard) {
         build_trigger_vtable_index(base);
+    }
+    if (g_s4a.enable_uaf_guard) {
+        install_composite_check_sync_guard();
     }
 
     auto install_detour_idx = [&](size_t idx, void* detour_fn, void** out_orig) -> bool {
@@ -3020,6 +3235,8 @@ OptModuleResult init_opt_s4_ai(const MtContext& ctx) {
 void shutdown_opt_s4_ai(bool process_terminating) {
     if (!g_s4a.enabled) return;
     if (process_terminating) return;
+
+    uninstall_composite_check_sync_guard();
 
     const uint32_t cnt = g_s4a.slot_count.load(std::memory_order_acquire);
     const uint32_t lim = (cnt < kMaxS4AiThreads) ? cnt : kMaxS4AiThreads;

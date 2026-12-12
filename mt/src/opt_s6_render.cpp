@@ -1416,11 +1416,11 @@ static S6PaceDecision s6_eval_live_pace(int64_t now_qpc) noexcept {
         ++g_s6.cam_change_events;
     }
 
-    // Trigger smooth-interact burst ONLY on real user system-switch or focused zoom/pan/input
-    // (zero impact on hands-free benchmarks!).
+    // Trigger smooth-interact burst ONLY on real user system-switch or focused camera zoom/pan
+    // (never on plain 1-pixel cursor hover or Spacebar unpause; zero impact on hands-free benchmarks!).
     if (sys_diff) {
         s6_bump_smooth_interact(now_qpc, true);
-    } else if (in.user_input_active || (cam_diff && s6_is_window_focused_or_cursor_inside(nullptr))) {
+    } else if (cam_diff && s6_is_window_focused_or_cursor_inside(nullptr)) {
         s6_bump_smooth_interact(now_qpc, false);
     }
 
@@ -1764,37 +1764,51 @@ void __fastcall detour_gui_handle_input(void* gui, void* mouse, void* arg3, void
         : 0;
 
     // ANY queued input event delivered to Stellaris (incl. WM_MOUSEWHEEL, clicks, keys!)
-    // immediately restores full native FPS + smooth-interact burst on Frame 0!
+    // immediately restores full native FPS on Frame 0!
     if (evt_count > 0) {
         const int64_t now = s6_qpc_now();
         g_s6.pace_state.input_grace_until_qpc = now + g_s6.pace_state.grace_qpc;
         g_s6.pregate_cache_tsc                = 0u;
         g_s6.pregate_cached_allow             = true;
-        s6_bump_smooth_interact(now, false);
         ++g_s6.handle_input_evt_wakes;
     } else if (gui != nullptr) {
+        auto* const g = static_cast<uint8_t*>(gui);
         const bool minimized = !s6_read_window_active();
-        const bool midtick   = !minimized && g_s6.in_midtick_frame;
-        bool ff_skip = false;
-        if (!minimized && !midtick && g_s6.enable_render_pace && g_s6.fast_hz >= 0) {
+        if (minimized) {
+            *reinterpret_cast<uint64_t*>(g + 0x180u) = 0u;
+            *reinterpret_cast<uint32_t*>(g + 0x19cu) = 0u;
+            g[0x1f0] = 0u;
+            g[0x238] = 0u;
+            ++g_s6.handle_input_min_skip;
+            return;
+        }
+
+        // Preserve m_pTopHoveredElement (+0x180), m_HoveredElements.m_nSize (+0x19c), and
+        // m_pFocusedElement (+0x1f8) on visible windows so active hover tooltips & edit boxes
+        // never strobe/flicker on MidTickRender or fast-forward paced frames (Issue #3).
+        const bool has_hover_or_focus =
+            (*reinterpret_cast<const uint64_t*>(g + 0x180u) != 0u) ||
+            (*reinterpret_cast<const uint32_t*>(g + 0x19cu) != 0u) ||
+            (*reinterpret_cast<const uint64_t*>(g + 0x1f8u) != 0u);
+
+        if (g_s6.in_midtick_frame) {
+            if (!has_hover_or_focus) {
+                g[0x1f0] = 0u;
+                g[0x238] = 0u;
+                ++g_s6.handle_input_mid_skip;
+                return;
+            }
+        } else if (g_s6.enable_render_pace && g_s6.fast_hz >= 0) {
             const int64_t now = s6_qpc_now();
             const S6PaceDecision dec = s6_eval_live_pace(now);
             if (dec.should_pace_ff &&
                 (g_s6.fast_hz == 0 ||
                  (now - g_s6.pace_state.last_rendered_qpc) < g_s6.pace_interval_qpc)) {
-                ff_skip = true;
+                g[0x1f0] = 0u;
+                g[0x238] = 0u;
+                ++g_s6.handle_input_ff_skip;
+                return;
             }
-        }
-        if (minimized || midtick || ff_skip) {
-            auto* const g = static_cast<uint8_t*>(gui);
-            *reinterpret_cast<uint64_t*>(g + 0x180u) = 0u;
-            *reinterpret_cast<uint32_t*>(g + 0x19cu) = 0u;
-            g[0x1f0] = 0u;
-            g[0x238] = 0u;
-            if (minimized)    ++g_s6.handle_input_min_skip;
-            else if (midtick) ++g_s6.handle_input_mid_skip;
-            else              ++g_s6.handle_input_ff_skip;
-            return;
         }
     }
     g_s6.orig_gui_handle_in(gui, mouse, arg3, events);
@@ -2789,7 +2803,7 @@ OptModuleResult init_opt_s6_render(const MtContext& ctx) {
     g_s6.fast_hz        = (fast_hz > 240) ? 240 : fast_hz;
     g_s6.grace_ms       = mts_env_int(L"MTS_RENDER_INPUT_GRACE_MS", 500);
     g_s6.smooth_ms      = mts_env_int(L"MTS_SMOOTH_INTERACT_MS", 400);
-    g_s6.smooth_tick_ms = mts_env_int(L"MTS_SMOOTH_INTERACT_TICK_MS", 50);
+    g_s6.smooth_tick_ms = mts_env_int(L"MTS_SMOOTH_INTERACT_TICK_MS", 16);
     if (g_s6.grace_ms < 0)        g_s6.grace_ms = 0;
     if (g_s6.grace_ms > 2000)     g_s6.grace_ms = 2000;
     if (g_s6.smooth_ms < 0)       g_s6.smooth_ms = 0;
