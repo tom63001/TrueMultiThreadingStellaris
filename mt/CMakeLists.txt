@@ -1,3 +1,26 @@
+find_package(Python3 COMPONENTS Interpreter REQUIRED)
+
+add_custom_target(validate_abi
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/validate_abi.py"
+    WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
+    COMMENT "Validating Clausewitz/Stellaris ABI JSON manifests"
+    VERBATIM
+)
+
+add_custom_target(generate_sdk
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_sdk.py" --write
+    WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
+    COMMENT "Generating deterministic C++20 SDK layout headers"
+    VERBATIM
+)
+
+add_custom_target(check_generated_sdk
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_sdk.py" --check
+    WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
+    COMMENT "Checking committed C++20 SDK headers match deterministic codegen"
+    VERBATIM
+)
+
 add_subdirectory(src)
 
 if(WIN32)

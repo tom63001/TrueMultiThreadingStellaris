@@ -994,6 +994,329 @@ static void test_s6r3_gui_update_elements() {
     CHECK(e_eq, "S6R3b-v2 filtered element mutations match serial bit-for-bit");
 }
 
+static std::vector<void*> g_entry_v38_visits;
+static std::vector<void*> g_entry_vd0_visits;
+static void*              g_entry_expected_mouse     = nullptr;
+static uint32_t           g_entry_bad_mouse_count    = 0u;
+static uint32_t           g_entry_latch_order_errors = 0u;
+static uint32_t           g_entry_sentinel_hits      = 0u;
+
+static void __fastcall entry_elem_update_v38(void* p, void* mouse) {
+    if (mouse != g_entry_expected_mouse) {
+        ++g_entry_bad_mouse_count;
+    }
+    g_entry_v38_visits.push_back(p);
+    ++static_cast<FakeGuiElem*>(p)->update_hits;
+}
+
+static uint8_t __fastcall entry_elem_focus_false_vd0(void* p) {
+    if (static_cast<FakeGuiElem*>(p)->cur_state != 0u) {
+        ++g_entry_latch_order_errors;
+    }
+    g_entry_vd0_visits.push_back(p);
+    return 0u;
+}
+
+static uint8_t __fastcall entry_elem_focus_true_vd0(void* p) {
+    if (static_cast<FakeGuiElem*>(p)->cur_state != 0u) {
+        ++g_entry_latch_order_errors;
+    }
+    g_entry_vd0_visits.push_back(p);
+    return 1u;
+}
+
+static void __fastcall entry_sentinel_v38(void* p, void*) {
+    ++g_entry_sentinel_hits;
+    ++static_cast<FakeGuiElem*>(p)->update_hits;
+}
+
+static uint8_t __fastcall entry_sentinel_vd0(void*) {
+    ++g_entry_sentinel_hits;
+    return 1u;
+}
+
+static void reset_entry_visit_tracking(void* expected_mouse) {
+    g_entry_v38_visits.clear();
+    g_entry_vd0_visits.clear();
+    g_entry_expected_mouse     = expected_mouse;
+    g_entry_bad_mouse_count    = 0u;
+    g_entry_latch_order_errors = 0u;
+    g_entry_sentinel_hits      = 0u;
+}
+
+// Independent production-entrypoint test for s6_gui_update_elements_entry (P2-02 regression gate).
+// Ground-truth CGui offsets come strictly from Stellaris v4.6.2 (9281) disassembly:
+//   0x01dcf98e: 48 8B BE 68 01 00 00  mov rdi, qword ptr [rsi + 0x168]
+//   0x01dcf995: 48 63 86 74 01 00 00  movsxd rax, dword ptr [rsi + 0x174]
+// NEVER derive 0x168u or 0x174u from kV462GuiElementsArrayOff or CPdxArrayHeaderLayout!
+static void test_s6r3_gui_update_elements_entry() {
+    uintptr_t vt_active_nofocus[0xe0 / 8] = {};
+    vt_active_nofocus[0x38 / 8] = reinterpret_cast<uintptr_t>(&entry_elem_update_v38);
+    vt_active_nofocus[0xd0 / 8] = reinterpret_cast<uintptr_t>(&entry_elem_focus_false_vd0);
+
+    uintptr_t vt_active_focus[0xe0 / 8] = {};
+    vt_active_focus[0x38 / 8] = reinterpret_cast<uintptr_t>(&entry_elem_update_v38);
+    vt_active_focus[0xd0 / 8] = reinterpret_cast<uintptr_t>(&entry_elem_focus_true_vd0);
+
+    uintptr_t vt_sentinel[0xe0 / 8] = {};
+    vt_sentinel[0x38 / 8] = reinterpret_cast<uintptr_t>(&entry_sentinel_v38);
+    vt_sentinel[0xd0 / 8] = reinterpret_cast<uintptr_t>(&entry_sentinel_vd0);
+
+    FakeGuiElem sentinel_elems[2] = {};
+    for (int i = 0; i < 2; ++i) {
+        sentinel_elems[i].vtable     = vt_sentinel;
+        sentinel_elems[i].disabled   = 0u;
+        sentinel_elems[i].enabled    = 1u;
+        sentinel_elems[i].want_focus = 1u;
+        sentinel_elems[i].cur_state  = 1u;
+        sentinel_elems[i].prev_state = 0xEEu;
+    }
+    uint8_t* sentinel_ptrs[2] = {
+        reinterpret_cast<uint8_t*>(&sentinel_elems[0]),
+        reinterpret_cast<uint8_t*>(&sentinel_elems[1]),
+    };
+
+    FakeGuiElem guard_elem{};
+    guard_elem.vtable     = vt_active_focus;
+    guard_elem.disabled   = 0u;
+    guard_elem.enabled    = 1u;
+    guard_elem.want_focus = 1u;
+    guard_elem.cur_state  = 1u;
+    guard_elem.prev_state = 0xAAu;
+    uint8_t* guard_ptrs[1] = { reinterpret_cast<uint8_t*>(&guard_elem) };
+
+    uint64_t dummy_mouse = 0x1122334455667788ULL;
+    alignas(16) uint8_t mock_gui[0x240];
+
+    auto init_mock_gui_with_traps = [&](uint8_t* const* elems_ptr, int32_t count_val) {
+        std::memset(mock_gui, 0, sizeof(mock_gui));
+
+        const uintptr_t trap_raw = reinterpret_cast<uintptr_t>(sentinel_ptrs);
+        const int32_t   trap_cnt = 2;
+        const uintptr_t null_raw = 0u;
+        const int32_t   zero_i32 = 0;
+
+        // Non-overlapping neighbor headers (+0x140 -> +0x148/+0x154 and +0x178 -> +0x180/+0x18c)
+        // hold live bounded sentinel widget arrays; adjacent overlapping slots (+0x158, +0x160,
+        // +0x170, +0x178, +0x17c) hold nullptr / 0 count so an off-by-8 shift or cap/size swap
+        // never dereferences unmapped memory and fails CHECK cleanly.
+        std::memcpy(mock_gui + 0x148u, &trap_raw, sizeof(trap_raw));
+        std::memcpy(mock_gui + 0x150u, &trap_cnt, sizeof(trap_cnt));
+        std::memcpy(mock_gui + 0x154u, &trap_cnt, sizeof(trap_cnt));
+
+        std::memcpy(mock_gui + 0x158u, &null_raw, sizeof(null_raw));
+        std::memcpy(mock_gui + 0x160u, &null_raw, sizeof(null_raw));
+        std::memcpy(mock_gui + 0x170u, &zero_i32, sizeof(zero_i32));
+        std::memcpy(mock_gui + 0x178u, &null_raw, sizeof(null_raw));
+        std::memcpy(mock_gui + 0x17cu, &zero_i32, sizeof(zero_i32));
+
+        std::memcpy(mock_gui + 0x180u, &trap_raw, sizeof(trap_raw));
+        std::memcpy(mock_gui + 0x188u, &trap_cnt, sizeof(trap_cnt));
+        std::memcpy(mock_gui + 0x18cu, &trap_cnt, sizeof(trap_cnt));
+
+        // Populate ONLY binary-verified CGui offsets from RVA 0x01dcf98e (+0x168) & 0x01dcf995 (+0x174)
+        const uintptr_t elems_raw = reinterpret_cast<uintptr_t>(elems_ptr);
+        std::memcpy(mock_gui + 0x168u, &elems_raw, sizeof(elems_raw));
+        std::memcpy(mock_gui + 0x174u, &count_val, sizeof(count_val));
+    };
+
+    // (a) Null gui_self guard
+    reset_entry_visit_tracking(&dummy_mouse);
+    CHECK(s6_gui_update_elements_entry(nullptr, &dummy_mouse) == nullptr,
+          "S6R3 entry (a): s6_gui_update_elements_entry(nullptr, mouse) returns nullptr");
+    CHECK(g_entry_v38_visits.empty() && g_entry_vd0_visits.empty() && g_entry_sentinel_hits == 0u,
+          "S6R3 entry (a): nullptr gui_self visits 0 widgets");
+
+    // (b) Empty array: (data = nullptr, count = 0), (data = non_null, count = 0), and (data = nullptr, count > 0)
+    init_mock_gui_with_traps(nullptr, 0);
+    reset_entry_visit_tracking(&dummy_mouse);
+    CHECK(s6_gui_update_elements_entry(mock_gui, &dummy_mouse) == nullptr &&
+          g_entry_v38_visits.empty() && g_entry_vd0_visits.empty() && g_entry_sentinel_hits == 0u,
+          "S6R3 entry (b1): empty array (data=nullptr, count=0) returns nullptr and visits 0 widgets");
+
+    init_mock_gui_with_traps(guard_ptrs, 0);
+    reset_entry_visit_tracking(&dummy_mouse);
+    CHECK(s6_gui_update_elements_entry(mock_gui, &dummy_mouse) == nullptr &&
+          g_entry_v38_visits.empty() && g_entry_vd0_visits.empty() &&
+          g_entry_sentinel_hits == 0u && guard_elem.prev_state == 0xAAu,
+          "S6R3 entry (b2): empty array (data=non_null, count=0) returns nullptr and visits 0 widgets");
+
+    init_mock_gui_with_traps(nullptr, 3);
+    reset_entry_visit_tracking(&dummy_mouse);
+    CHECK(s6_gui_update_elements_entry(mock_gui, &dummy_mouse) == nullptr &&
+          g_entry_v38_visits.empty() && g_entry_vd0_visits.empty() && g_entry_sentinel_hits == 0u,
+          "S6R3 entry (b3): null data pointer with positive count returns nullptr and visits 0 widgets");
+
+    // (c) Negative count guard (signed int32_t count <= 0 without unsigned wraparound)
+    init_mock_gui_with_traps(guard_ptrs, -1);
+    reset_entry_visit_tracking(&dummy_mouse);
+    CHECK(s6_gui_update_elements_entry(mock_gui, &dummy_mouse) == nullptr &&
+          g_entry_v38_visits.empty() && g_entry_vd0_visits.empty() &&
+          g_entry_sentinel_hits == 0u && guard_elem.prev_state == 0xAAu,
+          "S6R3 entry (c): negative count (-1) returns nullptr and visits 0 widgets");
+
+    // (d) Non-empty 6-widget array: active, disabled/skipped, focused #1, hidden/skipped, focused #2, trailing active non-requesting
+    FakeGuiElem widgets[6] = {};
+    // [0]: active, vfn[+0xd0] -> false (want_focus stays untouched, cannot claim focus)
+    widgets[0].vtable     = vt_active_nofocus;
+    widgets[0].disabled   = 0u;
+    widgets[0].enabled    = 1u;
+    widgets[0].want_focus = 1u;
+    widgets[0].cur_state  = 1u;
+    widgets[0].prev_state = 0x55u;
+    // [1]: disabled (+0x08 != 0) -> skipped untouched
+    widgets[1].vtable     = vt_active_focus;
+    widgets[1].disabled   = 1u;
+    widgets[1].enabled    = 1u;
+    widgets[1].want_focus = 1u;
+    widgets[1].cur_state  = 1u;
+    widgets[1].prev_state = 0x66u;
+    // [2]: active, focusable, want_focus=1 -> claims focus first (later superseded by [4])
+    widgets[2].vtable     = vt_active_focus;
+    widgets[2].disabled   = 0u;
+    widgets[2].enabled    = 1u;
+    widgets[2].want_focus = 1u;
+    widgets[2].cur_state  = 2u;
+    widgets[2].prev_state = 0x77u;
+    // [3]: hidden/inactive (+0x09 == 0) -> skipped untouched
+    widgets[3].vtable     = vt_active_focus;
+    widgets[3].disabled   = 0u;
+    widgets[3].enabled    = 0u;
+    widgets[3].want_focus = 1u;
+    widgets[3].cur_state  = 1u;
+    widgets[3].prev_state = 0x88u;
+    // [4]: active, focusable, want_focus=1 -> final returned focus pointer
+    widgets[4].vtable     = vt_active_focus;
+    widgets[4].disabled   = 0u;
+    widgets[4].enabled    = 1u;
+    widgets[4].want_focus = 1u;
+    widgets[4].cur_state  = 3u;
+    widgets[4].prev_state = 0x99u;
+    // [5]: active, focusable, want_focus=0 -> visited last, must NOT overwrite focus from [4]
+    widgets[5].vtable     = vt_active_focus;
+    widgets[5].disabled   = 0u;
+    widgets[5].enabled    = 1u;
+    widgets[5].want_focus = 0u;
+    widgets[5].cur_state  = 4u;
+    widgets[5].prev_state = 0x44u;
+
+    uint8_t* widget_ptrs[6] = {
+        reinterpret_cast<uint8_t*>(&widgets[0]),
+        reinterpret_cast<uint8_t*>(&widgets[1]),
+        reinterpret_cast<uint8_t*>(&widgets[2]),
+        reinterpret_cast<uint8_t*>(&widgets[3]),
+        reinterpret_cast<uint8_t*>(&widgets[4]),
+        reinterpret_cast<uint8_t*>(&widgets[5]),
+    };
+
+    init_mock_gui_with_traps(widget_ptrs, 6);
+    reset_entry_visit_tracking(&dummy_mouse);
+    void* focus = s6_gui_update_elements_entry(mock_gui, &dummy_mouse);
+
+    const std::vector<void*> expected_visit_order = {
+        &widgets[0], &widgets[2], &widgets[4], &widgets[5]
+    };
+    CHECK(g_entry_sentinel_hits == 0u,
+          "S6R3 entry (d): zero sentinel trap widgets visited");
+    CHECK(g_entry_v38_visits == expected_visit_order,
+          "S6R3 entry (d): vfn[+0x38] visited exact active widgets in 0..N-1 order");
+    CHECK(g_entry_vd0_visits == expected_visit_order,
+          "S6R3 entry (d): vfn[+0xd0] visited exact active widgets in 0..N-1 order");
+    CHECK(g_entry_bad_mouse_count == 0u && g_entry_latch_order_errors == 0u,
+          "S6R3 entry (d): mouse arg forwarded to vfn[+0x38] and +0x10 latched before vfn[+0xd0]");
+    CHECK(focus == &widgets[4],
+          "S6R3 entry (d): returned exact last focus-requesting widget (&widgets[4])");
+    CHECK(widgets[0].cur_state == 0u && widgets[0].prev_state == 1u &&
+          widgets[0].want_focus == 1u && widgets[0].update_hits == 1u &&
+          widgets[2].cur_state == 0u && widgets[2].prev_state == 2u &&
+          widgets[2].want_focus == 0u && widgets[2].update_hits == 1u &&
+          widgets[4].cur_state == 0u && widgets[4].prev_state == 3u &&
+          widgets[4].want_focus == 0u && widgets[4].update_hits == 1u &&
+          widgets[5].cur_state == 0u && widgets[5].prev_state == 4u &&
+          widgets[5].want_focus == 0u && widgets[5].update_hits == 1u,
+          "S6R3 entry (d): +0x10 -> +0x11 byte latch and want_focus clear match 0x01dcf98e..0x01dcf9fb");
+    CHECK(widgets[1].cur_state == 1u && widgets[1].prev_state == 0x66u &&
+          widgets[1].want_focus == 1u && widgets[1].update_hits == 0u &&
+          widgets[3].cur_state == 1u && widgets[3].prev_state == 0x88u &&
+          widgets[3].want_focus == 1u && widgets[3].update_hits == 0u,
+          "S6R3 entry (d): disabled (+0x08) and hidden (+0x09) widgets skipped untouched");
+
+    // (e) Live off-by-8 sentinel dummy widget array trap:
+    // By placing sentinel_ptrs at exact 4 GiB-aligned VA (k << 32), its 64-bit pointer
+    // representation at mock_gui+0x170 has low32 == 0 (safe under cap/size swap) and
+    // high32 == k at mock_gui+0x174 (matching real count == k!). Thus ANY +-8/+-16/+-24 shift
+    // (including 0x160 -> 0x168 reading +0x170/+0x17c) visits the live sentinel dummy array!
+    void*    aligned_page = nullptr;
+    uint32_t aligned_k    = 0u;
+    for (uint32_t cand_k = 2u; cand_k <= 4u; ++cand_k) {
+        const uintptr_t target_va = static_cast<uintptr_t>(static_cast<uint64_t>(cand_k) << 32);
+        void* p = VirtualAlloc(
+            reinterpret_cast<void*>(target_va),
+            4096u,
+            MEM_RESERVE | MEM_COMMIT,
+            PAGE_READWRITE);
+        if (p != nullptr) {
+            if (reinterpret_cast<uintptr_t>(p) == target_va) {
+                aligned_page = p;
+                aligned_k    = cand_k;
+                break;
+            }
+            VirtualFree(p, 0u, MEM_RELEASE);
+        }
+    }
+
+    if (aligned_page != nullptr) {
+        std::vector<FakeGuiElem> real_w(aligned_k);
+        std::vector<FakeGuiElem> trap_w(aligned_k);
+        auto** const page_trap_ptrs = reinterpret_cast<uint8_t**>(aligned_page);
+        auto** const page_real_ptrs = reinterpret_cast<uint8_t**>(
+            static_cast<uint8_t*>(aligned_page) + 0x100u);
+
+        for (uint32_t i = 0u; i < aligned_k; ++i) {
+            real_w[i].vtable     = vt_active_focus;
+            real_w[i].disabled   = 0u;
+            real_w[i].enabled    = 1u;
+            real_w[i].want_focus = 1u;
+            real_w[i].cur_state  = static_cast<uint8_t>(i + 1u);
+            real_w[i].prev_state = 0x33u;
+            page_real_ptrs[i]    = reinterpret_cast<uint8_t*>(&real_w[i]);
+
+            trap_w[i].vtable     = vt_sentinel;
+            trap_w[i].disabled   = 0u;
+            trap_w[i].enabled    = 1u;
+            trap_w[i].want_focus = 1u;
+            trap_w[i].cur_state  = 1u;
+            trap_w[i].prev_state = 0xEEu;
+            page_trap_ptrs[i]    = reinterpret_cast<uint8_t*>(&trap_w[i]);
+        }
+
+        std::memset(mock_gui, 0, sizeof(mock_gui));
+        const uintptr_t page_trap_raw = reinterpret_cast<uintptr_t>(page_trap_ptrs);
+        const int32_t   k_i32         = static_cast<int32_t>(aligned_k);
+        for (size_t off = 0x148u; off <= 0x188u; off += 0x08u) {
+            std::memcpy(mock_gui + off, &page_trap_raw, sizeof(page_trap_raw));
+        }
+        std::memcpy(mock_gui + 0x18cu, &k_i32, sizeof(k_i32));
+
+        // Populate ONLY binary-verified CGui fields at +0x168 and +0x174
+        const uintptr_t page_real_raw = reinterpret_cast<uintptr_t>(page_real_ptrs);
+        std::memcpy(mock_gui + 0x168u, &page_real_raw, sizeof(page_real_raw));
+        std::memcpy(mock_gui + 0x174u, &k_i32,         sizeof(k_i32));
+
+        reset_entry_visit_tracking(&dummy_mouse);
+        void* trap_test_focus = s6_gui_update_elements_entry(mock_gui, &dummy_mouse);
+
+        CHECK(g_entry_sentinel_hits == 0u,
+              "S6R3 entry (e): off-by-8 live sentinel dummy widget array untouched");
+        CHECK(trap_test_focus == &real_w[aligned_k - 1u] &&
+              g_entry_v38_visits.size() == static_cast<size_t>(aligned_k) &&
+              g_entry_vd0_visits.size() == static_cast<size_t>(aligned_k),
+              "S6R3 entry (e): exact real CGui+0x168/+0x174 widgets visited amidst surrounding sentinel arrays");
+
+        VirtualFree(aligned_page, 0u, MEM_RELEASE);
+    }
+}
+
 // ============================================================================
 // Test 4: S6R4 Cached GetDoubleClickTime TTL evaluation
 // ============================================================================
@@ -1497,10 +1820,241 @@ static void test_s6r7_cumulative_budget_and_camera_filters() {
 
 } // namespace
 
+#include <type_traits>
+
+#include "mts_sdk/array_view.h"
+#include "win64_v462_9281/layouts.g.h"
+
+namespace {
+
+// ============================================================================
+// Test 8: C++20 SDK Address Units & PdxArrayConstView Layout/Parity Contracts
+// ============================================================================
+
+using TestV462ArrayLayout = ::mts::sdk::gen::win64_v462_9281::CPdxArrayHeaderLayout;
+template <typename ElemT>
+using TestV462ArrayConstView = ::mts::sdk::PdxArrayConstView<ElemT, TestV462ArrayLayout>;
+
+// Compile-time strong unit non-interconvertibility & layout checks
+static_assert(!std::is_convertible_v<mts::sdk::FuncRva, mts::sdk::ByteOffset>);
+static_assert(!std::is_convertible_v<mts::sdk::FuncRva, mts::sdk::StrideBytes>);
+static_assert(!std::is_convertible_v<mts::sdk::FuncRva, mts::sdk::VtableSlot>);
+static_assert(!std::is_convertible_v<mts::sdk::ByteOffset, mts::sdk::FuncRva>);
+static_assert(!std::is_convertible_v<mts::sdk::ByteOffset, mts::sdk::StrideBytes>);
+static_assert(!std::is_convertible_v<mts::sdk::ByteOffset, mts::sdk::VtableSlot>);
+static_assert(!std::is_convertible_v<mts::sdk::StrideBytes, mts::sdk::ByteOffset>);
+static_assert(!std::is_convertible_v<mts::sdk::StrideBytes, mts::sdk::FuncRva>);
+static_assert(!std::is_convertible_v<mts::sdk::StrideBytes, mts::sdk::VtableSlot>);
+static_assert(!std::is_convertible_v<mts::sdk::VtableSlot, mts::sdk::ByteOffset>);
+static_assert(!std::is_convertible_v<mts::sdk::VtableSlot, mts::sdk::StrideBytes>);
+static_assert(!std::is_convertible_v<mts::sdk::VtableSlot, mts::sdk::FuncRva>);
+
+static_assert(!std::is_constructible_v<mts::sdk::ByteOffset, mts::sdk::FuncRva>);
+static_assert(!std::is_constructible_v<mts::sdk::ByteOffset, mts::sdk::StrideBytes>);
+static_assert(!std::is_constructible_v<mts::sdk::ByteOffset, mts::sdk::VtableSlot>);
+static_assert(!std::is_constructible_v<mts::sdk::FuncRva, mts::sdk::ByteOffset>);
+static_assert(!std::is_constructible_v<mts::sdk::StrideBytes, mts::sdk::ByteOffset>);
+static_assert(!std::is_constructible_v<mts::sdk::VtableSlot, mts::sdk::ByteOffset>);
+
+static_assert(mts::sdk::VtableSlot{11u}.to_byte_offset(8u).bytes() == 0x58u);
+static_assert((mts::sdk::StrideBytes{24u} * 3u).bytes() == 72u);
+static_assert(sizeof(TestV462ArrayConstView<void*>) == sizeof(void*));
+static_assert(std::is_trivially_copyable_v<TestV462ArrayConstView<void*>>);
+static_assert(TestV462ArrayConstView<void*>::from_raw(nullptr).is_null());
+static_assert(TestV462ArrayConstView<void*>::from_embedded(nullptr, mts::sdk::ByteOffset{0x18u}).is_null());
+
+static uint32_t g_sdk_slow_push_calls = 0u;
+static void __fastcall sdk_counting_push_slow(void* arr_p, void** elem) {
+    ++g_sdk_slow_push_calls;
+    fake_carray_push_slow(arr_p, elem);
+}
+
+static bool test_sdk_pdx_array_const_view() {
+    const int fails_before = g_fails;
+
+    // 1. Null view checks (raw & embedded)
+    {
+        const auto null_raw = TestV462ArrayConstView<void*>::from_raw(nullptr);
+        const auto null_emb = TestV462ArrayConstView<void*>::from_embedded(
+            nullptr, mts::sdk::ByteOffset{0x160u});
+        CHECK(null_raw.is_null() && !static_cast<bool>(null_raw),
+              "SDK PdxArrayConstView: from_raw(nullptr) yields null view");
+        CHECK(null_emb.is_null() && !static_cast<bool>(null_emb),
+              "SDK PdxArrayConstView: from_embedded(nullptr, off) yields null view");
+    }
+
+    // 2. Cross-check against independent hand-written FakeCArray ground truth
+    {
+        FakeCArray fa{};
+        fa.pad00 = 0xDEADBEEFCAFEBABEULL;
+        fa.data  = nullptr;
+        fa.cap   = 0;
+        fa.size  = 0;
+        const auto v_zero = TestV462ArrayConstView<void*>::from_raw(&fa);
+        CHECK(!v_zero.is_null() && static_cast<bool>(v_zero),
+              "SDK PdxArrayConstView: non-null FakeCArray view evaluates true");
+        CHECK(v_zero.data() == nullptr && v_zero.capacity() == 0 && v_zero.size() == 0,
+              "SDK PdxArrayConstView vs FakeCArray: empty (data=null, cap=0, size=0)");
+
+        // Allocated backing with size == 0 ensures non-zero std::vector pointers sit right at +0x18
+        fa.init(4);
+        CHECK(v_zero.data() == fa.data && v_zero.capacity() == 4 && v_zero.size() == 0,
+              "SDK PdxArrayConstView vs FakeCArray: reserved empty (cap=4, size=0) reads exact +0x08/+0x10/+0x14");
+
+        int s0 = 10, s1 = 20, s2 = 30, s3 = 40;
+        void* expected[4] = { &s0, &s1, &s2, &s3 };
+        for (int i = 0; i < 4; ++i) {
+            fa.data[i] = expected[i];
+        }
+        fa.size = 4; // capacity boundary: size == cap
+        CHECK(v_zero.size() == 4 && v_zero.capacity() == 4 && v_zero.size() == v_zero.capacity(),
+              "SDK PdxArrayConstView vs FakeCArray: capacity boundary (size == cap == 4)");
+
+        bool order_ok = (v_zero.data() == fa.data);
+        for (int32_t i = 0; order_ok && i < 4; ++i) {
+            if (v_zero.data()[i] != expected[i]) {
+                order_ok = false;
+            }
+        }
+        CHECK(order_ok,
+              "SDK PdxArrayConstView vs FakeCArray: non-empty traversal order parity");
+
+        // Negative size pass-through: MUST NEVER clamp to 0!
+        fa.size = -1;
+        CHECK(v_zero.size() == -1 && v_zero.capacity() == 4,
+              "SDK PdxArrayConstView vs FakeCArray: negative size = -1 passed through verbatim without clamping");
+    }
+
+    // 3. Independent raw byte buffer at hardcoded offsets 0x08/0x10/0x14 and embedded 0x18 + 0x08/0x10/0x14
+    {
+        alignas(8) uint8_t raw_buf[64];
+        std::memset(raw_buf, 0xA5, sizeof(raw_buf));
+
+        auto write_raw_hdr = [&](size_t base_off, const void* ptr_val, int32_t cap_val, int32_t sz_val) {
+            const uintptr_t raw_p = reinterpret_cast<uintptr_t>(ptr_val);
+            std::memcpy(raw_buf + base_off + 0x08u, &raw_p,   sizeof(raw_p));
+            std::memcpy(raw_buf + base_off + 0x10u, &cap_val, sizeof(cap_val));
+            std::memcpy(raw_buf + base_off + 0x14u, &sz_val,  sizeof(sz_val));
+        };
+
+        // 3a. Raw header at 0x00 (empty, capacity boundary + traversal, negative size)
+        write_raw_hdr(0x00u, nullptr, 0, 0);
+        const auto raw_v = TestV462ArrayConstView<uint8_t* const>::from_raw(raw_buf);
+        CHECK(raw_v.data() == nullptr && raw_v.capacity() == 0 && raw_v.size() == 0,
+              "SDK PdxArrayConstView raw_buf[0x00]: empty array (size=0, cap=0, data=nullptr)");
+
+        uint8_t e0 = 1u, e1 = 2u, e2 = 3u;
+        uint8_t* elems[3] = { &e0, &e1, &e2 };
+        write_raw_hdr(0x00u, elems, 3, 3);
+        CHECK(raw_v.data() == elems && raw_v.capacity() == 3 && raw_v.size() == 3 &&
+              raw_v.data()[0] == &e0 && raw_v.data()[1] == &e1 && raw_v.data()[2] == &e2,
+              "SDK PdxArrayConstView raw_buf[0x00]: size == cap == 3 & element traversal parity");
+
+        write_raw_hdr(0x00u, elems, 5, -1);
+        CHECK(raw_v.size() == -1 && raw_v.capacity() == 5 && raw_v.data() == elems,
+              "SDK PdxArrayConstView raw_buf[0x00]: negative size = -1 preserved without clamping");
+
+        // 3b. Embedded header at owner + 0x18 (fields at 0x20, 0x28, 0x2C)
+        std::memset(raw_buf, 0x5A, sizeof(raw_buf));
+        write_raw_hdr(0x18u, nullptr, 0, 0);
+        const auto emb_v = TestV462ArrayConstView<uint8_t* const>::from_embedded(
+            raw_buf, mts::sdk::ByteOffset{0x18u});
+        CHECK(!emb_v.is_null() && emb_v.data() == nullptr && emb_v.capacity() == 0 && emb_v.size() == 0,
+              "SDK PdxArrayConstView from_embedded(0x18): empty embedded header");
+
+        write_raw_hdr(0x18u, elems, 3, 3);
+        CHECK(emb_v.data() == elems && emb_v.capacity() == 3 && emb_v.size() == 3 &&
+              emb_v.data()[0] == &e0 && emb_v.data()[1] == &e1 && emb_v.data()[2] == &e2,
+              "SDK PdxArrayConstView from_embedded(0x18): non-empty traversal & capacity boundary");
+
+        write_raw_hdr(0x18u, elems, 7, -1);
+        CHECK(emb_v.size() == -1 && emb_v.capacity() == 7,
+              "SDK PdxArrayConstView from_embedded(0x18): negative size = -1 preserved verbatim");
+    }
+
+    if (g_fails != fails_before) {
+        std::fflush(stdout);
+        return false;
+    }
+
+    // 4. End-to-end s6_collect_render_objects_core push fast/slow capacity boundary check
+    {
+        uintptr_t vt[0x300 / 8] = {};
+        vt[0x48 / 8]  = reinterpret_cast<uintptr_t>(&gui_ret_zero32);
+        vt[0x60 / 8]  = reinterpret_cast<uintptr_t>(&gui_ret_true);
+        vt[0x78 / 8]  = reinterpret_cast<uintptr_t>(&gui_is_vis_fast);
+        vt[0x90 / 8]  = reinterpret_cast<uintptr_t>(&gui_hit_test);
+        vt[0x2b8 / 8] = reinterpret_cast<uintptr_t>(&gui_cvis_fast);
+
+        FakeGuiNode nodes[4] = {};
+        for (int i = 0; i < 4; ++i) {
+            nodes[i].vtable  = vt;
+            nodes[i].visible = 1u;
+            nodes[i].lx      = static_cast<float>(i * 10);
+            nodes[i].ly      = static_cast<float>(i * 5);
+        }
+        nodes[0].next = &nodes[1];
+        nodes[1].next = nullptr; // First pass pushes exactly 2 nodes into cap=2!
+        nodes[2].next = &nodes[3];
+        nodes[3].next = nullptr;
+
+        alignas(16) uint8_t gfx[0x400] = {};
+        *reinterpret_cast<int32_t*>(gfx + 0x28u) = 1920;
+        *reinterpret_cast<int32_t*>(gfx + 0x2cu) = 1080;
+        *reinterpret_cast<float*>(gfx + 0x84u)   = 1.0f;
+        *reinterpret_cast<float*>(gfx + 0x88u)   = 1.0f;
+        const float root_mat[16] = { 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1 };
+
+        uint32_t vis_cnt = 0u;
+        uint32_t dummy_const[3] = { 1, 2, 3 };
+        mts::S6GuiCollectCallbacks cb{};
+        cb.fn_is_visible      = reinterpret_cast<uintptr_t>(&gui_is_vis_fast);
+        cb.fn_children_vis    = reinterpret_cast<uintptr_t>(&gui_cvis_fast);
+        cb.fn_ret_true        = reinterpret_cast<uintptr_t>(&gui_ret_true);
+        cb.fn_ret_false       = reinterpret_cast<uintptr_t>(&gui_ret_false);
+        cb.fn_ret_zero32      = reinterpret_cast<uintptr_t>(&gui_ret_zero32);
+        cb.fn_should_render_p = reinterpret_cast<uintptr_t>(&gui_sr_ptr);
+        cb.visible_counter    = &vis_cnt;
+        cb.hit_const_a        = dummy_const;
+        cb.hit_const_b        = dummy_const;
+        cb.push_back_slow     = &sdk_counting_push_slow;
+
+        FakeCArray out_r{};
+        out_r.init(2);
+        g_sdk_slow_push_calls = 0u;
+
+        mts::s6_collect_render_objects_core(
+            gfx, root_mat, reinterpret_cast<uint8_t*>(&nodes[0]), nullptr,
+            &out_r, nullptr, nullptr, cb, nullptr);
+        CHECK(out_r.size == 2 && out_r.cap == 2 && g_sdk_slow_push_calls == 0u &&
+              out_r.data[0] == &nodes[0] && out_r.data[1] == &nodes[1],
+              "SDK s6_carray_push_fast end-to-end: fast path fills up to size == cap == 2 with 0 slow calls");
+
+        mts::s6_collect_render_objects_core(
+            gfx, root_mat, reinterpret_cast<uint8_t*>(&nodes[2]), nullptr,
+            &out_r, nullptr, nullptr, cb, nullptr);
+        CHECK(out_r.size == 4 && out_r.cap == 4 && g_sdk_slow_push_calls == 1u &&
+              out_r.data[0] == &nodes[0] && out_r.data[1] == &nodes[1] &&
+              out_r.data[2] == &nodes[2] && out_r.data[3] == &nodes[3],
+              "SDK s6_carray_push_fast end-to-end: size == cap triggers slow grow once then resumes fast path");
+    }
+
+    return (g_fails == fails_before);
+}
+
+} // namespace
+
 int main() {
+    if (!test_sdk_pdx_array_const_view()) {
+        std::printf("[test_s6_render] Aborting dependent suites after foundational SDK layout failure (%d/%d checks passed, %d failed)\n",
+                    g_checks - g_fails, g_checks, g_fails);
+        std::fflush(stdout);
+        return 1;
+    }
     test_s6r2a_cull_icons();
     test_s6r1_collect_render_objects();
     test_s6r3_gui_update_elements();
+    test_s6r3_gui_update_elements_entry();
     test_s6r4_dblclick_cache();
     test_s6r5_pace_state_machine();
     test_s6r6_and_s6r7();

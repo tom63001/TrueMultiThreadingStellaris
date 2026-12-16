@@ -1,0 +1,180 @@
+{
+  "schema_version": 1,
+  "format_name": "stellaris_mt_abi_manifest",
+  "description": "Canonical binary ABI schema for TrueMultiThreadingStellaris deterministic C++20 SDK codegen and cross-target validation.",
+  "identifier_rules": {
+    "cpp_identifier_regex": "^[A-Za-z_][A-Za-z0-9_]*$",
+    "semantic_id_regex": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)+$",
+    "hex32_regex": "^0x[0-9a-fA-F]{1,8}$",
+    "hex64_regex": "^0x[0-9a-fA-F]{1,16}$",
+    "hex_bytes_12_regex": "^[0-9a-fA-F]{24}$",
+    "macho_uuid_regex": "^[0-9A-Fa-f]{8}-([0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}$"
+  },
+  "platforms": {
+    "win64": {
+      "arch": "x86_64",
+      "binary_format": "pe64",
+      "pointer_width": 8,
+      "required_binary_identity_fields": [
+        "format",
+        "machine",
+        "magic",
+        "time_date_stamp",
+        "size_of_image",
+        "image_base",
+        "anchor_rva",
+        "anchor_sig_hex"
+      ]
+    },
+    "macos_arm64": {
+      "arch": "arm64",
+      "binary_format": "macho_arm64",
+      "pointer_width": 8,
+      "required_binary_identity_fields": [
+        "format",
+        "magic",
+        "cpu_type",
+        "lc_uuid",
+        "text_vmaddr",
+        "text_rva_start",
+        "text_rva_end"
+      ]
+    }
+  },
+  "record_statuses": [
+    "verified",
+    "candidate",
+    "unverified",
+    "conflict"
+  ],
+  "access_modes": [
+    "read",
+    "write_restricted"
+  ],
+  "primitive_types": {
+    "uint8": {
+      "width": 1,
+      "natural_alignment": 1,
+      "signed": false,
+      "cpp_type": "std::uint8_t"
+    },
+    "int8": {
+      "width": 1,
+      "natural_alignment": 1,
+      "signed": true,
+      "cpp_type": "std::int8_t"
+    },
+    "uint16": {
+      "width": 2,
+      "natural_alignment": 2,
+      "signed": false,
+      "cpp_type": "std::uint16_t"
+    },
+    "int16": {
+      "width": 2,
+      "natural_alignment": 2,
+      "signed": true,
+      "cpp_type": "std::int16_t"
+    },
+    "uint32": {
+      "width": 4,
+      "natural_alignment": 4,
+      "signed": false,
+      "cpp_type": "std::uint32_t"
+    },
+    "int32": {
+      "width": 4,
+      "natural_alignment": 4,
+      "signed": true,
+      "cpp_type": "std::int32_t"
+    },
+    "uint64": {
+      "width": 8,
+      "natural_alignment": 8,
+      "signed": false,
+      "cpp_type": "std::uint64_t"
+    },
+    "int64": {
+      "width": 8,
+      "natural_alignment": 8,
+      "signed": true,
+      "cpp_type": "std::int64_t"
+    },
+    "float32": {
+      "width": 4,
+      "natural_alignment": 4,
+      "signed": true,
+      "cpp_type": "float"
+    },
+    "float64": {
+      "width": 8,
+      "natural_alignment": 8,
+      "signed": true,
+      "cpp_type": "double"
+    },
+    "pointer64": {
+      "width": 8,
+      "natural_alignment": 8,
+      "signed": false,
+      "cpp_type": "std::uintptr_t"
+    }
+  },
+  "required_manifest_fields": {
+    "target_manifest": [
+      "schema_version",
+      "target_id",
+      "platform",
+      "arch",
+      "display_version",
+      "build_tag",
+      "binary_identity"
+    ],
+    "common_contract_manifest": [
+      "schema_version",
+      "domain",
+      "contracts"
+    ],
+    "common_contract_entry": [
+      "semantic_id",
+      "kind",
+      "summary",
+      "invariants",
+      "required_fields"
+    ],
+    "layout_manifest": [
+      "schema_version",
+      "target_id",
+      "domain",
+      "records"
+    ],
+    "layout_record": [
+      "semantic_id",
+      "cpp_name",
+      "status",
+      "min_readable_size",
+      "alignment",
+      "fields",
+      "provenance",
+      "evidence",
+      "consumers",
+      "candidate_consumers"
+    ],
+    "layout_field": [
+      "name",
+      "semantic_id",
+      "offset",
+      "type",
+      "access"
+    ],
+    "provenance": [
+      "method",
+      "verified_against_target",
+      "summary"
+    ],
+    "evidence_entry": [
+      "rva",
+      "symbol",
+      "detail"
+    ]
+  }
+}

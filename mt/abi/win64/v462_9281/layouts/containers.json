@@ -1,0 +1,78 @@
+{
+  "schema_version": 1,
+  "target_id": "win64_v462_9281",
+  "domain": "containers",
+  "records": [
+    {
+      "semantic_id": "clausewitz.CPdxArrayHeader",
+      "cpp_name": "CPdxArrayHeader",
+      "common_contract": "clausewitz.CPdxArrayHeader",
+      "status": "verified",
+      "min_readable_size": 24,
+      "known_exact_size": 24,
+      "alignment": 8,
+      "fields": [
+        {
+          "name": "data",
+          "semantic_id": "clausewitz.CPdxArrayHeader.data",
+          "offset": 8,
+          "type": "pointer64",
+          "access": "read"
+        },
+        {
+          "name": "capacity",
+          "semantic_id": "clausewitz.CPdxArrayHeader.capacity",
+          "offset": 16,
+          "type": "int32",
+          "access": "read"
+        },
+        {
+          "name": "size",
+          "semantic_id": "clausewitz.CPdxArrayHeader.size",
+          "offset": 20,
+          "type": "int32",
+          "access": "read"
+        }
+      ],
+      "provenance": {
+        "method": "static_disassembly_and_unit_parity",
+        "verified_against_target": "win64_v462_9281",
+        "summary": "Verified across five Stellaris v4.6.2 (9281) PE64 disassembly sites: 8-byte vtable/header prefix at +0x00, 64-bit element pointer data at +0x08, signed 32-bit capacity at +0x10, signed 32-bit size at +0x14, and exact embedded header size 0x18 (24 bytes)."
+      },
+      "evidence": [
+        {
+          "rva": "0x00297a40",
+          "symbol": "CPdxArray<void*>::PushBack",
+          "detail": "+0x0a movsxd rbx,[rcx+0x14] (signed int32 size); +0x11 mov eax,[rcx+0x10] (int32 capacity); 0x00297b2e mov rcx,[rcx+0x08] (pointer64 data)"
+        },
+        {
+          "rva": "0x00298780",
+          "symbol": "CPdxArray<void*>::InsertAt",
+          "detail": "+0x0e movsxd rax,[rcx+0x14] (signed int32 size); +0x15 mov ecx,[rcx+0x10] (int32 capacity)"
+        },
+        {
+          "rva": "0x0177fce0",
+          "symbol": "UpdateIconArray<CGalacticObjectMapIcon>",
+          "detail": "+0x40 mov rax,[rbp+0x08] (pointer64 data); embedded CMapIconManager member spacing 0xf8 - 0xe0 = 0x18 (24 bytes exact size)"
+        },
+        {
+          "rva": "0x01dcf98e",
+          "symbol": "CGui::HandleInput",
+          "detail": "Embedded CPdxArray at CGui+0x160 reading data at +0x168 (0x160 + 0x08) and size at +0x174 (0x160 + 0x14)"
+        },
+        {
+          "rva": "0x006a2570",
+          "symbol": "CPdxArray<int64_t>::PushBack",
+          "detail": "Used by opt_s7m_colony; identical +0x08/+0x10/+0x14 header instructions"
+        }
+      ],
+      "consumers": [
+        "opt_s6_render"
+      ],
+      "candidate_consumers": [
+        "opt_s7m_colony"
+      ],
+      "exclusions_note": "CGui::HandleInput events + 0x18 (mt/src/opt_s6_render.cpp) is CInputEventList count, NOT CPdxArrayHeader.size (+0x14)."
+    }
+  ]
+}

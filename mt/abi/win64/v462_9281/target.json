@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "target_id": "win64_v462_9281",
+  "platform": "win64",
+  "arch": "x86_64",
+  "display_version": "4.6.2",
+  "release_name": "Corona Borealis",
+  "build_tag": "9281",
+  "binary_identity": {
+    "format": "pe64",
+    "machine": "0x8664",
+    "magic": "0x020b",
+    "time_date_stamp": "0x6b12a621",
+    "size_of_image": "0x03a68000",
+    "image_base": "0x140000000",
+    "anchor_symbol": "CGameApplication::AdvanceTick",
+    "anchor_rva": "0x002ee290",
+    "anchor_sig_hex": "48895c241055565741544155"
+  }
+}

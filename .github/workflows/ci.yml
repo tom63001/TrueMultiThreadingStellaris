@@ -29,6 +29,25 @@ jobs:
         run: |
           python .github/Scripts/verify_dependencies_lock.py
 
+      - name: Validate ABI manifests, check deterministic SDK codegen & audit raw offsets
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python mt/tools/validate_abi.py --selftest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python mt/tools/validate_abi.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python mt/tools/generate_sdk.py --selftest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python mt/tools/generate_sdk.py --check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python mt/tools/diff_abi.py --selftest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python mt/tools/audit_raw_offsets.py --selftest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python mt/tools/audit_raw_offsets.py --check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Build, run 35-suite test matrix & verify PE64 forwarder contract
         uses: ./.github/actions/windows-build-and-verify
         with:
@@ -139,6 +158,9 @@ jobs:
             throw "Archive entry mismatch between build.bat ($($eBase -join ', ')) and CMake ($($eCmake -join ', '))!"
           }
 
+          cmake --build --preset windows-release --target validate_abi check_generated_sdk
+          if ($LASTEXITCODE -ne 0) { throw "CMake validate_abi / check_generated_sdk target failed" }
+
           # Measure incremental no-op and .def-touch relink timing
           $swNoop = [System.Diagnostics.Stopwatch]::StartNew()
           $noopOut = (cmake --build --preset windows-release | Out-String)
@@ -200,6 +222,14 @@ jobs:
         shell: bash
         run: |
           python3 .github/Scripts/verify_dependencies_lock.py
+
+      - name: Validate ABI manifests, check deterministic SDK codegen & audit raw offsets
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 mt/tools/validate_abi.py
+          python3 mt/tools/generate_sdk.py --check
+          python3 mt/tools/audit_raw_offsets.py --check
 
       - name: Build libstellaris_mt.dylib & run all 6 macOS arm64 test suites
         shell: bash
@@ -297,6 +327,8 @@ jobs:
           diff -u \
             <(unzip -Z1 "${RUNNER_TEMP}/candidate_macos_arm64/stellaris_mt_v462_macos_arm64.zip" | sort) \
             <(unzip -Z1 "${RUNNER_TEMP}/cmake_verify_macos_arm64/stellaris_mt_v462_macos_arm64.zip" | sort)
+
+          cmake --build --preset macos-arm64-release --target validate_abi check_generated_sdk
 
           # Measure incremental no-op build timing
           T4=$(python3 -c 'import time; print(f"{time.time():.3f}")')

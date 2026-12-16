@@ -464,9 +464,11 @@ try {
         $vcvars = Find-VcVars64
     }
 
-    $exeOut = Join-Path $ScratchDir "$suiteName.exe"
-    $pdbOut = Join-Path $objDir "vc.pdb"
-    $srcInc = Join-Path $mtRoot "src"
+    $exeOut    = Join-Path $ScratchDir "$suiteName.exe"
+    $pdbOut    = Join-Path $objDir "vc.pdb"
+    $srcInc    = Join-Path $mtRoot "src"
+    $sdkInc    = Join-Path $mtRoot "sdk\include"
+    $sdkGenInc = Join-Path $mtRoot "sdk\generated"
 
     $extraObjs = @()
     $cmdLines = @("@echo off")
@@ -515,7 +517,7 @@ try {
     $objStr  = ($extraObjs -join " ")
     $libStr  = ($spec.Libs -join " ")
 
-    $clCmd = "cl /nologo /MP /O2 /Oi /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /DNOMINMAX $defStr $miStr /I`"$srcInc`" /Fo`"$objDir\\`" /Fd`"$pdbOut`" /Fe`"$exeOut`" $srcStr $objStr /link /INCREMENTAL:NO $libStr"
+    $clCmd = "cl /nologo /MP /O2 /Oi /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /DNOMINMAX $defStr $miStr /I`"$srcInc`" /I`"$sdkInc`" /I`"$sdkGenInc`" /Fo`"$objDir\\`" /Fd`"$pdbOut`" /Fe`"$exeOut`" $srcStr $objStr /link /INCREMENTAL:NO $libStr"
     $cmdLines += $clCmd
     $cmdLines += "exit /b %ERRORLEVEL%"
 

@@ -103,6 +103,8 @@ COMMON_CXXFLAGS=(
     -Wextra
     -Wno-unused-parameter
     -I"${MAC_SRC_DIR}"
+    -I"${SCRIPT_DIR}/sdk/include"
+    -I"${SCRIPT_DIR}/sdk/generated"
 )
 DYLIB_CXXFLAGS=(
     "${COMMON_CXXFLAGS[@]}"

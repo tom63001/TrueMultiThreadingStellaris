@@ -1,0 +1,9 @@
+{
+  "files": {
+    "macos_arm64_v462_9281/layouts.g.h": "6add77cbc9d8ba7b714a00e7a8062186bc448ae74011a762a3668d52f4799669",
+    "win64_v314_b9c5/layouts.g.h": "bf68763788ce6e704255796535c52d8630f15498dccd7d929fa0128354b9b26e",
+    "win64_v462_9281/layouts.g.h": "03ac8f8c8813a04cae7c5c017f1449eca70ae7c1da1b7ee2e9bc4225d0110a2d"
+  },
+  "generator": "mt/tools/generate_sdk.py",
+  "schema_version": 1
+}

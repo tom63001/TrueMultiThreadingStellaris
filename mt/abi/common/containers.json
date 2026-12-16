@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "domain": "containers",
+  "contracts": [
+    {
+      "semantic_id": "clausewitz.CPdxArrayHeader",
+      "kind": "container_header",
+      "ownership": "non_owning_readonly_view",
+      "summary": "Non-owning read-only Clausewitz CPdxArray<T> header semantic contract: 64-bit element buffer pointer data, signed 32-bit capacity, and signed 32-bit size.",
+      "invariants": [
+        "Non-owning read-only view: wraps a raw base pointer with zero heap allocation and zero C++ object construction over engine memory.",
+        "Signedness and value preservation: capacity and size are signed 32-bit integers (int32); negative, zero, and boundary values must be returned verbatim and never silently clamped, truncated, or converted to unsigned.",
+        "Null and empty safety: null element buffer pointers (data == 0) and empty arrays (size == 0) must never be dereferenced, skipped inconsistently, or reordered by the SDK view.",
+        "Target isolation: byte offsets and header stride must be independently proven per binary target and never auto-copied across Stellaris versions or CPU architectures."
+      ],
+      "required_fields": [
+        {
+          "name": "data",
+          "semantic_id": "clausewitz.CPdxArrayHeader.data",
+          "expected_types": [
+            "pointer64"
+          ],
+          "allowed_access": [
+            "read"
+          ]
+        },
+        {
+          "name": "capacity",
+          "semantic_id": "clausewitz.CPdxArrayHeader.capacity",
+          "expected_types": [
+            "int32"
+          ],
+          "allowed_access": [
+            "read"
+          ]
+        },
+        {
+          "name": "size",
+          "semantic_id": "clausewitz.CPdxArrayHeader.size",
+          "expected_types": [
+            "int32"
+          ],
+          "allowed_access": [
+            "read"
+          ]
+        }
+      ]
+    }
+  ]
+}

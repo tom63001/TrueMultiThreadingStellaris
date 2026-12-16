@@ -1,6 +1,10 @@
 if(WIN32)
     add_library(mts_win_cxx_opts INTERFACE)
-    target_include_directories(mts_win_cxx_opts INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_include_directories(mts_win_cxx_opts INTERFACE
+        "${CMAKE_CURRENT_SOURCE_DIR}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../sdk/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../sdk/generated"
+    )
     target_compile_options(mts_win_cxx_opts INTERFACE /W4)
     target_compile_definitions(mts_win_cxx_opts INTERFACE
         WIN32_LEAN_AND_MEAN
@@ -201,7 +205,11 @@ elseif(APPLE)
         ${MTS_MACOS_NON_ENTRY_SRCS}
         "${MTS_MACOS_ENTRY_SRC}"
     )
-    target_include_directories(stellaris_mt PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/macos")
+    target_include_directories(stellaris_mt PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/macos"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../sdk/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../sdk/generated"
+    )
     target_compile_options(stellaris_mt PRIVATE
         ${MTS_MACOS_COMMON_COMPILE_OPTIONS}
         -fvisibility=hidden
@@ -222,6 +230,10 @@ elseif(APPLE)
 
     # 2. Separate test object library excluding mac_entry.cpp and compiled with default symbol visibility
     add_library(mts_mac_test_objs OBJECT ${MTS_MACOS_NON_ENTRY_SRCS})
-    target_include_directories(mts_mac_test_objs PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/macos")
+    target_include_directories(mts_mac_test_objs PUBLIC
+        "${CMAKE_CURRENT_SOURCE_DIR}/macos"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../sdk/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../sdk/generated"
+    )
     target_compile_options(mts_mac_test_objs PUBLIC ${MTS_MACOS_COMMON_COMPILE_OPTIONS})
 endif()

@@ -506,3 +506,6 @@ void            shutdown_opt_s6_render(bool process_terminating);
 void            append_opt_s6_render_json(char* buf, size_t buf_cap, size_t* pos);
 
 } // namespace mts
+
+// S6R3b-v2 production mid-function entrypoint (0x01dcf98e..0x01dcf9fb) exposed for direct layout & parity testing
+extern "C" void* __fastcall s6_gui_update_elements_entry(void* gui_self, void* mouse);

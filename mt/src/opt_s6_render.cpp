@@ -9,6 +9,9 @@
 #include <new>
 #include <xmmintrin.h>
 
+#include "mts_sdk/array_view.h"
+#include "win64_v462_9281/layouts.g.h"
+
 namespace mts {
 
 // Pure testable S6R7 helpers (forward-declared here and in test_s6_render.cpp; no .h edit required)
@@ -63,6 +66,11 @@ void s6_smooth_budget_record_tick(
     int64_t*  io_last_day_tick_qpc) noexcept;
 
 namespace {
+
+using V462PdxArrayLayout = ::mts::sdk::gen::win64_v462_9281::CPdxArrayHeaderLayout;
+template <typename ElemT>
+using V462PdxArrayConstView = ::mts::sdk::PdxArrayConstView<ElemT, V462PdxArrayLayout>;
+static_assert(sizeof(V462PdxArrayConstView<void*>) == sizeof(void*));
 
 using CollectRenderObjectsFn = void(__fastcall*)(
     void* gui_gfx,
@@ -559,10 +567,11 @@ static inline void s6_carray_push_fast(
     void (__fastcall* push_back_slow)(void*, void**))
 {
     auto* const arr = static_cast<uint8_t*>(arr_ptr);
-    const int32_t sz  = *reinterpret_cast<const int32_t*>(arr + 0x14u);
-    const int32_t cap = *reinterpret_cast<const int32_t*>(arr + 0x10u);
+    const auto arr_view = V462PdxArrayConstView<void*>::from_raw(arr_ptr);
+    const int32_t sz  = arr_view.size();
+    const int32_t cap = arr_view.capacity();
     if (sz < cap) {
-        auto** const data = *reinterpret_cast<void***>(arr + 0x08u);
+        auto** const data = arr_view.data();
         data[sz] = elem;
         *reinterpret_cast<int32_t*>(arr + 0x14u) = sz + 1;
         return;
@@ -1747,8 +1756,12 @@ void __fastcall detour_update_gal_icon_array(void* gal_icons_p, void* pool_p, vo
         ? *reinterpret_cast<const int32_t*>(idler + s6_render_rva::kIdlerViewedSysOff)
         : -1;
 
-    int32_t gal_count = *reinterpret_cast<int32_t*>(gal_arr + 0x14u);
-    auto**  gal_data  = *reinterpret_cast<void***>(gal_arr + 0x08u);
+    const auto gal_view  = V462PdxArrayConstView<void*>::from_raw(gal_icons_p);
+    const auto pool_view = V462PdxArrayConstView<void*>::from_raw(pool_p);
+    const auto all_view  = V462PdxArrayConstView<void*>::from_raw(all_icons_p);
+
+    int32_t gal_count = gal_view.size();
+    auto**  gal_data  = gal_view.data();
 
     // Phase 1A: Solar-System Entry fast bulk prune (kills O(N^2) ~12.5M-op freeze -> O(N) ~15us!)
     if (viewed_sys != -1) {
@@ -1759,13 +1772,13 @@ void __fastcall detour_update_gal_icon_array(void* gal_icons_p, void* pool_p, vo
                 auto* const vt = *reinterpret_cast<uintptr_t**>(icon);
                 using HideFn = void(__fastcall*)(void*);
                 reinterpret_cast<HideFn>(vt[0x58 / 8])(icon);
-                const int32_t psz = *reinterpret_cast<const int32_t*>(pool_arr + 0x14u);
+                const int32_t psz = pool_view.size();
                 g_s6.fn_carray_insert_at(pool_p, psz, &icon);
             }
             *reinterpret_cast<int32_t*>(gal_arr + 0x14u) = 0;
 
-            const int32_t all_cnt = *reinterpret_cast<int32_t*>(all_arr + 0x14u);
-            auto** const all_data = *reinterpret_cast<void***>(all_arr + 0x08u);
+            const int32_t all_cnt = all_view.size();
+            auto** const all_data = all_view.data();
             if (all_cnt > 0 && all_data != nullptr) {
                 const int32_t new_cnt = s6_compact_ptrs_by_vtable(
                     all_data, all_cnt, g_s6.exe_base + s6_render_rva::kGalObjMapIconVtable);
@@ -1787,7 +1800,7 @@ void __fastcall detour_update_gal_icon_array(void* gal_icons_p, void* pool_p, vo
             if (reinterpret_cast<ShouldRemoveFn>(vt[0x20 / 8])(icon) != 0u) {
                 using HideFn = void(__fastcall*)(void*);
                 reinterpret_cast<HideFn>(vt[0x58 / 8])(icon);
-                const int32_t psz = *reinterpret_cast<const int32_t*>(pool_arr + 0x14u);
+                const int32_t psz = pool_view.size();
                 g_s6.fn_carray_insert_at(pool_p, psz, &icon);
                 g_s6.gal_removed_scratch.push_back(icon);
                 // Swap-remove from gal_icons (exact match to 0x0177fdd0..0x0177fdea)
@@ -1798,8 +1811,8 @@ void __fastcall detour_update_gal_icon_array(void* gal_icons_p, void* pool_p, vo
         }
 
         if (!g_s6.gal_removed_scratch.empty()) {
-            const int32_t all_cnt = *reinterpret_cast<int32_t*>(all_arr + 0x14u);
-            auto** const all_data = *reinterpret_cast<void***>(all_arr + 0x08u);
+            const int32_t all_cnt = all_view.size();
+            auto** const all_data = all_view.data();
             if (all_cnt > 0 && all_data != nullptr) {
                 if (g_s6.gal_removed_scratch.size() > 1u) {
                     std::sort(g_s6.gal_removed_scratch.begin(), g_s6.gal_removed_scratch.end());
@@ -1972,9 +1985,13 @@ void __fastcall detour_gui_handle_input(void* gui, void* mouse, void* arg3, void
 extern "C" void* __fastcall s6_gui_update_elements_entry(void* gui_self, void* mouse) {
     ++g_s6.gui_loop_calls;
     if (!gui_self) return nullptr;
-    auto* const self = static_cast<const uint8_t*>(gui_self);
-    auto* const* const elems = *reinterpret_cast<uint8_t* const* const*>(self + 0x168u);
-    const int32_t count = *reinterpret_cast<const int32_t*>(self + 0x174u);
+    // CGui embeds CPdxArray<CGuiObject*> at +0x160 (+0x168 data, +0x174 size);
+    // CGui member offset moves to generated CGuiLayout in Phase 3.
+    constexpr ::mts::sdk::ByteOffset kV462GuiElementsArrayOff{0x160u};
+    const auto elems_view =
+        V462PdxArrayConstView<uint8_t* const>::from_embedded(gui_self, kV462GuiElementsArrayOff);
+    auto* const* const elems = elems_view.data();
+    const int32_t count = elems_view.size();
     if (!elems || count <= 0) return nullptr;
 
     uint64_t scanned = 0, dev38 = 0, devd0 = 0;

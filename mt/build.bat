@@ -51,6 +51,7 @@ echo [2/7] Assembling trampoline.asm with ml64...
 ml64 /nologo /c /Fo"%OBJ%\trampoline.obj" "%ROOT%src\trampoline.asm"
 if errorlevel 1 exit /b 1
 
+set "SDK_INC=/I"%ROOT%sdk\include" /I"%ROOT%sdk\generated""
 set "MIMALLOC_INC="
 set "MIMALLOC_OBJ="
 if exist "%ROOT%third_party\mimalloc\src\static.c" (
@@ -77,7 +78,7 @@ cl /nologo /c /O2 /Oi /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /D
     /DMTS_ENABLE_OPT_S7_MONTHLY /DMTS_ENABLE_OPT_S7_INTERIOR /DMTS_ENABLE_OPT_S7_POPMOD ^
     /DMTS_ENABLE_OPT_S8_DAILY /DMTS_ENABLE_OPT_S9_COMBAT ^
     /DMTS_ENABLE_V314_MODULES ^
-    /I"%ROOT%src" !MIMALLOC_INC! /Fo"%OBJ%\\" ^
+    /I"%ROOT%src" !SDK_INC! !MIMALLOC_INC! /Fo"%OBJ%\\" ^
     "%ROOT%src\config.cpp" ^
     "%ROOT%src\hook.cpp" ^
     "%ROOT%src\mem_diag.cpp" ^
@@ -186,7 +187,7 @@ if exist "%BUILD%\stellaris_mt.ini" del /Q "%BUILD%\stellaris_mt.ini" >nul 2>&1
 
 echo [6/7] Building standalone self-test executables (35 suites)...
 cl /nologo /O2 /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
-    /I"%ROOT%src" /Fo"%OBJ%\\" /Fe"%BUILD%\test_hook.exe" ^
+    /I"%ROOT%src" !SDK_INC! /Fo"%OBJ%\\" /Fe"%BUILD%\test_hook.exe" ^
     "%ROOT%test\test_hook.cpp" ^
     "%OBJ%\trampoline.obj" ^
     "%OBJ%\config.obj" ^
@@ -201,7 +202,7 @@ if errorlevel 1 exit /b 1
 if exist "%ROOT%test\test_mem_diag.cpp" (
     cl /nologo /O2 /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
         /DMI_STATIC_LIB /DMI_BUILD_RELEASE /DMI_DEBUG=0 ^
-        /I"%ROOT%src" !MIMALLOC_INC! /Fo"%OBJ%\\" /Fe"%BUILD%\test_mem_diag.exe" ^
+        /I"%ROOT%src" !SDK_INC! !MIMALLOC_INC! /Fo"%OBJ%\\" /Fe"%BUILD%\test_mem_diag.exe" ^
         "%ROOT%test\test_mem_diag.cpp" ^
         "%OBJ%\hook.obj" ^
         "%OBJ%\mem_diag.obj" ^
@@ -212,7 +213,7 @@ if exist "%ROOT%test\test_mem_diag.cpp" (
 
 if exist "%ROOT%test\test_target_detect.cpp" (
     cl /nologo /O2 /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
-        /I"%ROOT%src" /Fo"%OBJ%\\" /Fe"%BUILD%\test_target_detect.exe" ^
+        /I"%ROOT%src" !SDK_INC! /Fo"%OBJ%\\" /Fe"%BUILD%\test_target_detect.exe" ^
         "%ROOT%test\test_target_detect.cpp" ^
         "%OBJ%\trampoline.obj" ^
         "%OBJ%\config.obj" ^
@@ -238,7 +239,7 @@ if exist "%ROOT%test\test_target_detect.cpp" (
 
 if exist "%ROOT%test\test_distmatrix.cpp" (
     cl /nologo /O2 /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
-        /I"%ROOT%src" /Fo"%OBJ%\\" /Fe"%BUILD%\test_distmatrix.exe" ^
+        /I"%ROOT%src" !SDK_INC! /Fo"%OBJ%\\" /Fe"%BUILD%\test_distmatrix.exe" ^
         "%ROOT%test\test_distmatrix.cpp" ^
         "%OBJ%\hook.obj" ^
         "%OBJ%\opt_distmatrix.obj" ^
@@ -249,7 +250,7 @@ if exist "%ROOT%test\test_distmatrix.cpp" (
 if exist "%ROOT%test\test_allocator.cpp" (
     cl /nologo /O2 /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
         /DMI_STATIC_LIB /DMI_BUILD_RELEASE /DMI_DEBUG=0 ^
-        /I"%ROOT%src" !MIMALLOC_INC! /Fo"%OBJ%\\" /Fe"%BUILD%\test_allocator.exe" ^
+        /I"%ROOT%src" !SDK_INC! !MIMALLOC_INC! /Fo"%OBJ%\\" /Fe"%BUILD%\test_allocator.exe" ^
         "%ROOT%test\test_allocator.cpp" ^
         "%OBJ%\hook.obj" ^
         "%OBJ%\opt_allocator.obj" ^
@@ -260,7 +261,7 @@ if exist "%ROOT%test\test_allocator.cpp" (
 
 if exist "%ROOT%test\test_scheduler.cpp" (
     cl /nologo /O2 /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
-        /I"%ROOT%src" /Fo"%OBJ%\\" /Fe"%BUILD%\test_scheduler.exe" ^
+        /I"%ROOT%src" !SDK_INC! /Fo"%OBJ%\\" /Fe"%BUILD%\test_scheduler.exe" ^
         "%ROOT%test\test_scheduler.cpp" ^
         "%OBJ%\hook.obj" ^
         "%OBJ%\topology.obj" ^
@@ -271,7 +272,7 @@ if exist "%ROOT%test\test_scheduler.cpp" (
 
 if exist "%ROOT%test\test_ai.cpp" (
     cl /nologo /O2 /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
-        /I"%ROOT%src" /Fo"%OBJ%\\" /Fe"%BUILD%\test_ai.exe" ^
+        /I"%ROOT%src" !SDK_INC! /Fo"%OBJ%\\" /Fe"%BUILD%\test_ai.exe" ^
         "%ROOT%test\test_ai.cpp" ^
         "%OBJ%\hook.obj" ^
         "%OBJ%\opt_ai.obj" ^
@@ -281,7 +282,7 @@ if exist "%ROOT%test\test_ai.cpp" (
 
 if exist "%ROOT%test\test_daily.cpp" (
     cl /nologo /O2 /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
-        /I"%ROOT%src" /Fo"%OBJ%\\" /Fe"%BUILD%\test_daily.exe" ^
+        /I"%ROOT%src" !SDK_INC! /Fo"%OBJ%\\" /Fe"%BUILD%\test_daily.exe" ^
         "%ROOT%test\test_daily.cpp" ^
         "%OBJ%\hook.obj" ^
         "%OBJ%\opt_daily.obj" ^
@@ -291,7 +292,7 @@ if exist "%ROOT%test\test_daily.cpp" (
 
 if exist "%ROOT%test\test_micro.cpp" (
     cl /nologo /O2 /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
-        /I"%ROOT%src" /Fo"%OBJ%\\" /Fe"%BUILD%\test_micro.exe" ^
+        /I"%ROOT%src" !SDK_INC! /Fo"%OBJ%\\" /Fe"%BUILD%\test_micro.exe" ^
         "%ROOT%test\test_micro.cpp" ^
         "%OBJ%\hook.obj" ^
         "%OBJ%\opt_micro.obj" ^
@@ -301,7 +302,7 @@ if exist "%ROOT%test\test_micro.cpp" (
 
 if exist "%ROOT%test\test_s4_daily.cpp" (
     cl /nologo /O2 /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
-        /I"%ROOT%src" /Fo"%OBJ%\\" /Fe"%BUILD%\test_s4_daily.exe" ^
+        /I"%ROOT%src" !SDK_INC! /Fo"%OBJ%\\" /Fe"%BUILD%\test_s4_daily.exe" ^
         "%ROOT%test\test_s4_daily.cpp" ^
         "%OBJ%\hook.obj" ^
         "%OBJ%\opt_s4_daily.obj" ^
@@ -311,7 +312,7 @@ if exist "%ROOT%test\test_s4_daily.cpp" (
 
 if exist "%ROOT%test\test_s4_micro.cpp" (
     cl /nologo /O2 /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
-        /I"%ROOT%src" /Fo"%OBJ%\\" /Fe"%BUILD%\test_s4_micro.exe" ^
+        /I"%ROOT%src" !SDK_INC! /Fo"%OBJ%\\" /Fe"%BUILD%\test_s4_micro.exe" ^
         "%ROOT%test\test_s4_micro.cpp" ^
         "%OBJ%\hook.obj" ^
         "%OBJ%\opt_s4_micro.obj" ^
@@ -321,7 +322,7 @@ if exist "%ROOT%test\test_s4_micro.cpp" (
 
 if exist "%ROOT%test\test_s4_ai.cpp" (
     cl /nologo /O2 /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
-        /I"%ROOT%src" /Fo"%OBJ%\\" /Fe"%BUILD%\test_s4_ai.exe" ^
+        /I"%ROOT%src" !SDK_INC! /Fo"%OBJ%\\" /Fe"%BUILD%\test_s4_ai.exe" ^
         "%ROOT%test\test_s4_ai.cpp" ^
         "%OBJ%\hook.obj" ^
         "%OBJ%\opt_s4_ai.obj" ^
@@ -331,7 +332,7 @@ if exist "%ROOT%test\test_s4_ai.cpp" (
 
 if exist "%ROOT%test\test_s5_daily.cpp" (
     cl /nologo /O2 /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
-        /I"%ROOT%src" /Fo"%OBJ%\\" /Fe"%BUILD%\test_s5_daily.exe" ^
+        /I"%ROOT%src" !SDK_INC! /Fo"%OBJ%\\" /Fe"%BUILD%\test_s5_daily.exe" ^
         "%ROOT%test\test_s5_daily.cpp" ^
         "%OBJ%\hook.obj" ^
         "%OBJ%\opt_s5_daily.obj" ^
@@ -341,7 +342,7 @@ if exist "%ROOT%test\test_s5_daily.cpp" (
 
 if exist "%ROOT%test\test_s6_render.cpp" (
     cl /nologo /O2 /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
-        /I"%ROOT%src" /Fo"%OBJ%\\" /Fe"%BUILD%\test_s6_render.exe" ^
+        /I"%ROOT%src" !SDK_INC! /Fo"%OBJ%\\" /Fe"%BUILD%\test_s6_render.exe" ^
         "%ROOT%test\test_s6_render.cpp" ^
         "%OBJ%\hook.obj" ^
         "%OBJ%\opt_s6_render.obj" ^
@@ -351,7 +352,7 @@ if exist "%ROOT%test\test_s6_render.cpp" (
 
 if exist "%ROOT%test\test_s7m_species_ethic.cpp" (
     cl /nologo /O2 /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
-        /I"%ROOT%src" /Fo"%OBJ%\\" /Fe"%BUILD%\test_s7m_species_ethic.exe" ^
+        /I"%ROOT%src" !SDK_INC! /Fo"%OBJ%\\" /Fe"%BUILD%\test_s7m_species_ethic.exe" ^
         "%ROOT%test\test_s7m_species_ethic.cpp" ^
         "%OBJ%\config.obj" ^
         "%OBJ%\hook.obj" ^
@@ -362,7 +363,7 @@ if exist "%ROOT%test\test_s7m_species_ethic.cpp" (
 
 if exist "%ROOT%test\test_s7m_army.cpp" (
     cl /nologo /O2 /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
-        /I"%ROOT%src" /Fo"%OBJ%\\" /Fe"%BUILD%\test_s7m_army.exe" ^
+        /I"%ROOT%src" !SDK_INC! /Fo"%OBJ%\\" /Fe"%BUILD%\test_s7m_army.exe" ^
         "%ROOT%test\test_s7m_army.cpp" ^
         "%OBJ%\config.obj" ^
         "%OBJ%\hook.obj" ^
@@ -373,7 +374,7 @@ if exist "%ROOT%test\test_s7m_army.cpp" (
 
 if exist "%ROOT%test\test_s7m_colony.cpp" (
     cl /nologo /O2 /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
-        /I"%ROOT%src" /Fo"%OBJ%\\" /Fe"%BUILD%\test_s7m_colony.exe" ^
+        /I"%ROOT%src" !SDK_INC! /Fo"%OBJ%\\" /Fe"%BUILD%\test_s7m_colony.exe" ^
         "%ROOT%test\test_s7m_colony.cpp" ^
         "%OBJ%\config.obj" ^
         "%OBJ%\hook.obj" ^
@@ -386,7 +387,7 @@ if exist "%ROOT%test\test_s7m_colony.cpp" (
 
 if exist "%ROOT%test\test_s7m_border.cpp" (
     cl /nologo /O2 /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
-        /I"%ROOT%src" /Fo"%OBJ%\\" /Fe"%BUILD%\test_s7m_border.exe" ^
+        /I"%ROOT%src" !SDK_INC! /Fo"%OBJ%\\" /Fe"%BUILD%\test_s7m_border.exe" ^
         "%ROOT%test\test_s7m_border.cpp" ^
         "%OBJ%\config.obj" ^
         "%OBJ%\hook.obj" ^
@@ -397,7 +398,7 @@ if exist "%ROOT%test\test_s7m_border.cpp" (
 
 if exist "%ROOT%test\test_s7_interior.cpp" (
     cl /nologo /O2 /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
-        /I"%ROOT%src" /Fo"%OBJ%\\" /Fe"%BUILD%\test_s7_interior.exe" ^
+        /I"%ROOT%src" !SDK_INC! /Fo"%OBJ%\\" /Fe"%BUILD%\test_s7_interior.exe" ^
         "%ROOT%test\test_s7_interior.cpp" ^
         "%OBJ%\config.obj" ^
         "%OBJ%\hook.obj" ^
@@ -408,7 +409,7 @@ if exist "%ROOT%test\test_s7_interior.cpp" (
 
 if exist "%ROOT%test\test_s7_popmod.cpp" (
     cl /nologo /O2 /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
-        /I"%ROOT%src" /Fo"%OBJ%\\" /Fe"%BUILD%\test_s7_popmod.exe" ^
+        /I"%ROOT%src" !SDK_INC! /Fo"%OBJ%\\" /Fe"%BUILD%\test_s7_popmod.exe" ^
         "%ROOT%test\test_s7_popmod.cpp" ^
         "%OBJ%\config.obj" ^
         "%OBJ%\hook.obj" ^
@@ -419,7 +420,7 @@ if exist "%ROOT%test\test_s7_popmod.cpp" (
 
 if exist "%ROOT%test\test_s8a_popmod_lazy.cpp" (
     cl /nologo /O2 /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
-        /I"%ROOT%src" /Fo"%OBJ%\\" /Fe"%BUILD%\test_s8a_popmod_lazy.exe" ^
+        /I"%ROOT%src" !SDK_INC! /Fo"%OBJ%\\" /Fe"%BUILD%\test_s8a_popmod_lazy.exe" ^
         "%ROOT%test\test_s8a_popmod_lazy.cpp" ^
         "%OBJ%\config.obj" ^
         "%OBJ%\hook.obj" ^
@@ -430,7 +431,7 @@ if exist "%ROOT%test\test_s8a_popmod_lazy.cpp" (
 
 if exist "%ROOT%test\test_s8b_fleet_serial.cpp" (
     cl /nologo /O2 /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
-        /I"%ROOT%src" /Fo"%OBJ%\\" /Fe"%BUILD%\test_s8b_fleet_serial.exe" ^
+        /I"%ROOT%src" !SDK_INC! /Fo"%OBJ%\\" /Fe"%BUILD%\test_s8b_fleet_serial.exe" ^
         "%ROOT%test\test_s8b_fleet_serial.cpp" ^
         "%OBJ%\config.obj" ^
         "%OBJ%\hook.obj" ^
@@ -441,7 +442,7 @@ if exist "%ROOT%test\test_s8b_fleet_serial.cpp" (
 
 if exist "%ROOT%test\test_s8c_pop_daily.cpp" (
     cl /nologo /O2 /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
-        /I"%ROOT%src" /Fo"%OBJ%\\" /Fe"%BUILD%\test_s8c_pop_daily.exe" ^
+        /I"%ROOT%src" !SDK_INC! /Fo"%OBJ%\\" /Fe"%BUILD%\test_s8c_pop_daily.exe" ^
         "%ROOT%test\test_s8c_pop_daily.cpp" ^
         "%OBJ%\config.obj" ^
         "%OBJ%\hook.obj" ^
@@ -452,7 +453,7 @@ if exist "%ROOT%test\test_s8c_pop_daily.cpp" (
 
 if exist "%ROOT%test\test_s8d_storm_vis.cpp" (
     cl /nologo /O2 /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
-        /I"%ROOT%src" /Fo"%OBJ%\\" /Fe"%BUILD%\test_s8d_storm_vis.exe" ^
+        /I"%ROOT%src" !SDK_INC! /Fo"%OBJ%\\" /Fe"%BUILD%\test_s8d_storm_vis.exe" ^
         "%ROOT%test\test_s8d_storm_vis.cpp" ^
         "%OBJ%\config.obj" ^
         "%OBJ%\hook.obj" ^
@@ -465,7 +466,7 @@ if exist "%ROOT%test\test_s8d_storm_vis.cpp" (
 
 if exist "%ROOT%test\test_s9a_phase4_fleet.cpp" (
     cl /nologo /O2 /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
-        /I"%ROOT%src" /Fo"%OBJ%\\" /Fe"%BUILD%\test_s9a_phase4_fleet.exe" ^
+        /I"%ROOT%src" !SDK_INC! /Fo"%OBJ%\\" /Fe"%BUILD%\test_s9a_phase4_fleet.exe" ^
         "%ROOT%test\test_s9a_phase4_fleet.cpp" ^
         "%OBJ%\config.obj" ^
         "%OBJ%\hook.obj" ^
@@ -476,7 +477,7 @@ if exist "%ROOT%test\test_s9a_phase4_fleet.cpp" (
 
 if exist "%ROOT%test\test_s9b_weapon_target.cpp" (
     cl /nologo /O2 /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
-        /I"%ROOT%src" /Fo"%OBJ%\\" /Fe"%BUILD%\test_s9b_weapon_target.exe" ^
+        /I"%ROOT%src" !SDK_INC! /Fo"%OBJ%\\" /Fe"%BUILD%\test_s9b_weapon_target.exe" ^
         "%ROOT%test\test_s9b_weapon_target.cpp" ^
         "%OBJ%\config.obj" ^
         "%OBJ%\hook.obj" ^
@@ -487,7 +488,7 @@ if exist "%ROOT%test\test_s9b_weapon_target.cpp" (
 
 if exist "%ROOT%test\test_s9c_ship_dmgmath.cpp" (
     cl /nologo /O2 /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
-        /I"%ROOT%src" /Fo"%OBJ%\\" /Fe"%BUILD%\test_s9c_ship_dmgmath.exe" ^
+        /I"%ROOT%src" !SDK_INC! /Fo"%OBJ%\\" /Fe"%BUILD%\test_s9c_ship_dmgmath.exe" ^
         "%ROOT%test\test_s9c_ship_dmgmath.cpp" ^
         "%OBJ%\config.obj" ^
         "%OBJ%\hook.obj" ^
@@ -498,7 +499,7 @@ if exist "%ROOT%test\test_s9c_ship_dmgmath.cpp" (
 
 if exist "%ROOT%test\test_s9d_sys3d_render.cpp" (
     cl /nologo /O2 /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
-        /I"%ROOT%src" /Fo"%OBJ%\\" /Fe"%BUILD%\test_s9d_sys3d_render.exe" ^
+        /I"%ROOT%src" !SDK_INC! /Fo"%OBJ%\\" /Fe"%BUILD%\test_s9d_sys3d_render.exe" ^
         "%ROOT%test\test_s9d_sys3d_render.cpp" ^
         "%OBJ%\config.obj" ^
         "%OBJ%\hook.obj" ^
@@ -509,7 +510,7 @@ if exist "%ROOT%test\test_s9d_sys3d_render.cpp" (
 
 if exist "%ROOT%test\test_s9_umbrella.cpp" (
     cl /nologo /O2 /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
-        /I"%ROOT%src" /Fo"%OBJ%\\" /Fe"%BUILD%\test_s9_umbrella.exe" ^
+        /I"%ROOT%src" !SDK_INC! /Fo"%OBJ%\\" /Fe"%BUILD%\test_s9_umbrella.exe" ^
         "%ROOT%test\test_s9_umbrella.cpp" ^
         "%OBJ%\config.obj" ^
         "%OBJ%\hook.obj" ^
@@ -521,7 +522,7 @@ if exist "%ROOT%test\test_s9_umbrella.cpp" (
 if exist "%ROOT%test\test_v314_alloc_math.cpp" (
     cl /nologo /O2 /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
         /DMI_STATIC_LIB /DMI_BUILD_RELEASE /DMI_DEBUG=0 ^
-        /I"%ROOT%src" !MIMALLOC_INC! /Fo"%OBJ%\\" /Fe"%BUILD%\test_v314_alloc_math.exe" ^
+        /I"%ROOT%src" !SDK_INC! !MIMALLOC_INC! /Fo"%OBJ%\\" /Fe"%BUILD%\test_v314_alloc_math.exe" ^
         "%ROOT%test\test_v314_alloc_math.cpp" ^
         "%OBJ%\hook.obj" ^
         "%OBJ%\opt_v314_allocator.obj" ^
@@ -533,7 +534,7 @@ if exist "%ROOT%test\test_v314_alloc_math.cpp" (
 
 if exist "%ROOT%test\test_v314_scheduler.cpp" (
     cl /nologo /O2 /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
-        /I"%ROOT%src" /Fo"%OBJ%\\" /Fe"%BUILD%\test_v314_scheduler.exe" ^
+        /I"%ROOT%src" !SDK_INC! /Fo"%OBJ%\\" /Fe"%BUILD%\test_v314_scheduler.exe" ^
         "%ROOT%test\test_v314_scheduler.cpp" ^
         "%OBJ%\hook.obj" ^
         "%OBJ%\topology.obj" ^
@@ -544,7 +545,7 @@ if exist "%ROOT%test\test_v314_scheduler.cpp" (
 
 if exist "%ROOT%test\test_v314_graph_ai.cpp" (
     cl /nologo /O2 /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
-        /I"%ROOT%src" /Fo"%OBJ%\\" /Fe"%BUILD%\test_v314_graph_ai.exe" ^
+        /I"%ROOT%src" !SDK_INC! /Fo"%OBJ%\\" /Fe"%BUILD%\test_v314_graph_ai.exe" ^
         "%ROOT%test\test_v314_graph_ai.cpp" ^
         "%OBJ%\hook.obj" ^
         "%OBJ%\opt_v314_distmatrix.obj" ^
@@ -555,7 +556,7 @@ if exist "%ROOT%test\test_v314_graph_ai.cpp" (
 
 if exist "%ROOT%test\test_v314_daily_micro.cpp" (
     cl /nologo /O2 /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
-        /I"%ROOT%src" /Fo"%OBJ%\\" /Fe"%BUILD%\test_v314_daily_micro.exe" ^
+        /I"%ROOT%src" !SDK_INC! /Fo"%OBJ%\\" /Fe"%BUILD%\test_v314_daily_micro.exe" ^
         "%ROOT%test\test_v314_daily_micro.cpp" ^
         "%OBJ%\hook.obj" ^
         "%OBJ%\opt_v314_daily.obj" ^
@@ -566,7 +567,7 @@ if exist "%ROOT%test\test_v314_daily_micro.cpp" (
 
 if exist "%ROOT%test\test_v314_pops_trade.cpp" (
     cl /nologo /O2 /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
-        /I"%ROOT%src" /Fo"%OBJ%\\" /Fe"%BUILD%\test_v314_pops_trade.exe" ^
+        /I"%ROOT%src" !SDK_INC! /Fo"%OBJ%\\" /Fe"%BUILD%\test_v314_pops_trade.exe" ^
         "%ROOT%test\test_v314_pops_trade.cpp" ^
         "%OBJ%\hook.obj" ^
         "%OBJ%\opt_v314_pops_trade.obj" ^
@@ -576,7 +577,7 @@ if exist "%ROOT%test\test_v314_pops_trade.cpp" (
 
 if exist "%ROOT%test\test_v314_render.cpp" (
     cl /nologo /O2 /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
-        /I"%ROOT%src" /Fo"%OBJ%\\" /Fe"%BUILD%\test_v314_render.exe" ^
+        /I"%ROOT%src" !SDK_INC! /Fo"%OBJ%\\" /Fe"%BUILD%\test_v314_render.exe" ^
         "%ROOT%test\test_v314_render.cpp" ^
         "%OBJ%\hook.obj" ^
         "%OBJ%\opt_v314_render.obj" ^

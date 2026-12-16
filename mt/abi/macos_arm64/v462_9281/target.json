@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "target_id": "macos_arm64_v462_9281",
+  "platform": "macos_arm64",
+  "arch": "arm64",
+  "display_version": "4.6.2",
+  "release_name": "Corona Borealis",
+  "build_tag": "9281",
+  "binary_identity": {
+    "format": "macho_arm64",
+    "magic": "0xfeedfacf",
+    "cpu_type": "0x0100000c",
+    "lc_uuid": "7187791D-5227-3B7C-A4D1-E39760ED1DA2",
+    "text_vmaddr": "0x100000000",
+    "text_rva_start": "0x00008490",
+    "text_rva_end": "0x02bda32c"
+  }
+}
