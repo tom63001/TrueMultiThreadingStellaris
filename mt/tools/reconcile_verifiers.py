@@ -1587,30 +1587,39 @@ def execute_reconciliation(args: argparse.Namespace) -> int:
         "blocking_failures": cdb_blocking_failures,
     }
 
+    def _is_nonneg_int(v: Any) -> bool:
+        return isinstance(v, int) and not isinstance(v, bool) and v >= 0
+
     raw_llvm_probes_val = clang_raw_doc.get("llvm_probes")
-    has_valid_llvm_probes = (
+    llvm_probes_summary: Optional[Dict[str, Any]] = None
+    clang_llvm_probes_out: Optional[Dict[str, Any]] = None
+    if (
         isinstance(raw_llvm_probes_val, dict)
         and isinstance(raw_llvm_probes_val.get("ema_mutation_hints"), list)
-        and "ema_analyzed_functions" in raw_llvm_probes_val
+        and _is_nonneg_int(raw_llvm_probes_val.get("ema_analyzed_functions"))
         and isinstance(raw_llvm_probes_val.get("mode"), str)
         and isinstance(raw_llvm_probes_val.get("gating"), bool)
-    )
-    if has_valid_llvm_probes:
+        and (
+            "ema_mutation_hint_count" not in raw_llvm_probes_val
+            or (
+                _is_nonneg_int(raw_llvm_probes_val.get("ema_mutation_hint_count"))
+                and raw_llvm_probes_val["ema_mutation_hint_count"] == len(raw_llvm_probes_val["ema_mutation_hints"])
+            )
+        )
+    ):
         raw_ema_hints = [h for h in raw_llvm_probes_val["ema_mutation_hints"] if isinstance(h, dict)]
-        llvm_probes_summary: Optional[Dict[str, Any]] = {
-            "present": True,
-            "mode": raw_llvm_probes_val["mode"],
-            "gating": raw_llvm_probes_val["gating"],
-            "ema_analyzed_functions": int(raw_llvm_probes_val["ema_analyzed_functions"]),
-            "ema_mutation_hint_count": len(raw_ema_hints),
-        }
-        clang_llvm_probes_out: Optional[Dict[str, Any]] = {
-            **llvm_probes_summary,
-            "ema_mutation_hints": raw_ema_hints,
-        }
-    else:
-        llvm_probes_summary = None
-        clang_llvm_probes_out = None
+        if len(raw_ema_hints) == len(raw_llvm_probes_val["ema_mutation_hints"]):
+            llvm_probes_summary = {
+                "present": True,
+                "mode": raw_llvm_probes_val["mode"],
+                "gating": raw_llvm_probes_val["gating"],
+                "ema_analyzed_functions": raw_llvm_probes_val["ema_analyzed_functions"],
+                "ema_mutation_hint_count": len(raw_ema_hints),
+            }
+            clang_llvm_probes_out = {
+                **llvm_probes_summary,
+                "ema_mutation_hints": raw_ema_hints,
+            }
 
     clang_report_out_doc = {
         "schema_version": int(clang_raw_doc.get("schema_version") or SCHEMA_VERSION),

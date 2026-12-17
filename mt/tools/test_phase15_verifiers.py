@@ -2975,11 +2975,23 @@ def test_p15_27_scenario_support_boundary_and_controls(
             or obs.get("mode") != "observational"
         ):
             fail(f"Suite 10 ({ctx_label}): missing or invalid diff llvm_probes_observational section: {obs}")
-        analyzed_fns = int(probes.get("ema_analyzed_functions") or 0)
-        if analyzed_fns < 1 or obs.get("ema_analyzed_functions") != analyzed_fns:
-            fail(f"Suite 10 ({ctx_label}): expected ema_analyzed_functions >= 1, got probes={probes}, obs={obs}")
+        analyzed_fns_raw = probes.get("ema_analyzed_functions")
+        if (
+            not isinstance(analyzed_fns_raw, int)
+            or isinstance(analyzed_fns_raw, bool)
+            or analyzed_fns_raw < 1
+            or obs.get("ema_analyzed_functions") != analyzed_fns_raw
+        ):
+            fail(f"Suite 10 ({ctx_label}): expected int ema_analyzed_functions >= 1, got probes={probes}, obs={obs}")
         hints = probes.get("ema_mutation_hints")
-        if not isinstance(hints, list) or len(hints) != int(probes.get("ema_mutation_hint_count") or -1):
+        raw_hint_cnt = probes.get("ema_mutation_hint_count")
+        if (
+            not isinstance(hints, list)
+            or not isinstance(raw_hint_cnt, int)
+            or isinstance(raw_hint_cnt, bool)
+            or raw_hint_cnt < 0
+            or len(hints) != raw_hint_cnt
+        ):
             fail(f"Suite 10 ({ctx_label}): malformed ema_mutation_hints list/count in {probes}")
         if obs.get("ema_mutation_hint_count") != len(hints):
             fail(f"Suite 10 ({ctx_label}): diff hint count mismatch ({obs} vs {len(hints)})")
@@ -3243,6 +3255,96 @@ def test_p15_27_scenario_support_boundary_and_controls(
                 "        uintptr_t target = local.exe_base + rva;",
                 "",
             ),
+            # Unconfirmed indirect pointer & member-pointer redirections -> MUST mark `needs_review`
+            (
+                "pm3_indirect_ptr_via_ptrptr_nr",
+                True,
+                "        auto local = ctx;\n"
+                "        auto field = [&]() -> U& {\n"
+                "            U* p = &local.other;\n"
+                "            U** pp = &p;\n"
+                "            *pp = &local.exe_base;\n"
+                "            return *p;\n"
+                "        };\n"
+                "        field() += 4u; // MARK:PM3_MUT\n"
+                "        uintptr_t target = local.exe_base + rva;",
+                "",
+            ),
+            (
+                "pm3_indirect_ptr_via_refptr_nr",
+                True,
+                "        auto local = ctx;\n"
+                "        auto field = [&]() -> U& {\n"
+                "            U* p = &local.other;\n"
+                "            U*& rp = p;\n"
+                "            rp = &local.exe_base;\n"
+                "            return *p;\n"
+                "        };\n"
+                "        field() += 4u; // MARK:PM3_MUT\n"
+                "        uintptr_t target = local.exe_base + rva;",
+                "",
+            ),
+            (
+                "pm3_indirect_ptr_via_body_call_bad",
+                True,
+                "        auto local = ctx;\n"
+                "        auto field = [&]() -> U& {\n"
+                "            U* p = &local.other;\n"
+                "            retarget_from_const_ctx(&p, local);\n"
+                "            return *p;\n"
+                "        };\n"
+                "        field() += 4u; // MARK:PM3_MUT\n"
+                "        uintptr_t target = local.exe_base + rva;",
+                "static inline void retarget_from_const_ctx(U** pp, const Ctx& c) { *pp = const_cast<U*>(&c.exe_base); }",
+            ),
+            (
+                "pm3_indirect_ptr_via_ext_call_nr",
+                True,
+                "        auto local = ctx;\n"
+                "        auto field = [&]() -> U& {\n"
+                "            U* p = &local.other;\n"
+                "            ext_retarget_from_const_ctx(&p, local);\n"
+                "            return *p;\n"
+                "        };\n"
+                "        field() += 4u; // MARK:PM3_MUT\n"
+                "        uintptr_t target = local.exe_base + rva;",
+                "extern void ext_retarget_from_const_ctx(U** pp, const Ctx& c);",
+            ),
+            (
+                "pm3_memptr_ret_reassigned_nr",
+                True,
+                "        auto local = ctx;\n"
+                "        auto get_pm = []() {\n"
+                "            auto pm = &Ctx::other;\n"
+                "            pm = &Ctx::exe_base;\n"
+                "            return pm;\n"
+                "        };\n"
+                "        local.*(get_pm()) += 4u; // MARK:PM3_MUT\n"
+                "        uintptr_t target = local.exe_base + rva;",
+                "",
+            ),
+            (
+                "pm3_memptr_indirect_ptr_nr",
+                True,
+                "        auto local = ctx;\n"
+                "        auto pm = &Ctx::other;\n"
+                "        auto* ppm = &pm;\n"
+                "        *ppm = &Ctx::exe_base;\n"
+                "        local.*pm += 4u; // MARK:PM3_MUT\n"
+                "        uintptr_t target = local.exe_base + rva;",
+                "",
+            ),
+            (
+                "pm3_memptr_indirect_ref_nr",
+                True,
+                "        auto local = ctx;\n"
+                "        auto pm = &Ctx::other;\n"
+                "        auto& rpm = pm;\n"
+                "        rpm = &Ctx::exe_base;\n"
+                "        local.*pm += 4u; // MARK:PM3_MUT\n"
+                "        uintptr_t target = local.exe_base + rva;",
+                "",
+            ),
         ]
 
         for pm3_name, pm3_bad, pm3_body, pm3_decls in popmod_followup_cases:
@@ -3284,7 +3386,12 @@ def test_p15_27_scenario_support_boundary_and_controls(
                     ("MacPm_Reader0", ln_lp3),
                     ("MacPm_Reader1", ln_lp3),
                 ):
-                    _assert_clang_site_rejected(clang_pm3, diff_pm3, s_nm, [ln_mut3, c_ln])
+                    rej_site = _assert_clang_site_rejected(clang_pm3, diff_pm3, s_nm, [ln_mut3, c_ln])
+                    if pm3_name.endswith("_nr") and rej_site.get("status") != "needs_review":
+                        fail(
+                            f"Suite 10.2 '{pm3_name}' expected conservative status='needs_review' on '{s_nm}', "
+                            f"got: {rej_site}"
+                        )
 
         # Paired Windows `MtContext` + `HookSpec` production-replica matrix for the 4 newly closed idioms & extensions
         s6_layout_only_cpp = (
@@ -3387,11 +3494,11 @@ def test_p15_27_scenario_support_boundary_and_controls(
                 "",
             ),
             (
-                "win_pm_ext_u32_good",
-                False,
+                "win_pm_ext_u32_nr",
+                True,
                 "    const auto& spec = kDmSpecs[0];\n"
                 "    auto local = ctx;\n"
-                "    local.*(ext_u32_pm()) += 4u;\n"
+                "    local.*(ext_u32_pm()) += 4u; // MARK:WIN_MUT\n"
                 "    const uintptr_t target_addr = local.exe_base + spec.rva;\n"
                 "    mts_install_detour(spec.name, target_addr, fn, orig, spec.expected_sig, spec.sig_len); // MARK:WIN_CALL",
                 "extern uint32_t WinMtContext::* ext_u32_pm();",
@@ -3568,16 +3675,41 @@ def test_p15_27_scenario_support_boundary_and_controls(
                     fail(f"Suite 10 Win64 negative case '{w_name}' unexpectedly passed: {t_w}")
                 ln_w_mut = find_marker_line(w_src, "MARK:WIN_MUT")
                 ln_w_call = find_marker_line(w_src, "MARK:WIN_CALL")
-                _assert_clang_site_rejected(
+                w_rej = _assert_clang_site_rejected(
                     clang_w,
                     diff_w,
                     "RecalcGalacticDistanceMatrix",
                     [ln_w_mut, ln_w_call],
                 )
+                if w_name.endswith("_nr") and w_rej.get("status") != "needs_review":
+                    fail(f"Suite 10 Win64 '{w_name}' expected status='needs_review', got: {w_rej}")
+
+        # Verify valid zero EMA mutation count (`ema_mutation_hint_count == 0`, `ema_mutation_hints == []`)
+        # passes `_assert_authentic_ema_probes(..., expect_hit=False)` cleanly!
+        ws_zero_ema = HermeticWorkspace(tmp_p / "win_zero_ema_ctrl", extractor_exe, resource_dir)
+        f_z_s6 = ws_zero_ema.write_source("opt_s6_render.cpp", s6_layout_only_cpp)
+        f_z_dm = ws_zero_ema.write_source(
+            "opt_distmatrix.cpp",
+            '#include "mt_hook_mock.h"\n'
+            "static constexpr uint8_t kZeroEmaExp[8] = {0x48, 0x89, 0x4C, 0x24, 0x08, 0x55, 0x41, 0x54};\n"
+            "static constexpr uint8_t kZeroEmaPat[8] = {0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90};\n"
+            "void init_opt_distmatrix(const uintptr_t exe_base) {\n"
+            '    mts_apply_code_patch("ZeroEmaPatchSite", exe_base + 0x00b4fc70u, kZeroEmaExp, kZeroEmaPat, sizeof(kZeroEmaExp));\n'
+            "}\n",
+        )
+        ws_zero_ema.write_census_baseline()
+        cc_z = ws_zero_ema.write_compile_commands([f_z_s6, f_z_dm])
+        out_z = tmp_p / "out_win_zero_ema_ctrl"
+        proc_z, diff_z = ws_zero_ema.run_reconciler(cc_z, out_z, min_site_floor=1)
+        clang_z = _read_clang_report(out_z)
+        if proc_z.returncode != 0 or diff_z.get("overall_status") != "passed":
+            fail(f"Suite 10.4 zero-EMA positive control failed: {diff_z}")
+        if int(clang_z.get("llvm_probes", {}).get("ema_mutation_hint_count", -1)) != 0:
+            fail(f"Suite 10.4 expected 0 EMA hints on pure const distmatrix install, got: {clang_z.get('llvm_probes')}")
+        _assert_authentic_ema_probes(clang_z, diff_z, "win_zero_ema_ctrl", expect_hit=False)
 
         # --------------------------------------------------------------------
-        # 10.4 Negative EMA Tamper Verification: Stripping or Emptying Raw EMA
-        #      Output MUST Not Be Masked by Default Fields and MUST Be Caught
+        # 10.4 Negative EMA Tamper & Malformed-Count Resilience Verification
         # --------------------------------------------------------------------
         shim_py = tmp_p / "ema_strip_shim.py"
         write_lf(
@@ -3598,6 +3730,10 @@ def test_p15_27_scenario_support_boundary_and_controls(
             "            if isinstance(doc.get('llvm_probes'), dict):\n"
             "                doc['llvm_probes']['ema_mutation_hints'] = []\n"
             "                doc['llvm_probes']['ema_mutation_hint_count'] = 0\n"
+            "        elif mode == 'malformed_count':\n"
+            "            if isinstance(doc.get('llvm_probes'), dict):\n"
+            "                doc['llvm_probes']['ema_analyzed_functions'] = 'corrupt_non_int'\n"
+            "                doc['llvm_probes']['ema_mutation_hint_count'] = {'bad': True}\n"
             "        open(p, 'w', encoding='utf-8', newline='\\n').write(json.dumps(doc, indent=2) + '\\n')\n"
             "sys.exit(rc)\n",
         )
@@ -3658,6 +3794,19 @@ def test_p15_27_scenario_support_boundary_and_controls(
                 caught_emp = True
             if not caught_emp:
                 fail("Suite 10.4: _assert_authentic_ema_probes failed to reject emptied raw EMA mutation hints!")
+
+            # Mode 3: Malformed non-int EMA counts MUST NOT crash formal reconciliation (probe is non-gating!)
+            os.environ["MTS_TEST_STRIP_EMA_MODE"] = "malformed_count"
+            out_mal = tmp_p / "out_ema_malformed"
+            proc_mal, diff_mal = ws_ema_neg.run_reconciler(cc_ema_neg, out_mal, min_site_floor=1)
+            clang_mal = _read_clang_report(out_mal)
+            if proc_mal.returncode != 0 or diff_mal.get("overall_status") != "passed":
+                fail(
+                    f"Suite 10.4: malformed non-gating EMA count crashed or failed formal reconciliation "
+                    f"(rc={proc_mal.returncode}):\nSTDOUT:\n{proc_mal.stdout}\nSTDERR:\n{proc_mal.stderr}"
+                )
+            if clang_mal.get("llvm_probes") is not None or diff_mal.get("llvm_probes_observational") is not None:
+                fail(f"Suite 10.4: malformed EMA count was not sanitized to None: {clang_mal.get('llvm_probes')}")
         finally:
             if prev_strip_mode is None:
                 os.environ.pop("MTS_TEST_STRIP_EMA_MODE", None)
