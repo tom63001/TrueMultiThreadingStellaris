@@ -12,30 +12,82 @@ Verifies:
      exact ordinal @1..@17, and exact case-sensitive forwarder symbol target).
 """
 import argparse
+import copy
 import glob
 import hashlib
+import json
 import os
 import re
+import shutil
 import struct
 import sys
 from pathlib import Path
 import tempfile
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 try:
     import pefile  # type: ignore
 except ImportError:
     pefile = None  # type: ignore
 
-STELLARIS_EXE = r"D:\SteamLibrary\steamapps\common\Stellaris\stellaris.exe"
-STELLARIS_EXE_V462 = r"D:\SteamLibrary\steamapps\common\Stellaris_4.6.2\stellaris.exe"
-STELLARIS_EXE_V314 = r"D:\SteamLibrary\steamapps\common\Stellaris_3.14\stellaris.exe"
 ROOT = os.path.dirname(os.path.abspath(__file__))
+REPO_ROOT = os.path.dirname(ROOT)
+TOOLS_DIR = os.path.join(ROOT, "tools")
+if TOOLS_DIR not in sys.path:
+    sys.path.insert(0, TOOLS_DIR)
+
+from abi_verifier_common import (  # noqa: E402
+    AbiVerificationError,
+    DEFAULT_ABI_DIR,
+    HookPatchSiteRecord,
+    LegacyTargetExtractionReport,
+    TargetSpec,
+    WIN64_MIN_DETOUR_LEN,
+    WIN64_MIN_PATCH_LEN,
+    build_legacy_extraction_report,
+    build_minimal_fixture_tree,
+    load_required_target_spec,
+    normalize_module_name,
+    normalize_repo_rel_path,
+    parse_pe64_identity_from_spec,
+    resolve_cli_target_name,
+    resolve_target_id,
+    sanitize_diagnostic_paths,
+    validate_site_length_contract,
+    write_legacy_extraction_report,
+)
+
+
+def _discover_default_stellaris_exe(env_var: str, folder_names: Tuple[str, ...]) -> str:
+    env_val = os.environ.get(env_var, "").strip()
+    if env_val and os.path.isfile(env_val):
+        return env_val
+    for drv in ("C", "D", "E", "F", "G", "H"):
+        for root_rel in (
+            os.path.join("SteamLibrary", "steamapps", "common"),
+            os.path.join("Program Files (x86)", "Steam", "steamapps", "common"),
+            os.path.join("Program Files", "Steam", "steamapps", "common"),
+            os.path.join("Games", "Steam", "steamapps", "common"),
+        ):
+            for fn in folder_names:
+                cand = f"{drv}:{os.sep}{os.path.join(root_rel, fn, 'stellaris.exe')}"
+                if os.path.isfile(cand):
+                    return cand
+    return os.path.join("Stellaris", "stellaris.exe")
+
+
+STELLARIS_EXE = _discover_default_stellaris_exe("STELLARIS_EXE", ("Stellaris",))
+STELLARIS_EXE_V462 = _discover_default_stellaris_exe("STELLARIS_V462_EXE", ("Stellaris_4.6.2", "Stellaris"))
+STELLARIS_EXE_V314 = _discover_default_stellaris_exe("STELLARIS_V314_EXE", ("Stellaris_3.14",))
 DLLMAIN_CPP = os.path.join(ROOT, "src", "dllmain.cpp")
 V314_DISPATCH_CPP = os.path.join(ROOT, "src", "v314", "v314_dispatch.cpp")
 VERSION_PROXY_DEF = os.path.join(ROOT, "src", "version_proxy.def")
 DEFAULT_BUILT_DLL = os.path.join(ROOT, "build", "stellaris_mt.dll")
-SYS_VERSION_DLL = r"C:\Windows\System32\version.dll"
+SYS_VERSION_DLL = os.path.join(
+    os.environ.get("SystemRoot") or os.environ.get("WINDIR") or os.path.join(os.sep, "Windows"),
+    "System32",
+    "version.dll",
+)
 
 V314_TIMESTAMP = 0x67E6BAF7
 V314_SIZE_OF_IMAGE = 0x03011000
@@ -102,10 +154,30 @@ PE32_PLUS_MAGIC = 0x20B
 MAX_DLL_STATIC_TLS_BYTES = 8192
 ALLOWED_IMPORTS = {"KERNEL32.DLL", "USER32.DLL", "ADVAPI32.DLL"}
 
-MIN_DETOUR_SIG_LEN = 12
-MIN_PATCH_SIG_LEN = 4
+MIN_DETOUR_SIG_LEN = WIN64_MIN_DETOUR_LEN
+MIN_PATCH_SIG_LEN = WIN64_MIN_PATCH_LEN
 MIN_VALID_PE_RVA = 0x00001000
 MAX_VALID_PE_RVA = 0x03900000
+EXPECTED_WIN64_IMAGE_BASE = 0x140000000
+
+KNOWN_TARGETS: Dict[str, Dict[str, Any]] = {
+    "4.6.2": {
+        "target_id": "win64_v462_9281",
+        "time_date_stamp": V462_TIMESTAMP,
+        "size_of_image": V462_SIZE_OF_IMAGE,
+        "image_base": EXPECTED_WIN64_IMAGE_BASE,
+        "anchor_rva": V462_ADVANCE_TICK_RVA,
+        "anchor_sig": V462_ADVANCE_TICK_SIG,
+    },
+    "3.14": {
+        "target_id": "win64_v314_b9c5",
+        "time_date_stamp": V314_TIMESTAMP,
+        "size_of_image": V314_SIZE_OF_IMAGE,
+        "image_base": EXPECTED_WIN64_IMAGE_BASE,
+        "anchor_rva": V314_ADVANCE_TICK_RVA,
+        "anchor_sig": V314_ADVANCE_TICK_SIG,
+    },
+}
 
 # Umbrella aggregator modules in v4.6.2 that delegate to submodule files and install 0 direct hooks.
 ALLOWED_EMPTY_OPT_MODULES_V462: Set[str] = {
@@ -490,7 +562,7 @@ def validate_site_signature_invariant(
       - `rva` MUST resolve to `[0x1000, 0x03900000)`.
       - `sig` MUST NEVER be `None`.
       - Detours (`kind != 'patch'`) MUST have `len(sig) >= 12` (AGENTS.md 12-byte signature invariant).
-      - Code patches (`kind == 'patch'`) MUST have `len(sig) >= 4`.
+      - Code patches (`kind == 'patch'`) MUST have `len(sig) >= 5`.
     """
     loc_label = site_loc if site_loc else mod_name
     if detail_error:
@@ -505,9 +577,11 @@ def validate_site_signature_invariant(
             False,
             f"Missing or unresolved expected signature (`sig is None`) for {kind} {loc_label}:{name} @ 0x{rva:08x}",
         )
-    min_len = MIN_PATCH_SIG_LEN if kind == "patch" else MIN_DETOUR_SIG_LEN
-    if len(sig) < min_len:
-        rule_label = "patch >= 4B" if kind == "patch" else "detour >= 12B"
+    norm_kind = "patch" if kind == "patch" else "detour"
+    len_ok, _ = validate_site_length_contract("win64_v462_9281", norm_kind, len(sig), len(sig))
+    if not len_ok:
+        min_len = MIN_PATCH_SIG_LEN if norm_kind == "patch" else MIN_DETOUR_SIG_LEN
+        rule_label = f"patch >= {MIN_PATCH_SIG_LEN}B" if norm_kind == "patch" else f"detour >= {MIN_DETOUR_SIG_LEN}B"
         return (
             False,
             f"Signature too short ({len(sig)}B < {min_len}B minimum, {rule_label}) "
@@ -1447,6 +1521,20 @@ def extract_opt_module_hooks_detailed(
                     f"{loc}: patch '{site_name}' patch buffer '{patch_expr}' length {patch_len}B "
                     f"!= expected signature array length {len(sig)}B"
                 )
+        if sig is not None:
+            norm_kind = "patch" if kind == "patch" else "detour"
+            need_pbuf = norm_kind == "patch" and (has_patch_buf or require_patch_buf)
+            c_ok, c_reason = validate_site_length_contract(
+                "win64_v462_9281",
+                norm_kind,
+                passed_len,
+                len(sig),
+                patch_buf_len=(patch_len if need_pbuf else None),
+                allow_patch_buf_oversize=allow_patch_buf_oversize,
+                require_patch_buf=need_pbuf,
+            )
+            if not c_ok:
+                return f"{loc}: {kind} '{site_name}' failed shared length contract: {c_reason}"
         return None
 
     # Parse struct definitions and per-field roles so table columns and struct calls validate every field!
@@ -3091,7 +3179,302 @@ def verify_source_hook_contracts(quiet: bool = False) -> int:
     return errors
 
 
-def run_hook_signature_negative_selftests() -> int:
+def verify_abi_target_identity(
+    target_key: str,
+    abi_dir: str = str(DEFAULT_ABI_DIR),
+    src_dir: Optional[str] = None,
+    quiet: bool = False,
+) -> Tuple[Optional[TargetSpec], int]:
+    """
+    Fail-closed ABI manifest & PE64 binary_identity cross-check against `KNOWN_TARGETS`.
+    """
+    eff_src = src_dir if src_dir is not None else os.path.join(ROOT, "src")
+    try:
+        cli_target = resolve_cli_target_name(target_key)
+        tspec = load_required_target_spec(cli_target, abi_dir=abi_dir, src_dir=eff_src)
+        pe_id = parse_pe64_identity_from_spec(tspec)
+    except AbiVerificationError as exc:
+        if not quiet:
+            for msg in exc.errors:
+                print(f"  [FAIL] ABI manifest verification failed ({target_key}): {msg}")
+        return None, 1
+
+    known = KNOWN_TARGETS.get(cli_target)
+    if known is None:
+        if not quiet:
+            print(f"  [FAIL] Unsupported Win64 target '{cli_target}' for KNOWN_TARGETS identity check")
+        return None, 1
+
+    mismatches: List[str] = []
+    if tspec.target_id != known["target_id"]:
+        mismatches.append(f"target_id '{tspec.target_id}' != '{known['target_id']}'")
+    if pe_id.machine != IMAGE_FILE_MACHINE_AMD64:
+        mismatches.append(f"machine 0x{pe_id.machine:04x} != 0x{IMAGE_FILE_MACHINE_AMD64:04x}")
+    if pe_id.magic != PE32_PLUS_MAGIC:
+        mismatches.append(f"magic 0x{pe_id.magic:04x} != 0x{PE32_PLUS_MAGIC:04x}")
+    if pe_id.time_date_stamp != known["time_date_stamp"]:
+        mismatches.append(
+            f"time_date_stamp 0x{pe_id.time_date_stamp:08x} != 0x{int(known['time_date_stamp']):08x}"
+        )
+    if pe_id.size_of_image != known["size_of_image"]:
+        mismatches.append(
+            f"size_of_image 0x{pe_id.size_of_image:08x} != 0x{int(known['size_of_image']):08x}"
+        )
+    if pe_id.image_base != known["image_base"]:
+        mismatches.append(f"image_base 0x{pe_id.image_base:x} != 0x{int(known['image_base']):x}")
+    if pe_id.anchor_rva != known["anchor_rva"]:
+        mismatches.append(f"anchor_rva 0x{pe_id.anchor_rva:08x} != 0x{int(known['anchor_rva']):08x}")
+    if pe_id.anchor_sig_bytes != known["anchor_sig"]:
+        mismatches.append(
+            f"anchor_sig_hex '{pe_id.anchor_sig_hex}' != '{bytes(known['anchor_sig']).hex()}'"
+        )
+
+    if mismatches:
+        if not quiet:
+            print(
+                f"  [FAIL] ABI target.json binary_identity drift for {tspec.target_id}: "
+                + "; ".join(mismatches)
+            )
+        return None, 1
+
+    if not quiet:
+        verified_cnt = sum(1 for r in tspec.records.values() if r.status == "verified")
+        print(
+            f"  [PASS] ABI manifest & PE64 identity verified ({tspec.target_id}: "
+            f"ts=0x{pe_id.time_date_stamp:08x}, size=0x{pe_id.size_of_image:08x}, "
+            f"anchor=0x{pe_id.anchor_rva:08x}, verified_layouts={verified_cnt})"
+        )
+    return tspec, 0
+
+
+def _resolve_site_loc_file_and_line(site_loc: str, src_path: str, repo_root: str = REPO_ROOT) -> Tuple[str, int]:
+    src_dir = os.path.dirname(os.path.abspath(src_path))
+    if ":" in site_loc:
+        fname_part, ln_part = site_loc.rsplit(":", 1)
+        cand_path = os.path.join(src_dir, os.path.basename(fname_part))
+        if not os.path.isfile(cand_path):
+            cand_path = src_path
+        try:
+            ln_val = max(1, int(ln_part))
+        except ValueError:
+            ln_val = 1
+        return normalize_repo_rel_path(cand_path, repo_root=repo_root), ln_val
+    return normalize_repo_rel_path(src_path, repo_root=repo_root), 1
+
+
+def _get_win64_opt_files(target_cli: str, mt_root: str = ROOT) -> List[str]:
+    if target_cli == "3.14":
+        return sorted(
+            p
+            for p in glob.glob(os.path.join(mt_root, "src", "v314", "*.cpp"))
+            if os.path.basename(p) != "v314_dispatch.cpp"
+        )
+    return sorted(glob.glob(os.path.join(mt_root, "src", "opt_*.cpp")))
+
+
+def collect_win64_target_hook_records(
+    target_key: str,
+    mt_root: str = ROOT,
+    quiet: bool = True,
+) -> Tuple[List[HookPatchSiteRecord], Dict[str, int], List[str], int]:
+    """
+    Extract canonical `HookPatchSiteRecord` entries for a Win64 target (`4.6.2` or `3.14`),
+    performing full static signature, RVA collision, byte-range overlap, and site-floor checks.
+    """
+    cli_target = resolve_cli_target_name(target_key)
+    target_id = resolve_target_id(cli_target)
+    repo_root = os.path.dirname(os.path.abspath(mt_root))
+    opt_files = _get_win64_opt_files(cli_target, mt_root=mt_root)
+
+    records: List[HookPatchSiteRecord] = []
+    per_mod_counts: Dict[str, int] = {}
+    error_msgs: List[str] = []
+    errors = 0
+    rva_owners: Dict[int, Tuple[str, str]] = {}
+    opt_ranges: List[Tuple[int, int, str, str]] = []
+    total_sites = 0
+
+    for src_path in opt_files:
+        mod_file = os.path.basename(src_path)
+        mod_stem = normalize_module_name(src_path)
+        sites = extract_opt_module_hooks_detailed(src_path)
+        per_mod_counts[mod_file] = len(sites)
+        if not quiet:
+            print(f"  Module {mod_file}: discovered {len(sites)} verified hook/patch site(s)")
+
+        for name, rva, sig, kind, site_loc, detail_err in sites:
+            total_sites += 1
+            norm_kind = "patch" if kind == "patch" else "detour"
+            rel_file, line_no = _resolve_site_loc_file_and_line(site_loc, src_path, repo_root=repo_root)
+            inv_ok, inv_err = validate_site_signature_invariant(
+                mod_file, name, rva, sig, kind, detail_error=detail_err, site_loc=site_loc
+            )
+            site_diag = ""
+            site_ok = inv_ok
+            if not inv_ok:
+                site_diag = sanitize_diagnostic_paths(inv_err or "signature invariant failed", repo_root=repo_root)
+                error_msgs.append(site_diag)
+                if not quiet:
+                    print(f"  [FAIL] {inv_err}")
+                errors += 1
+            else:
+                assert rva is not None
+                if rva in rva_owners and rva_owners[rva][0] != mod_file:
+                    prev_mod, prev_name = rva_owners[rva]
+                    col_msg = (
+                        f"Source RVA COLLISION ({cli_target}) 0x{rva:08x}: "
+                        f"{mod_file}:{name} collides with {prev_mod}:{prev_name}"
+                    )
+                    site_ok = False
+                    site_diag = col_msg
+                    error_msgs.append(col_msg)
+                    if not quiet:
+                        print(f"  [FAIL] {col_msg}")
+                    errors += 1
+                else:
+                    rva_owners[rva] = (mod_file, name)
+
+                site_span = len(sig) if (norm_kind == "patch" and sig is not None) else 5
+                r_end = rva + site_span
+                for p_start, p_end, p_mod, p_name in opt_ranges:
+                    if p_mod != mod_file and rva < p_end and p_start < r_end and rva != p_start:
+                        ov_msg = (
+                            f"BYTE-RANGE OVERLAP ({cli_target}): {mod_file}:{name} [0x{rva:08x}, 0x{r_end:08x}) "
+                            f"overlaps {p_mod}:{p_name} [0x{p_start:08x}, 0x{p_end:08x})"
+                        )
+                        site_ok = False
+                        site_diag = site_diag or ov_msg
+                        error_msgs.append(ov_msg)
+                        if not quiet:
+                            print(f"  [FAIL] {ov_msg}")
+                        errors += 1
+                opt_ranges.append((rva, r_end, mod_file, name))
+
+            records.append(
+                HookPatchSiteRecord(
+                    target_id=target_id,
+                    module=mod_stem,
+                    file=rel_file,
+                    line=line_no,
+                    site_name=name,
+                    kind=norm_kind,
+                    rva=rva,
+                    rva_hex=f"0x{rva:08x}" if rva is not None else None,
+                    expected_sig_hex=sig.hex() if sig is not None else None,
+                    expected_sig_len=len(sig) if sig is not None else None,
+                    evidence_basis="legacy_regex",
+                    status="verified" if site_ok else "failed",
+                    diagnostic=site_diag,
+                    passed_len=len(sig) if (sig is not None and inv_ok) else None,
+                )
+            )
+
+    floor_errs = validate_target_site_count_floors(cli_target, per_mod_counts, total_sites, quiet=quiet)
+    if floor_errs:
+        errors += floor_errs
+        error_msgs.append(f"Target {cli_target} failed site-count floor validation ({floor_errs} error(s))")
+    return records, per_mod_counts, error_msgs, errors
+
+
+def verify_source_only_target(
+    target_key: str,
+    abi_dir: str = str(DEFAULT_ABI_DIR),
+    export_records_json: Optional[str] = None,
+) -> Tuple[Optional[LegacyTargetExtractionReport], int]:
+    """
+    Full source-only verification for a single Win64 target (`4.6.2` or `3.14`) without `stellaris.exe`.
+    """
+    cli_target = resolve_cli_target_name(target_key)
+    print(f"=== [1] Source-Only ABI Manifest & Probe Table Audit (target={cli_target}) ===")
+    tspec, abi_errs = verify_abi_target_identity(cli_target, abi_dir=abi_dir, quiet=False)
+    if tspec is None or abi_errs != 0:
+        return None, max(1, abi_errs)
+
+    errors = 0
+    report_errors: List[str] = []
+    known = KNOWN_TARGETS[cli_target]
+    hook_table_src = V314_DISPATCH_CPP if cli_target == "3.14" else DLLMAIN_CPP
+
+    probe_hooks = parse_probe_hook_table(hook_table_src)
+    inner_names = [name for name, _, flags_expr, _ in probe_hooks if "kHookFlagInner" in flags_expr]
+    expected_inner = [
+        "CModifierNodeManager::Update",
+        "CCombatSerial",
+        "ShipMicroSerial",
+        "CMissile::MicroUpdateSerial",
+        "ShipDailyRegen",
+    ]
+    if inner_names == expected_inner and len(probe_hooks) - len(inner_names) == 18:
+        print(f"  [PASS] MTS_SKIP_INNER_HOOKS partition: 5 inner / 18 outer ({inner_names})")
+    else:
+        msg = f"Unexpected inner hook partition: {inner_names} (total={len(probe_hooks)})"
+        print(f"  [FAIL] {msg}")
+        report_errors.append(msg)
+        errors += 1
+
+    if not probe_hooks or probe_hooks[0][0] != "AdvanceTick" or "kHookFlagAdvanceTick" not in probe_hooks[0][2]:
+        msg = "Probe hook index 0 must be AdvanceTick with kHookFlagAdvanceTick"
+        print(f"  [FAIL] {msg}")
+        report_errors.append(msg)
+        errors += 1
+    else:
+        adv_rva = probe_hooks[0][1]
+        adv_sig = probe_hooks[0][3]
+        if adv_rva != known["anchor_rva"] or adv_sig != known["anchor_sig"]:
+            msg = (
+                f"Probe AdvanceTick (0x{adv_rva:08x}, {adv_sig.hex()}) != "
+                f"ABI anchor (0x{int(known['anchor_rva']):08x}, {bytes(known['anchor_sig']).hex()})"
+            )
+            print(f"  [FAIL] {msg}")
+            report_errors.append(msg)
+            errors += 1
+
+    seen_probe_rvas: Dict[int, str] = {}
+    for p_name, p_rva, _, p_sig in probe_hooks:
+        if len(p_sig) < MIN_DETOUR_SIG_LEN or not (MIN_VALID_PE_RVA <= p_rva < MAX_VALID_PE_RVA):
+            msg = f"Probe hook {p_name} @ 0x{p_rva:08x} failed static RVA/12B signature check"
+            print(f"  [FAIL] {msg}")
+            report_errors.append(msg)
+            errors += 1
+        elif p_rva in seen_probe_rvas:
+            msg = f"Duplicate probe hook RVA 0x{p_rva:08x}: {p_name} vs {seen_probe_rvas[p_rva]}"
+            print(f"  [FAIL] {msg}")
+            report_errors.append(msg)
+            errors += 1
+        else:
+            seen_probe_rvas[p_rva] = p_name
+    print(f"  [PASS] Statically verified {len(probe_hooks)} probe hooks in {os.path.relpath(hook_table_src, ROOT)}")
+
+    print(f"\n=== [2] Optimization Module RVA, Signature & Collision Audit (target={cli_target}) ===")
+    records, per_mod_counts, rec_err_msgs, rec_errs = collect_win64_target_hook_records(
+        cli_target, mt_root=ROOT, quiet=False
+    )
+    errors += rec_errs
+    report_errors.extend(rec_err_msgs)
+    print(
+        f"  Total opt module hook/patch sites statically checked: {len(records)} "
+        f"(floor >= {EXPECTED_MIN_TOTAL_OPT_SITES.get(cli_target, 1)}; source-only mode)"
+    )
+
+    report = build_legacy_extraction_report(
+        tspec,
+        records,
+        tool="verify_all.py",
+        verification_mode="source_only",
+        binary_verified=False,
+        per_module_counts=per_mod_counts,
+        errors=report_errors,
+        repo_root=REPO_ROOT,
+    )
+    if export_records_json:
+        write_legacy_extraction_report(export_records_json, report)
+        print(
+            f"  [PASS] Exported {report.total_sites} {report.target_id} hook/patch record(s) to {export_records_json}"
+        )
+    return report, errors
+
+
+def run_hook_signature_negative_selftests(abi_dir: str = str(DEFAULT_ABI_DIR)) -> int:
     """
     Exercise fail-closed signature, length, unresolved symbolic constant, and site-count floor
     guards without requiring `stellaris.exe` (safe on hosted CI runners).
@@ -3120,11 +3503,20 @@ def run_hook_signature_negative_selftests() -> int:
             print(f"  [FAIL] Negative self-test failed: 8-byte {det_kind} signature (<12B) unexpectedly passed!")
             errors += 1
 
-    # 4. `<4B` patch signature MUST fail
-    ok, _ = validate_site_signature_invariant("opt_test.cpp", "Tiny3BytePatch", 0x002F00CC, bytes([0x90] * 3), "patch")
-    if ok:
-        print("  [FAIL] Negative self-test failed: 3-byte patch signature (<4B) unexpectedly passed!")
-        errors += 1
+    # 4. `<5B` patch signature MUST fail (Win64 patch contract >= 5B)
+    for short_patch_len in (3, 4):
+        ok, _ = validate_site_signature_invariant(
+            "opt_test.cpp",
+            f"Tiny{short_patch_len}BytePatch",
+            0x002F00CC,
+            bytes([0x90] * short_patch_len),
+            "patch",
+        )
+        if ok:
+            print(
+                f"  [FAIL] Negative self-test failed: {short_patch_len}-byte patch signature (<5B) unexpectedly passed!"
+            )
+            errors += 1
 
     # 4b. Direct unit tests for strict C++20 integer literals (`_parse_int_const_token`) & `_strip_outer_parens`
     int_lit_cases: List[Tuple[str, Optional[int]]] = [
@@ -3485,10 +3877,111 @@ def run_hook_signature_negative_selftests() -> int:
         print("  [FAIL] Negative self-test failed: site-count floor drop on 4.6.2 unexpectedly passed!")
         errors += 1
 
+    # 6b. Missing / corrupt `--abi-dir` fail-closed tests + `--export-records-json` round-trip (`205` & `102` sites)
+    with tempfile.TemporaryDirectory(prefix="mts_verify_abi_selftest_") as abi_tmp:
+        troot = Path(abi_tmp)
+        _, miss_err = verify_abi_target_identity("4.6.2", abi_dir=str(troot / "missing_abi"), quiet=True)
+        if miss_err == 0:
+            print("  [FAIL] Negative self-test failed: missing --abi-dir unexpectedly passed!")
+            errors += 1
+
+        # Missing target.json
+        fx_abi_no_t = troot / "no_tjson" / "abi"
+        fx_src_no_t = troot / "no_tjson" / "src"
+        build_minimal_fixture_tree(fx_abi_no_t, fx_src_no_t)
+        (fx_abi_no_t / "win64" / "v462_9281" / "target.json").unlink()
+        _, no_t_err = verify_abi_target_identity("4.6.2", abi_dir=str(fx_abi_no_t), src_dir=str(fx_src_no_t), quiet=True)
+        if no_t_err == 0:
+            print("  [FAIL] Negative self-test failed: missing target.json unexpectedly passed!")
+            errors += 1
+
+        # Tampered PE64 timestamp drifting from KNOWN_TARGETS
+        fx_abi_drift = troot / "drift" / "abi"
+        fx_src_drift = troot / "drift" / "src"
+        fx_docs = build_minimal_fixture_tree(fx_abi_drift, fx_src_drift)
+        drifted_t = copy.deepcopy(fx_docs["win462_target"])
+        drifted_t["binary_identity"]["time_date_stamp"] = "0x12345678"
+        (fx_abi_drift / "win64" / "v462_9281" / "target.json").write_bytes(
+            (json.dumps(drifted_t, indent=2) + "\n").encode("utf-8")
+        )
+        _, drift_err = verify_abi_target_identity(
+            "4.6.2", abi_dir=str(fx_abi_drift), src_dir=str(fx_src_drift), quiet=True
+        )
+        if drift_err == 0:
+            print("  [FAIL] Negative self-test failed: drifted PE64 time_date_stamp in target.json unexpectedly passed!")
+            errors += 1
+
+        # Deleted clausewitz.CPdxArrayHeader from win64_v462_9281
+        fx_abi_norec = troot / "norec" / "abi"
+        fx_src_norec = troot / "norec" / "src"
+        build_minimal_fixture_tree(fx_abi_norec, fx_src_norec)
+        empty_c = copy.deepcopy(fx_docs["win462_containers"])
+        empty_c["records"] = []
+        (fx_abi_norec / "win64" / "v462_9281" / "layouts" / "containers.json").write_bytes(
+            (json.dumps(empty_c, indent=2) + "\n").encode("utf-8")
+        )
+        (fx_src_norec / "opt_s6_render.cpp").write_bytes(b"// synthetic opt_s6_render without layout include\n")
+        _, norec_err = verify_abi_target_identity(
+            "4.6.2", abi_dir=str(fx_abi_norec), src_dir=str(fx_src_norec), quiet=True
+        )
+        if norec_err == 0:
+            print(
+                "  [FAIL] Negative self-test failed: deleted clausewitz.CPdxArrayHeader on win64_v462_9281 unexpectedly passed!"
+            )
+            errors += 1
+
+        # Positive round-trip export of 205 v4.6.2 sites and 102 v3.14 sites against active `abi_dir`
+        for cli_t, exp_tid, exp_cnt in (
+            ("4.6.2", "win64_v462_9281", 205),
+            ("3.14", "win64_v314_b9c5", 102),
+        ):
+            ts_rt, ts_err = verify_abi_target_identity(cli_t, abi_dir=abi_dir, quiet=True)
+            if ts_rt is None or ts_err != 0:
+                print(f"  [FAIL] Active ABI manifest check failed for {cli_t} during round-trip self-test")
+                errors += 1
+                continue
+            recs_rt, counts_rt, errs_msg_rt, errs_cnt_rt = collect_win64_target_hook_records(
+                cli_t, mt_root=ROOT, quiet=True
+            )
+            if errs_cnt_rt != 0 or len(recs_rt) != exp_cnt:
+                print(
+                    f"  [FAIL] Export round-trip site count mismatch for {cli_t}: "
+                    f"got {len(recs_rt)} (errs={errs_cnt_rt}), expected {exp_cnt}"
+                )
+                errors += 1
+                continue
+            rep_rt = build_legacy_extraction_report(
+                ts_rt,
+                recs_rt,
+                tool="verify_all.py",
+                verification_mode="source_only",
+                binary_verified=False,
+                per_module_counts=counts_rt,
+                errors=errs_msg_rt,
+                repo_root=REPO_ROOT,
+            )
+            out_json = troot / f"roundtrip_{exp_tid}.json"
+            write_legacy_extraction_report(out_json, rep_rt)
+            raw_rt = out_json.read_bytes()
+            if raw_rt.startswith(b"\xef\xbb\xbf") or b"\r" in raw_rt:
+                print(f"  [FAIL] Exported JSON for {exp_tid} violated UTF-8 no-BOM / LF contract")
+                errors += 1
+                continue
+            loaded_rt = LegacyTargetExtractionReport.from_dict(json.loads(raw_rt.decode("utf-8")))
+            if (
+                loaded_rt.target_id != exp_tid
+                or loaded_rt.total_sites != exp_cnt
+                or loaded_rt.verified_sites != exp_cnt
+                or loaded_rt.failed_sites != 0
+                or len(loaded_rt.hook_patch_sites) != exp_cnt
+            ):
+                print(f"  [FAIL] Exported JSON round-trip payload mismatch for {exp_tid}")
+                errors += 1
+
     if errors == 0:
         print(
-            "  [PASS] Negative hook/sig self-tests: sig=None detour, sig=None patch, <12B detour, <4B patch, "
-            "unresolved symbolic RVA/sig & site-count drop all rejected"
+            "  [PASS] Negative hook/sig & ABI manifest self-tests: sig=None, <12B detour, <5B patch, "
+            "unresolved RVA/sig, site-count drop, missing/corrupt --abi-dir & 205/102 JSON round-trip all verified"
         )
 
     # 7. Also verify live repository source hook contracts (205 v4.6.2 + 102 v3.14 sites)
@@ -3496,7 +3989,12 @@ def run_hook_signature_negative_selftests() -> int:
     return errors
 
 
-def verify_stellaris_target(exe_path: str, requested_target: str) -> int:
+def verify_stellaris_target(
+    exe_path: str,
+    requested_target: str,
+    abi_dir: str = str(DEFAULT_ABI_DIR),
+    export_records_json: Optional[str] = None,
+) -> int:
     if pefile is None:
         print("  [FAIL] Python package 'pefile' is required for stellaris.exe PE64 verification")
         return 1
@@ -3536,11 +4034,23 @@ def verify_stellaris_target(exe_path: str, requested_target: str) -> int:
         )
         return 1
 
-    target = detected_target if requested_target == "auto" else requested_target
+    norm_requested = "auto" if requested_target == "auto" else resolve_cli_target_name(requested_target)
+    target = detected_target if norm_requested == "auto" else norm_requested
     if target != detected_target:
         print(
             f"  [FAIL] Target mismatch: requested --target {target}, but binary is {detected_target} "
             f"(TimeDateStamp=0x{ts:08x}, SizeOfImage=0x{sz:08x})"
+        )
+        return 1
+
+    tspec, abi_errs = verify_abi_target_identity(target, abi_dir=abi_dir, quiet=False)
+    if tspec is None or abi_errs != 0:
+        return max(1, abi_errs)
+    pe_ident = parse_pe64_identity_from_spec(tspec)
+    if ts != pe_ident.time_date_stamp or sz != pe_ident.size_of_image or ib != pe_ident.image_base:
+        print(
+            f"  [FAIL] PE64 header does not match ABI target.json ({tspec.target_id}): "
+            f"got (0x{ts:08x}, 0x{sz:08x}, 0x{ib:x})"
         )
         return 1
 
@@ -3649,9 +4159,11 @@ def verify_stellaris_target(exe_path: str, requested_target: str) -> int:
     total_opt_sites = 0
     pdata_entry_detours = 0
     pdata_allowlisted_detours = 0
+    binary_site_failures: Dict[Tuple[str, str], str] = {}
 
     for src_path in opt_files:
         mod_name = os.path.basename(src_path)
+        mod_stem = normalize_module_name(src_path)
         sites = extract_opt_module_hooks_detailed(src_path)
         per_module_site_counts[mod_name] = len(sites)
         print(f"  Module {mod_name}: discovered {len(sites)} verified hook/patch site(s)")
@@ -3735,15 +4247,24 @@ def verify_stellaris_target(exe_path: str, requested_target: str) -> int:
                     f"pdata={pdata_tag:<14} sig={'OK' if sig_ok else 'FAIL'} stolen={stolen}B"
                 )
                 if not ok:
+                    fail_reasons: List[str] = []
                     if not pdata_ok:
-                        print(
-                            f"           [FAIL] Detour {mod_name}:{name} @ 0x{rva:08x} is NOT a .pdata "
+                        p_msg = (
+                            f"Detour {mod_name}:{name} @ 0x{rva:08x} is NOT a .pdata "
                             f"BeginAddress and failed audited non-.pdata allowlist ({pdata_tag})"
                         )
+                        print(f"           [FAIL] {p_msg}")
+                        fail_reasons.append(p_msg)
                     if not inv_ok:
                         print(f"           [FAIL] {inv_err}")
+                        fail_reasons.append(inv_err or "signature invariant failed")
                     elif not sig_bytes_match and sig is not None:
-                        print(f"           [FAIL] expected={sig.hex()} actual={actual[:len(sig)].hex()}")
+                        b_msg = f"expected={sig.hex()} actual={actual[:len(sig)].hex()}"
+                        print(f"           [FAIL] {b_msg}")
+                        fail_reasons.append(b_msg)
+                    if stolen < 5 or short_br or ret_in:
+                        fail_reasons.append(f"unsafe stolen bytes (stolen={stolen}B, short_br={short_br}, ret={ret_in})")
+                    binary_site_failures[(mod_stem, name)] = "; ".join(fail_reasons)
                     errors += 1
             else:
                 status = "OK" if sig_ok else "FAIL"
@@ -3754,8 +4275,11 @@ def verify_stellaris_target(exe_path: str, requested_target: str) -> int:
                 if not sig_ok:
                     if not inv_ok:
                         print(f"           [FAIL] {inv_err}")
+                        binary_site_failures[(mod_stem, name)] = inv_err or "patch invariant failed"
                     elif sig is not None:
-                        print(f"           [FAIL] expected={sig.hex()} actual={actual[:len(sig)].hex()}")
+                        b_msg = f"expected={sig.hex()} actual={actual[:len(sig)].hex()}"
+                        print(f"           [FAIL] {b_msg}")
+                        binary_site_failures[(mod_stem, name)] = b_msg
                     errors += 1
 
             r_end = rva + site_span
@@ -3774,6 +4298,52 @@ def verify_stellaris_target(exe_path: str, requested_target: str) -> int:
         f"(floor >= {EXPECTED_MIN_TOTAL_OPT_SITES.get(target, 1)}; "
         f"detours: {pdata_entry_detours} .pdata ENTRY + {pdata_allowlisted_detours} audited allowlist)"
     )
+
+    if export_records_json:
+        src_records, src_counts, src_err_msgs, _ = collect_win64_target_hook_records(
+            target, mt_root=ROOT, quiet=True
+        )
+        merged_records: List[HookPatchSiteRecord] = []
+        for rec in src_records:
+            bin_err = binary_site_failures.get((rec.module, rec.site_name))
+            if bin_err and rec.status == "verified":
+                merged_records.append(
+                    HookPatchSiteRecord(
+                        target_id=rec.target_id,
+                        module=rec.module,
+                        file=rec.file,
+                        line=rec.line,
+                        site_name=rec.site_name,
+                        kind=rec.kind,
+                        rva=rec.rva,
+                        rva_hex=rec.rva_hex,
+                        expected_sig_hex=rec.expected_sig_hex,
+                        expected_sig_len=rec.expected_sig_len,
+                        evidence_basis=rec.evidence_basis,
+                        status="failed",
+                        diagnostic=sanitize_diagnostic_paths(bin_err, repo_root=REPO_ROOT),
+                        passed_len=rec.passed_len,
+                    )
+                )
+            else:
+                merged_records.append(rec)
+        all_errs = list(src_err_msgs) + [
+            f"{m}:{s}: {d}" for (m, s), d in sorted(binary_site_failures.items())
+        ]
+        report = build_legacy_extraction_report(
+            tspec,
+            merged_records,
+            tool="verify_all.py",
+            verification_mode="target_binary",
+            binary_verified=(errors == 0),
+            per_module_counts=src_counts,
+            errors=all_errs,
+            repo_root=REPO_ROOT,
+        )
+        write_legacy_extraction_report(export_records_json, report)
+        print(
+            f"  [PASS] Exported {report.total_sites} {report.target_id} hook/patch record(s) to {export_records_json}"
+        )
     return errors
 
 
@@ -3781,7 +4351,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Static & binary verification for stellaris_mt.dll")
     parser.add_argument(
         "--target",
-        choices=["auto", "4.6.2", "3.14"],
+        choices=["auto", "4.6.2", "3.14", "win64_v462_9281", "win64_v314_b9c5"],
         default="auto",
         help="Target Stellaris version to verify (default: auto-detect from stellaris.exe PE signature)",
     )
@@ -3806,28 +4376,111 @@ def main() -> int:
         help="Run target stellaris.exe RVA/signature/.pdata/collision verification without requiring a built DLL",
     )
     parser.add_argument(
+        "--source-only",
+        action="store_true",
+        help="Run source-only ABI manifest & opt-module hook/patch verification without stellaris.exe or built DLL",
+    )
+    parser.add_argument(
+        "--abi-dir",
+        default=str(DEFAULT_ABI_DIR),
+        help="Path to mt/abi manifest directory (default: mt/abi)",
+    )
+    parser.add_argument(
+        "--export-records-json",
+        default=None,
+        help="Export deterministic UTF-8 LF JSON report of extracted hook/patch sites and ABI layout summary",
+    )
+    parser.add_argument(
         "--selftest-negative",
         action="store_true",
-        help="Also run negative PE self-tests (non-PE file & 1-byte forwarder corruption must fail)",
+        help="Also run negative PE, hook/signature, ABI manifest, and JSON round-trip self-tests",
     )
     args = parser.parse_args()
 
-    errors = 0
-    if not args.dll_only:
-        if args.exe:
-            exe_path = args.exe
-        elif args.target == "4.6.2" and os.path.exists(STELLARIS_EXE_V462):
-            exe_path = STELLARIS_EXE_V462
-        elif args.target == "3.14" and os.path.exists(STELLARIS_EXE_V314):
-            exe_path = STELLARIS_EXE_V314
-        else:
-            exe_path = STELLARIS_EXE
-        errors += verify_stellaris_target(exe_path, args.target)
+    if args.source_only and args.dll_only:
+        print("[FAIL] --source-only and --dll-only are mutually exclusive")
+        return 2
 
-    if not args.exe_only:
-        errors += verify_built_dll_file(args.dll, run_negative_selftest=args.selftest_negative)
+    norm_target = "auto" if args.target == "auto" else resolve_cli_target_name(args.target)
+    errors = 0
+
+    if args.source_only:
+        if norm_target == "auto":
+            multi_targets: Dict[str, Any] = {}
+            combined_sites: List[Dict[str, Any]] = []
+            combined_layouts: List[Dict[str, Any]] = []
+            for t_cli in ("4.6.2", "3.14"):
+                rep_t, err_t = verify_source_only_target(t_cli, abi_dir=args.abi_dir, export_records_json=None)
+                errors += err_t
+                if rep_t is not None:
+                    rep_dict = rep_t.to_dict()
+                    multi_targets[rep_t.target_id] = rep_dict
+                    combined_sites.extend(rep_dict["hook_patch_sites"])
+                    combined_layouts.extend(rep_dict["layout_field_checks"])
+            if args.export_records_json and multi_targets:
+                write_legacy_extraction_report(
+                    args.export_records_json,
+                    {
+                        "schema_version": 1,
+                        "tool": "verify_all.py",
+                        "verification_mode": "multi_target_source_only",
+                        "binary_verified": False,
+                        "targets": multi_targets,
+                        "layout_field_checks": combined_layouts,
+                        "hook_patch_sites": combined_sites,
+                    },
+                )
+                print(
+                    f"  [PASS] Exported multi-target source report ({len(combined_sites)} sites) to {args.export_records_json}"
+                )
+        else:
+            _, err_s = verify_source_only_target(
+                norm_target, abi_dir=args.abi_dir, export_records_json=args.export_records_json
+            )
+            errors += err_s
+    else:
+        if args.dll_only:
+            check_targets = ("4.6.2", "3.14") if norm_target == "auto" else (norm_target,)
+            for t_cli in check_targets:
+                ts_d, abi_e = verify_abi_target_identity(t_cli, abi_dir=args.abi_dir, quiet=False)
+                errors += abi_e
+                if args.export_records_json and norm_target != "auto" and ts_d is not None:
+                    recs_d, counts_d, err_msgs_d, rec_e_d = collect_win64_target_hook_records(
+                        t_cli, mt_root=ROOT, quiet=True
+                    )
+                    errors += rec_e_d
+                    rep_d = build_legacy_extraction_report(
+                        ts_d,
+                        recs_d,
+                        tool="verify_all.py",
+                        verification_mode="dll_only",
+                        binary_verified=False,
+                        per_module_counts=counts_d,
+                        errors=err_msgs_d,
+                        repo_root=REPO_ROOT,
+                    )
+                    write_legacy_extraction_report(args.export_records_json, rep_d)
+        else:
+            if args.exe:
+                exe_path = args.exe
+            elif norm_target == "4.6.2" and os.path.exists(STELLARIS_EXE_V462):
+                exe_path = STELLARIS_EXE_V462
+            elif norm_target == "3.14" and os.path.exists(STELLARIS_EXE_V314):
+                exe_path = STELLARIS_EXE_V314
+            else:
+                exe_path = STELLARIS_EXE
+            errors += verify_stellaris_target(
+                exe_path,
+                norm_target,
+                abi_dir=args.abi_dir,
+                export_records_json=args.export_records_json,
+            )
+
+        if not args.exe_only:
+            errors += verify_built_dll_file(args.dll, run_negative_selftest=args.selftest_negative)
+
     if args.selftest_negative:
-        errors += run_hook_signature_negative_selftests()
+        errors += run_hook_signature_negative_selftests(abi_dir=args.abi_dir)
     print(f"\n=== Verification Summary: {errors} error(s) ===")
     return 0 if errors == 0 else 1
 

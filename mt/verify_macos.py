@@ -20,21 +20,50 @@ Verifies:
   6. Optional --dylib <path>: verifies libstellaris_mt.dylib is a valid 64-bit arm64 MH_DYLIB.
 """
 import argparse
+import copy
 import glob
+import json
 import os
+from pathlib import Path
 import re
 import shutil
 import struct
 import subprocess
 import sys
 import tempfile
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple, Union
 
 try:
     from capstone import CS_ARCH_ARM64, CS_MODE_ARM, Cs  # type: ignore
     HAS_CAPSTONE = True
 except ImportError:
     HAS_CAPSTONE = False
+
+DEFAULT_MT_ROOT = os.path.dirname(os.path.abspath(__file__))
+DEFAULT_REPO_ROOT = os.path.dirname(DEFAULT_MT_ROOT)
+TOOLS_DIR = os.path.join(DEFAULT_MT_ROOT, "tools")
+if TOOLS_DIR not in sys.path:
+    sys.path.insert(0, TOOLS_DIR)
+
+from abi_verifier_common import (  # noqa: E402
+    AbiVerificationError,
+    DEFAULT_ABI_DIR,
+    HookPatchSiteRecord,
+    LegacyTargetExtractionReport,
+    MACOS_ARM64_DETOUR_LEN,
+    MACOS_ARM64_INSN_ALIGN,
+    MACOS_ARM64_MIN_PATCH_LEN,
+    TargetSpec,
+    build_legacy_extraction_report,
+    build_minimal_fixture_tree,
+    load_required_target_spec,
+    normalize_module_name,
+    normalize_repo_rel_path,
+    parse_macho_identity_from_spec,
+    sanitize_diagnostic_paths,
+    validate_site_length_contract,
+    write_legacy_extraction_report,
+)
 
 EXPECTED_UUID_STR = "7187791D-5227-3B7C-A4D1-E39760ED1DA2"
 EXPECTED_UUID_BYTES = bytes.fromhex("7187791D52273B7CA4D1E39760ED1DA2")
@@ -873,19 +902,16 @@ def _is_null_or_zero_ptr_expr_mac(expr: str) -> bool:
     return iv is not None and iv == 0
 
 
-def extract_macos_module_hooks_detailed(
+def _extract_macos_module_entries(
     module_name: str,
     paths: List[str],
     global_rvas: Dict[str, int],
     global_sigs: Dict[str, bytes],
     quiet: bool = False,
-) -> Tuple[List[Tuple[str, int, Optional[bytes], str]], int, List[str]]:
+) -> Tuple[List[Tuple[str, Optional[int], Optional[bytes], str, str, Optional[str]]], int, List[str]]:
     """
-    Extract `(site_name, rva, sig_bytes, kind)` from a module's `.h` + `.cpp` files,
-    returning `(sites, parse_errors, error_messages)`.
-    Enforces strict C++20 integer literals, balanced `sizeof`/`std::size`/`_countof`,
-    namespace-scoped symbol lookup, full per-argument struct/table-driven call validation,
-    and 100% table-row-to-install-call coverage.
+    Internal detailed extractor returning `(entries_6tuple, parse_errors, error_messages)` where each entry is:
+        `(site_name, rva, sig_bytes, kind, file_line_loc, detail_error)`.
     """
     if module_name in ("mac_hook", "mac_entry", "mac_config", "mac_topology"):
         return [], 0, []
@@ -1456,11 +1482,25 @@ def extract_macos_module_hooks_detailed(
                         f"!= expected signature array length {exp_desc}"
                     )
         else:
-            if passed_len != 12:
+            if passed_len != MACOS_ARM64_DETOUR_LEN:
                 return (
                     f"{loc}: detour '{site_name}' passed signature length {passed_len}B "
                     f"(expr='{len_expr}', expected 12B ARM64 3-instruction signature)"
                 )
+        if sig is not None:
+            norm_kind = "patch" if kind == "patch" else "detour"
+            need_pbuf = norm_kind == "patch" and (has_patch_buf or require_patch_buf)
+            c_ok, c_reason = validate_site_length_contract(
+                "macos_arm64_v462_9281",
+                norm_kind,
+                passed_len,
+                len(sig),
+                patch_buf_len=(patch_len if need_pbuf else None),
+                allow_patch_buf_oversize=allow_patch_buf_oversize,
+                require_patch_buf=need_pbuf,
+            )
+            if not c_ok:
+                return f"{loc}: {kind} '{site_name}' failed shared length contract: {c_reason}"
         return None
 
     # Parse struct definitions & per-field roles
@@ -2781,22 +2821,49 @@ def extract_macos_module_hooks_detailed(
                     entries[r_idx][5] = o_err
                     _fail(o_err)
 
-    sites_out: List[Tuple[str, int, Optional[bytes], str]] = []
+    detailed_entries: List[Tuple[str, Optional[int], Optional[bytes], str, str, Optional[str]]] = []
     for e in entries:
-        e_nm, e_rva, e_sig, e_kind, _, e_err = e
-        if isinstance(e_rva, int):
-            sites_out.append(
-                (
-                    str(e_nm),
-                    e_rva,
-                    None if e_err is not None else (bytes(e_sig) if isinstance(e_sig, (bytes, bytearray)) else None),
-                    str(e_kind),
-                )
+        e_nm, e_rva, e_sig, e_kind, e_loc, e_err = e
+        detailed_entries.append(
+            (
+                str(e_nm),
+                e_rva if isinstance(e_rva, int) else None,
+                None if e_err is not None else (bytes(e_sig) if isinstance(e_sig, (bytes, bytearray)) else None),
+                str(e_kind),
+                str(e_loc),
+                str(e_err) if e_err is not None else None,
             )
+        )
 
-    if module_name.startswith("opt_mac_") and saw_any_install_call and not sites_out and parse_errors == 0:
+    has_rva_sites = any(e[1] is not None for e in detailed_entries)
+    if module_name.startswith("opt_mac_") and saw_any_install_call and not has_rva_sites and parse_errors == 0:
         _fail(f"{module_name}: calls install_detour/apply_patch but 0 sites were extracted")
 
+    return detailed_entries, parse_errors, error_messages
+
+
+def extract_macos_module_hooks_detailed(
+    module_name: str,
+    paths: List[str],
+    global_rvas: Dict[str, int],
+    global_sigs: Dict[str, bytes],
+    quiet: bool = False,
+) -> Tuple[List[Tuple[str, int, Optional[bytes], str]], int, List[str]]:
+    """
+    Extract `(site_name, rva, sig_bytes, kind)` from a module's `.h` + `.cpp` files,
+    returning `(sites, parse_errors, error_messages)`.
+    Enforces strict C++20 integer literals, balanced `sizeof`/`std::size`/`_countof`,
+    namespace-scoped symbol lookup, full per-argument struct/table-driven call validation,
+    and 100% table-row-to-install-call coverage.
+    """
+    entries_6, parse_errors, error_messages = _extract_macos_module_entries(
+        module_name, paths, global_rvas, global_sigs, quiet=quiet
+    )
+    sites_out: List[Tuple[str, int, Optional[bytes], str]] = [
+        (nm, rva, sig, knd)
+        for nm, rva, sig, knd, _loc, _err in entries_6
+        if isinstance(rva, int)
+    ]
     return sites_out, parse_errors, error_messages
 
 
@@ -2872,15 +2939,18 @@ def find_working_bash() -> Optional[str]:
         if b:
             return b
         return None
-    candidates = [
-        r"C:\Program Files\Git\bin\bash.exe",
-        r"C:\Program Files\Git\usr\bin\bash.exe",
-        r"C:\Program Files (x86)\Git\bin\bash.exe",
-    ]
+    pf64 = os.environ.get("ProgramFiles", "")
+    pf86 = os.environ.get("ProgramFiles(x86)", "")
+    candidates: List[str] = []
+    if pf64:
+        candidates.append(os.path.join(pf64, "Git", "bin", "bash.exe"))
+        candidates.append(os.path.join(pf64, "Git", "usr", "bin", "bash.exe"))
+    if pf86:
+        candidates.append(os.path.join(pf86, "Git", "bin", "bash.exe"))
     for c in candidates:
-        if os.path.isfile(c):
+        if c and os.path.isfile(c):
             return c
-    return None
+    return shutil.which("bash")
 
 
 def check_shell_syntax_fallback(text: str, path: str) -> Optional[str]:
@@ -2948,9 +3018,9 @@ def verify_shell_scripts(mt_root: str) -> int:
 def validate_macos_site_signature_len(sig: Optional[bytes], kind: str) -> bool:
     if sig is None:
         return False
-    if kind == "patch":
-        return len(sig) >= 4 and (len(sig) % 4 == 0)
-    return len(sig) == 12
+    norm_kind = "patch" if kind == "patch" else "detour"
+    ok, _ = validate_site_length_contract("macos_arm64_v462_9281", norm_kind, len(sig), len(sig))
+    return ok
 
 
 def validate_macos_site_count_floors(
@@ -3091,7 +3161,243 @@ def verify_macos_source_hook_contracts(src_files: List[str], quiet: bool = False
     return errors
 
 
-def run_macos_negative_selftests(src_files: List[str]) -> int:
+def verify_macos_abi_identity(
+    abi_dir: str = str(DEFAULT_ABI_DIR),
+    src_dir: Optional[str] = None,
+    quiet: bool = False,
+) -> Tuple[Optional[TargetSpec], int]:
+    """
+    Fail-closed ABI manifest & Mach-O arm64 binary_identity cross-check against `EXPECTED_*` constants.
+    """
+    eff_src = src_dir if src_dir is not None else os.path.join(DEFAULT_MT_ROOT, "src")
+    try:
+        tspec = load_required_target_spec("macos-arm64", abi_dir=abi_dir, src_dir=eff_src)
+        macho_id = parse_macho_identity_from_spec(tspec)
+    except AbiVerificationError as exc:
+        if not quiet:
+            for msg in exc.errors:
+                print(f"  [FAIL] macOS ABI manifest verification failed: {msg}")
+        return None, 1
+
+    mismatches: List[str] = []
+    if tspec.target_id != "macos_arm64_v462_9281":
+        mismatches.append(f"target_id '{tspec.target_id}' != 'macos_arm64_v462_9281'")
+    if macho_id.magic != MH_MAGIC_64:
+        mismatches.append(f"magic 0x{macho_id.magic:08x} != 0x{MH_MAGIC_64:08x}")
+    if macho_id.cpu_type != CPU_TYPE_ARM64:
+        mismatches.append(f"cpu_type 0x{macho_id.cpu_type:08x} != 0x{CPU_TYPE_ARM64:08x}")
+    if macho_id.lc_uuid != EXPECTED_UUID_STR or macho_id.lc_uuid_bytes != EXPECTED_UUID_BYTES:
+        mismatches.append(f"lc_uuid '{macho_id.lc_uuid}' != '{EXPECTED_UUID_STR}'")
+    if macho_id.text_vmaddr != EXPECTED_TEXT_VMADDR:
+        mismatches.append(f"text_vmaddr 0x{macho_id.text_vmaddr:x} != 0x{EXPECTED_TEXT_VMADDR:x}")
+    if macho_id.text_rva_start != EXPECTED_TEXT_RVA_START:
+        mismatches.append(f"text_rva_start 0x{macho_id.text_rva_start:08x} != 0x{EXPECTED_TEXT_RVA_START:08x}")
+    if macho_id.text_rva_end != EXPECTED_TEXT_RVA_END:
+        mismatches.append(f"text_rva_end 0x{macho_id.text_rva_end:08x} != 0x{EXPECTED_TEXT_RVA_END:08x}")
+
+    if mismatches:
+        if not quiet:
+            print(
+                f"  [FAIL] ABI target.json binary_identity drift for {tspec.target_id}: "
+                + "; ".join(mismatches)
+            )
+        return None, 1
+
+    if not quiet:
+        verified_cnt = sum(1 for r in tspec.records.values() if r.status == "verified")
+        print(
+            f"  [PASS] ABI manifest & Mach-O identity verified ({tspec.target_id}: "
+            f"uuid={macho_id.lc_uuid}, __text=0x{macho_id.text_rva_start:08x}..0x{macho_id.text_rva_end:08x}, "
+            f"verified_layouts={verified_cnt})"
+        )
+    return tspec, 0
+
+
+def _resolve_mac_loc_file_and_line(
+    site_loc: str,
+    mod_paths: List[str],
+    repo_root: str = DEFAULT_REPO_ROOT,
+) -> Tuple[str, int]:
+    by_base = {os.path.basename(p): p for p in mod_paths}
+    default_path = next((p for p in sorted(mod_paths) if p.endswith(".cpp")), mod_paths[0] if mod_paths else "")
+    if ":" in site_loc:
+        fname_part, ln_part = site_loc.rsplit(":", 1)
+        cand = by_base.get(os.path.basename(fname_part), default_path)
+        try:
+            ln_val = max(1, int(ln_part))
+        except ValueError:
+            ln_val = 1
+        return normalize_repo_rel_path(cand, repo_root=repo_root), ln_val
+    return normalize_repo_rel_path(default_path, repo_root=repo_root), 1
+
+
+def collect_macos_hook_records(
+    src_files: List[str],
+    repo_root: str = DEFAULT_REPO_ROOT,
+    quiet: bool = True,
+) -> Tuple[List[HookPatchSiteRecord], Dict[str, int], List[str], int]:
+    """
+    Extract canonical `HookPatchSiteRecord` entries across `mt/src/macos/*.{h,hpp,cpp}`,
+    validating 4B alignment, `__TEXT,__text` bounds, 12B/4N signature lengths, RVA collisions,
+    4B stolen-range overlaps, and the 75-site floor.
+    """
+    modules, global_rvas, global_sigs = collect_macos_modules_and_globals(src_files)
+    if not any(m.startswith("opt_mac_") for m in modules):
+        return [], {}, [], 0
+
+    records: List[HookPatchSiteRecord] = []
+    per_mod_counts: Dict[str, int] = {}
+    error_msgs: List[str] = []
+    errors = 0
+    rva_owners: Dict[int, Tuple[str, str]] = {}
+    hook_ranges: List[Tuple[int, int, str, str]] = []
+    total_sites = 0
+
+    for mod_name in sorted(modules.keys()):
+        mod_paths = modules[mod_name]
+        entries_6, parse_errs, mod_err_msgs = _extract_macos_module_entries(
+            mod_name, mod_paths, global_rvas, global_sigs, quiet=quiet
+        )
+        errors += parse_errs
+        for em in mod_err_msgs:
+            error_msgs.append(sanitize_diagnostic_paths(em, repo_root=repo_root))
+
+        rva_entries = [e for e in entries_6 if isinstance(e[1], int)]
+        non_rva_entries = [e for e in entries_6 if not isinstance(e[1], int)]
+        per_mod_counts[mod_name] = len(rva_entries)
+
+        for nm, _none_rva, _sig, knd, loc, derr in non_rva_entries:
+            norm_kind = "patch" if knd == "patch" else "detour"
+            rel_file, line_no = _resolve_mac_loc_file_and_line(loc, mod_paths, repo_root=repo_root)
+            diag = sanitize_diagnostic_paths(derr or f"{loc}: unresolved RVA for '{nm}'", repo_root=repo_root)
+            records.append(
+                HookPatchSiteRecord(
+                    target_id="macos_arm64_v462_9281",
+                    module=normalize_module_name(mod_name),
+                    file=rel_file,
+                    line=line_no,
+                    site_name=nm,
+                    kind=norm_kind,
+                    rva=None,
+                    rva_hex=None,
+                    expected_sig_hex=None,
+                    expected_sig_len=None,
+                    evidence_basis="legacy_regex",
+                    status="failed",
+                    diagnostic=diag,
+                    passed_len=None,
+                )
+            )
+
+        for name, rva, sig, kind, loc, derr in sorted(rva_entries, key=lambda x: int(x[1] or 0)):
+            assert isinstance(rva, int)
+            total_sites += 1
+            norm_kind = "patch" if kind == "patch" else "detour"
+            rel_file, line_no = _resolve_mac_loc_file_and_line(loc, mod_paths, repo_root=repo_root)
+
+            aligned_ok = (rva & 3) == 0
+            in_text = EXPECTED_TEXT_RVA_START <= rva < EXPECTED_TEXT_RVA_END
+            sig_len_ok = validate_macos_site_signature_len(sig, kind)
+            span = len(sig) if (norm_kind == "patch" and sig is not None) else 4
+            end_in_text = (rva + span) <= EXPECTED_TEXT_RVA_END
+
+            site_ok = (derr is None) and aligned_ok and in_text and end_in_text and sig_len_ok
+            diag_parts: List[str] = []
+            if derr:
+                diag_parts.append(sanitize_diagnostic_paths(derr, repo_root=repo_root))
+            if not (aligned_ok and in_text and end_in_text and sig_len_ok):
+                b_msg = (
+                    f"{mod_name}:{name} @ 0x{rva:08x} ({kind}): "
+                    f"aligned={aligned_ok} in_text={in_text and end_in_text} "
+                    f"sig_len={len(sig) if sig is not None else None}"
+                )
+                diag_parts.append(b_msg)
+                error_msgs.append(b_msg)
+                if not quiet:
+                    print(f"  [FAIL] {b_msg}")
+                errors += 1
+
+            if rva in rva_owners:
+                p_mod, p_name = rva_owners[rva]
+                c_msg = f"RVA COLLISION 0x{rva:08x}: {mod_name}:{name} collides with {p_mod}:{p_name}"
+                site_ok = False
+                diag_parts.append(c_msg)
+                error_msgs.append(c_msg)
+                if not quiet:
+                    print(f"  [FAIL] {c_msg}")
+                errors += 1
+            else:
+                rva_owners[rva] = (mod_name, name)
+
+            r_end = rva + span
+            for p_start, p_end, p_mod, p_name in hook_ranges:
+                if rva < p_end and p_start < r_end and rva != p_start:
+                    o_msg = (
+                        f"4-BYTE RANGE OVERLAP: {mod_name}:{name} [0x{rva:08x}, 0x{r_end:08x}) "
+                        f"overlaps {p_mod}:{p_name} [0x{p_start:08x}, 0x{p_end:08x})"
+                    )
+                    site_ok = False
+                    diag_parts.append(o_msg)
+                    error_msgs.append(o_msg)
+                    if not quiet:
+                        print(f"  [FAIL] {o_msg}")
+                    errors += 1
+            hook_ranges.append((rva, r_end, mod_name, name))
+
+            records.append(
+                HookPatchSiteRecord(
+                    target_id="macos_arm64_v462_9281",
+                    module=normalize_module_name(mod_name),
+                    file=rel_file,
+                    line=line_no,
+                    site_name=name,
+                    kind=norm_kind,
+                    rva=rva,
+                    rva_hex=f"0x{rva:08x}",
+                    expected_sig_hex=sig.hex() if sig is not None else None,
+                    expected_sig_len=len(sig) if sig is not None else None,
+                    evidence_basis="legacy_regex",
+                    status="verified" if site_ok else "failed",
+                    diagnostic="; ".join(diag_parts),
+                    passed_len=len(sig) if (sig is not None and site_ok) else None,
+                )
+            )
+
+    floor_errs = validate_macos_site_count_floors(per_mod_counts, total_sites, quiet=quiet)
+    if floor_errs:
+        errors += floor_errs
+        error_msgs.append(f"macOS hook/patch site count dropped below floor ({floor_errs} error(s))")
+    return records, per_mod_counts, error_msgs, errors
+
+
+def extract_mac_hooks(
+    mt_root_or_src_dir: Optional[Union[str, Path]] = None,
+) -> List[HookPatchSiteRecord]:
+    """
+    Direct Python helper returning all canonical macOS arm64 `HookPatchSiteRecord` entries.
+    Accepts `None` (defaults to `mt/`), `mt/`, or `mt/src/macos/`.
+    """
+    base = os.path.abspath(str(mt_root_or_src_dir)) if mt_root_or_src_dir is not None else DEFAULT_MT_ROOT
+    if os.path.isdir(os.path.join(base, "src", "macos")):
+        mac_dir = os.path.join(base, "src", "macos")
+        repo_root = os.path.dirname(base)
+    else:
+        mac_dir = base
+        repo_root = DEFAULT_REPO_ROOT
+    src_files = sorted(
+        glob.glob(os.path.join(mac_dir, "*.h"))
+        + glob.glob(os.path.join(mac_dir, "*.hpp"))
+        + glob.glob(os.path.join(mac_dir, "*.cpp"))
+    )
+    records, _, _, _ = collect_macos_hook_records(src_files, repo_root=repo_root, quiet=True)
+    return records
+
+
+def run_macos_negative_selftests(
+    src_files: List[str],
+    abi_dir: str = str(DEFAULT_ABI_DIR),
+    repo_root: str = DEFAULT_REPO_ROOT,
+) -> int:
     print("\n=== macOS Hook & Signature Fail-Closed Negative Self-Tests ===")
     errors = 0
 
@@ -3523,10 +3829,83 @@ def run_macos_negative_selftests(src_files: List[str]) -> int:
         print("  [FAIL] macOS site-count floor drop unexpectedly passed!")
         errors += 1
 
+    # Missing / corrupt `--abi-dir` fail-closed tests + 75-site `--export-records-json` round-trip
+    with tempfile.TemporaryDirectory(prefix="mts_mac_abi_selftest_") as abi_tmp:
+        troot = Path(abi_tmp)
+        _, miss_e = verify_macos_abi_identity(abi_dir=str(troot / "missing_abi"), quiet=True)
+        if miss_e == 0:
+            print("  [FAIL] Negative macOS self-test failed: missing --abi-dir unexpectedly passed!")
+            errors += 1
+
+        fx_abi_not = troot / "no_tjson" / "abi"
+        fx_src_not = troot / "no_tjson" / "src"
+        build_minimal_fixture_tree(fx_abi_not, fx_src_not)
+        (fx_abi_not / "macos_arm64" / "v462_9281" / "target.json").unlink()
+        _, not_e = verify_macos_abi_identity(abi_dir=str(fx_abi_not), src_dir=str(fx_src_not), quiet=True)
+        if not_e == 0:
+            print("  [FAIL] Negative macOS self-test failed: missing macOS target.json unexpectedly passed!")
+            errors += 1
+
+        fx_abi_drift = troot / "drift" / "abi"
+        fx_src_drift = troot / "drift" / "src"
+        build_minimal_fixture_tree(fx_abi_drift, fx_src_drift)
+        mac_t_path = fx_abi_drift / "macos_arm64" / "v462_9281" / "target.json"
+        mac_t_doc = json.loads(mac_t_path.read_text(encoding="utf-8"))
+        mac_t_doc["binary_identity"]["lc_uuid"] = "00000000-0000-0000-0000-000000000000"
+        mac_t_path.write_bytes((json.dumps(mac_t_doc, indent=2) + "\n").encode("utf-8"))
+        _, drift_e = verify_macos_abi_identity(abi_dir=str(fx_abi_drift), src_dir=str(fx_src_drift), quiet=True)
+        if drift_e == 0:
+            print("  [FAIL] Negative macOS self-test failed: drifted LC_UUID in target.json unexpectedly passed!")
+            errors += 1
+
+        if src_files:
+            ts_rt, ts_e = verify_macos_abi_identity(abi_dir=abi_dir, quiet=True)
+            if ts_rt is None or ts_e != 0:
+                print("  [FAIL] Active macOS ABI manifest check failed during round-trip self-test")
+                errors += 1
+            else:
+                recs_rt, counts_rt, msgs_rt, rec_e_rt = collect_macos_hook_records(
+                    src_files, repo_root=repo_root, quiet=True
+                )
+                if rec_e_rt != 0 or len(recs_rt) != EXPECTED_MIN_MACOS_TOTAL_SITES:
+                    print(
+                        f"  [FAIL] macOS JSON round-trip site count mismatch: "
+                        f"got {len(recs_rt)} (errs={rec_e_rt}), expected {EXPECTED_MIN_MACOS_TOTAL_SITES}"
+                    )
+                    errors += 1
+                else:
+                    rep_rt = build_legacy_extraction_report(
+                        ts_rt,
+                        recs_rt,
+                        tool="verify_macos.py",
+                        verification_mode="source_only",
+                        binary_verified=False,
+                        per_module_counts=counts_rt,
+                        errors=msgs_rt,
+                        repo_root=repo_root,
+                    )
+                    out_json = troot / "roundtrip_macos_arm64_v462_9281.json"
+                    write_legacy_extraction_report(out_json, rep_rt)
+                    raw_rt = out_json.read_bytes()
+                    if raw_rt.startswith(b"\xef\xbb\xbf") or b"\r" in raw_rt:
+                        print("  [FAIL] Exported macOS JSON violated UTF-8 no-BOM / LF contract")
+                        errors += 1
+                    else:
+                        loaded_rt = LegacyTargetExtractionReport.from_dict(json.loads(raw_rt.decode("utf-8")))
+                        if (
+                            loaded_rt.target_id != "macos_arm64_v462_9281"
+                            or loaded_rt.total_sites != EXPECTED_MIN_MACOS_TOTAL_SITES
+                            or loaded_rt.verified_sites != EXPECTED_MIN_MACOS_TOTAL_SITES
+                            or loaded_rt.failed_sites != 0
+                            or len(loaded_rt.hook_patch_sites) != EXPECTED_MIN_MACOS_TOTAL_SITES
+                        ):
+                            print("  [FAIL] Exported macOS JSON round-trip payload mismatch")
+                            errors += 1
+
     if errors == 0:
         print(
-            "  [PASS] Negative macOS hook/sig self-tests: sig=None, <12B table/detour, <4B patch, "
-            "unresolved RVA/sig & site-count drop all rejected"
+            "  [PASS] Negative macOS hook/sig & ABI manifest self-tests: sig=None, <12B table/detour, <4B patch, "
+            "unresolved RVA/sig, site-count drop, missing/corrupt --abi-dir & 75-site JSON round-trip all verified"
         )
     if src_files:
         errors += verify_macos_source_hook_contracts(src_files, quiet=False)
@@ -3597,9 +3976,24 @@ def main() -> int:
         help="Run shell LF audit, Apple Silicon anti-regression audit, and built dylib Mach-O verification without Stellaris.app",
     )
     ap.add_argument(
+        "--source-only",
+        action="store_true",
+        help="Run ABI manifest, static macOS source hook contract, shell LF, and anti-regression verification without Stellaris.app or dylib",
+    )
+    ap.add_argument(
         "--mt-root",
         default=os.path.dirname(os.path.abspath(__file__)),
         help="Path to mt/ directory (default: directory containing verify_macos.py)",
+    )
+    ap.add_argument(
+        "--abi-dir",
+        default=None,
+        help="Path to mt/abi manifest directory (default: <mt-root>/abi)",
+    )
+    ap.add_argument(
+        "--export-records-json",
+        default=None,
+        help="Export deterministic UTF-8 LF JSON report of extracted macOS arm64 hook/patch sites and ABI summary",
     )
     ap.add_argument(
         "--require-sources",
@@ -3609,15 +4003,21 @@ def main() -> int:
     ap.add_argument(
         "--selftest-negative",
         action="store_true",
-        help="Run fail-closed negative hook/signature self-tests and static source contract checks",
+        help="Run fail-closed negative hook/signature/ABI self-tests and static source contract checks",
     )
     args = ap.parse_args()
 
     if args.dylib_only and not args.dylib:
         print("[FAIL] --dylib-only requires --dylib <path>")
         return 2
+    if args.source_only and args.dylib_only:
+        print("[FAIL] --source-only and --dylib-only are mutually exclusive")
+        return 2
 
     mt_root = os.path.abspath(args.mt_root)
+    repo_root = os.path.dirname(mt_root)
+    abi_dir = os.path.abspath(args.abi_dir) if args.abi_dir else os.path.join(mt_root, "abi")
+    src_root = os.path.join(mt_root, "src")
     mac_src_dir = os.path.join(mt_root, "src", "macos")
     src_files = sorted(
         glob.glob(os.path.join(mac_src_dir, "*.h"))
@@ -3626,14 +4026,92 @@ def main() -> int:
     )
     errors = 0
 
-    if args.selftest_negative and not args.dylib_only and not args.stellaris_bin and not args.dylib:
-        errors += run_macos_negative_selftests(src_files)
+    print("=== [0] macOS arm64 ABI Manifest & Identity Verification ===")
+    tspec, abi_errs = verify_macos_abi_identity(
+        abi_dir=abi_dir,
+        src_dir=src_root if os.path.isdir(src_root) else None,
+        quiet=False,
+    )
+    if tspec is None or abi_errs != 0:
+        return 1
+
+    def _export_mac_json(mode_label: str, bin_verified: bool, extra_bin_failures: Optional[Dict[Tuple[str, str], str]] = None) -> int:
+        if not args.export_records_json:
+            return 0
+        recs_ex, counts_ex, msgs_ex, rec_e_ex = collect_macos_hook_records(
+            src_files, repo_root=repo_root, quiet=True
+        )
+        merged_recs: List[HookPatchSiteRecord] = []
+        for rec in recs_ex:
+            b_err = (extra_bin_failures or {}).get((rec.module, rec.site_name))
+            if b_err and rec.status == "verified":
+                merged_recs.append(
+                    HookPatchSiteRecord(
+                        target_id=rec.target_id,
+                        module=rec.module,
+                        file=rec.file,
+                        line=rec.line,
+                        site_name=rec.site_name,
+                        kind=rec.kind,
+                        rva=rec.rva,
+                        rva_hex=rec.rva_hex,
+                        expected_sig_hex=rec.expected_sig_hex,
+                        expected_sig_len=rec.expected_sig_len,
+                        evidence_basis=rec.evidence_basis,
+                        status="failed",
+                        diagnostic=sanitize_diagnostic_paths(b_err, repo_root=repo_root),
+                        passed_len=rec.passed_len,
+                    )
+                )
+            else:
+                merged_recs.append(rec)
+        all_msgs = list(msgs_ex) + [
+            f"{m}:{s}: {d}" for (m, s), d in sorted((extra_bin_failures or {}).items())
+        ]
+        rep = build_legacy_extraction_report(
+            tspec,
+            merged_recs,
+            tool="verify_macos.py",
+            verification_mode=mode_label,
+            binary_verified=bin_verified,
+            per_module_counts=counts_ex,
+            errors=all_msgs,
+            repo_root=repo_root,
+        )
+        write_legacy_extraction_report(args.export_records_json, rep)
+        print(
+            f"  [PASS] Exported {rep.total_sites} {rep.target_id} hook/patch record(s) to {args.export_records_json}"
+        )
+        return rec_e_ex
+
+    if (args.source_only or args.selftest_negative) and not args.dylib_only and not args.stellaris_bin and not args.dylib:
+        if args.source_only and not args.selftest_negative:
+            print(f"\n=== [2] Static macOS Source Hook Contract & Floor Audit ({mac_src_dir}) ===")
+            if not src_files and args.require_sources:
+                print("  [FAIL] No files found under mt/src/macos/*.{h,cpp} (--require-sources)")
+                errors += 1
+            elif src_files:
+                recs_so, _, _, rec_e_so = collect_macos_hook_records(src_files, repo_root=repo_root, quiet=False)
+                errors += rec_e_so
+                if rec_e_so == 0:
+                    print(
+                        f"  [PASS] Static macOS source hook contract: {len(recs_so)} verified site(s) "
+                        f"(>= {EXPECTED_MIN_MACOS_TOTAL_SITES} floor, 0 collisions, all 12B/4B-aligned)"
+                    )
+                print(
+                    f"  Total macOS arm64 hook/patch sites audited: {len(recs_so)} "
+                    f"(floor >= {EXPECTED_MIN_MACOS_TOTAL_SITES})"
+                )
+        if args.selftest_negative:
+            errors += run_macos_negative_selftests(src_files, abi_dir=abi_dir, repo_root=repo_root)
         errors += verify_shell_scripts(mt_root)
         if os.path.isdir(mac_src_dir) and src_files:
             errors += verify_anti_regression_rules(mac_src_dir)
+        _export_mac_json("source_only", False)
         print(f"\n=== macOS Verification Summary: {errors} error(s) ===")
         return 0 if errors == 0 else 1
 
+    binary_site_failures: Dict[Tuple[str, str], str] = {}
     if not args.dylib_only:
         stellaris_bin = args.stellaris_bin or discover_stellaris_bin()
         if not stellaris_bin or not os.path.isfile(stellaris_bin):
@@ -3745,10 +4223,12 @@ def main() -> int:
                     hook_ranges.append((rva, r_end, mod_name, name))
 
                     if not (aligned_ok and in_text and end_in_text):
+                        b_msg = f"aligned={aligned_ok} in_text={in_text and end_in_text}"
                         print(
                             f"    [FAIL] {kind:<10} {name:<32} 0x{rva:08x} "
-                            f"aligned={aligned_ok} in_text={in_text and end_in_text}"
+                            f"{b_msg}"
                         )
+                        binary_site_failures[(normalize_module_name(mod_name), name)] = b_msg
                         errors += 1
                         continue
 
@@ -3764,14 +4244,23 @@ def main() -> int:
                         f"insn0='{insn_desc}'"
                     )
                     if not ok:
+                        fail_parts: List[str] = []
                         if sig is None:
                             print("           missing expected signature byte array")
+                            fail_parts.append("missing expected signature byte array")
                         elif not sig_len_ok:
-                            print(f"           bad signature length {len(sig)}B (expected 12B for detour, 4N B for patch)")
+                            l_msg = f"bad signature length {len(sig)}B (expected 12B for detour, 4N B for patch)"
+                            print(f"           {l_msg}")
+                            fail_parts.append(l_msg)
                         elif not sig_match:
-                            print(f"           expected={sig.hex()} actual={actual[:len(sig)].hex()}")
+                            m_msg = f"expected={sig.hex()} actual={actual[:len(sig)].hex()}"
+                            print(f"           {m_msg}")
+                            fail_parts.append(m_msg)
                         if not insn_ok:
-                            print(f"           unsafe first stolen instruction: {insn_desc}")
+                            i_msg = f"unsafe first stolen instruction: {insn_desc}"
+                            print(f"           {i_msg}")
+                            fail_parts.append(i_msg)
+                        binary_site_failures[(normalize_module_name(mod_name), name)] = "; ".join(fail_parts)
                         errors += 1
 
             errors += validate_macos_site_count_floors(per_mod_counts, total_sites, quiet=False)
@@ -3784,7 +4273,7 @@ def main() -> int:
         errors += verify_macos_source_hook_contracts(src_files, quiet=False)
 
     if args.selftest_negative:
-        errors += run_macos_negative_selftests(src_files)
+        errors += run_macos_negative_selftests(src_files, abi_dir=abi_dir, repo_root=repo_root)
 
     # [3] Shell script strict LF + syntax checks
     print(f"\n=== [3] Shell Script Strict LF & Syntax Audit ({mt_root}) ===")
@@ -3836,6 +4325,12 @@ def main() -> int:
             except Exception as exc:
                 print(f"  [FAIL] Dylib Mach-O parse failed: {exc}")
                 errors += 1
+
+    _export_mac_json(
+        "dylib_only" if args.dylib_only else "target_binary",
+        (not args.dylib_only) and (errors == 0),
+        extra_bin_failures=binary_site_failures,
+    )
 
     print(f"\n=== macOS Verification Summary: {errors} error(s) ===")
     return 0 if errors == 0 else 1

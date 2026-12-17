@@ -1,0 +1,1704 @@
+#!/usr/bin/env python3
+"""
+End-to-end automated regression test suite for Phase 1.5 Dual-Track Verifiers
+(`mt/tools/test_phase15_verifiers.py`).
+
+Exercises `mts_clang_extractor` (Clang LibTooling AST + `clang::CFG` dataflow) AND
+`reconcile_verifiers.py` inside hermetic `tempfile.TemporaryDirectory()` workspaces
+using freestanding C++20 headers (100% self-contained across Windows x64 & macOS arm64,
+NEVER mutating repository files):
+
+  1. P1-01 Same-Name Local Constants (Paired + Order-Swapped `[A, B]` and `[B, A]`)
+  2. P1-02 Table Item Modified Before Call (3-Way Paired `const&`, unmodified copy,
+     mutated `expected_sig` / `sig_len`, unknown `external_mutate(&s)` -> `needs_review`
+     blocking `--enforce-mandatory`, plus macOS 5-arg range-for copy mutation)
+  3. P2-01 Loop Coverage (4-Way Paired on 2-Row Table: full loop, stride-2, short upper
+     bound, and unknown dynamic upper bound)
+  4. P2-02 Type-Cast & Alias Offsets on S6 Embedded Array Entry (`s6_gui_update_elements_entry`:
+     `named_decl`, `auto_decl`, `temporary_ctor`, `static_cast`, and cross-header `using` alias
+     at both `0x160u` valid and `0x168u` invalid, plus `CPdxArrayHeaderLayout` generated usages)
+  5. P2-03 Indirect Writes & Unknown Address Escape (`opt_mac_scheduler.cpp:649` pattern compiled
+     with `-target arm64-apple-macosx14.0.0`: `load()` + `store()` on `kWaitSlotStateOff = 0x80`,
+     `cb.mtx_lock(slot + kWaitSlotMutexOff)` -> `address_escape_unknown` / `needs_review`,
+     and pure read-only control)
+  6. Failure-Path Gates (missing `compile_commands.json`, missing `--clang-extractor` binary,
+     syntax-broken C++ TU naming the broken TU, and empty mandatory hook/patch record set)
+  7. Round-1 & Round-2 Selftest Chaining (`validate_abi.py`, `generate_sdk.py`, `diff_abi.py`,
+     `audit_raw_offsets.py`, `reconcile_verifiers.py`, and `abi_verifier_common.py` when present)
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+TOOLS_DIR = Path(__file__).resolve().parent
+MT_DIR = TOOLS_DIR.parent
+REPO_ROOT = MT_DIR.parent
+
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
+if str(MT_DIR) not in sys.path:
+    sys.path.insert(0, str(MT_DIR))
+
+import audit_raw_offsets  # type: ignore  # noqa: E402
+import validate_abi  # type: ignore  # noqa: E402
+
+
+FREESTANDING_STDINT_PRELUDE = """\
+#pragma once
+#if __has_include(<stdint.h>) && __has_include(<stddef.h>)
+#include <stdint.h>
+#include <stddef.h>
+#else
+using uint8_t   = unsigned char;
+using int8_t    = signed char;
+using uint16_t  = unsigned short;
+using int16_t   = signed short;
+using uint32_t  = unsigned int;
+using int32_t   = signed int;
+using uint64_t  = unsigned long long;
+using int64_t   = signed long long;
+using size_t    = decltype(sizeof(0));
+using uintptr_t = decltype(sizeof(0));
+using intptr_t  = decltype(static_cast<char*>(nullptr) - static_cast<char*>(nullptr));
+#endif
+"""
+
+MOCK_SDK_UNITS_H = """\
+#pragma once
+#include "mts_freestanding.h"
+
+namespace mts::sdk {
+
+class ByteOffset {
+public:
+    constexpr ByteOffset() noexcept = default;
+    explicit constexpr ByteOffset(size_t v) noexcept : value_(v) {}
+    [[nodiscard]] constexpr size_t bytes() const noexcept { return value_; }
+    [[nodiscard]] constexpr ByteOffset operator+(ByteOffset rhs) const noexcept {
+        return ByteOffset{value_ + rhs.value_};
+    }
+private:
+    size_t value_ = 0u;
+};
+
+class StrideBytes {
+public:
+    constexpr StrideBytes() noexcept = default;
+    explicit constexpr StrideBytes(size_t v) noexcept : value_(v) {}
+    [[nodiscard]] constexpr size_t bytes() const noexcept { return value_; }
+private:
+    size_t value_ = 0u;
+};
+
+class FuncRva {
+public:
+    constexpr FuncRva() noexcept = default;
+    explicit constexpr FuncRva(uint32_t v) noexcept : value_(v) {}
+    [[nodiscard]] constexpr uint32_t rva() const noexcept { return value_; }
+private:
+    uint32_t value_ = 0u;
+};
+
+class VtableSlot {
+public:
+    constexpr VtableSlot() noexcept = default;
+    explicit constexpr VtableSlot(uint32_t v) noexcept : value_(v) {}
+    [[nodiscard]] constexpr uint32_t slot() const noexcept { return value_; }
+private:
+    uint32_t value_ = 0u;
+};
+
+template <typename T>
+[[nodiscard]] inline T read_field(const void* base, ByteOffset off) noexcept {
+    T out{};
+    __builtin_memcpy(&out, static_cast<const uint8_t*>(base) + off.bytes(), sizeof(T));
+    return out;
+}
+
+} // namespace mts::sdk
+"""
+
+MOCK_SDK_ARRAY_VIEW_H = """\
+#pragma once
+#include "mts_sdk/units.h"
+
+namespace mts::sdk {
+
+template <typename ElemT, typename LayoutT>
+class PdxArrayConstView {
+public:
+    constexpr PdxArrayConstView() noexcept = default;
+
+    [[nodiscard]] static constexpr PdxArrayConstView from_raw(const void* array_base) noexcept {
+        if (array_base == nullptr) {
+            return PdxArrayConstView{nullptr};
+        }
+        return PdxArrayConstView{static_cast<const uint8_t*>(array_base)};
+    }
+
+    [[nodiscard]] static constexpr PdxArrayConstView from_embedded(
+        const void* owner_base,
+        ByteOffset  member_offset) noexcept
+    {
+        if (owner_base == nullptr) {
+            return PdxArrayConstView{nullptr};
+        }
+        return PdxArrayConstView{static_cast<const uint8_t*>(owner_base) + member_offset.bytes()};
+    }
+
+    [[nodiscard]] ElemT* data() const noexcept {
+        static_assert(LayoutT::kDataCanRead, "data must be readable");
+        const auto raw_ptr = read_field<typename LayoutT::DataValueType>(base_, LayoutT::kDataOffset);
+        return reinterpret_cast<ElemT*>(raw_ptr);
+    }
+
+    [[nodiscard]] int32_t capacity() const noexcept {
+        static_assert(LayoutT::kCapacityCanRead, "capacity must be readable");
+        return read_field<int32_t>(base_, LayoutT::kCapacityOffset);
+    }
+
+    [[nodiscard]] int32_t size() const noexcept {
+        static_assert(LayoutT::kSizeCanRead, "size must be readable");
+        return read_field<int32_t>(base_, LayoutT::kSizeOffset);
+    }
+
+private:
+    explicit constexpr PdxArrayConstView(const uint8_t* base) noexcept : base_(base) {}
+    const uint8_t* base_ = nullptr;
+};
+
+} // namespace mts::sdk
+"""
+
+MOCK_GENERATED_V462_LAYOUTS_H = """\
+// Generated by mt/tools/generate_sdk.py from mt/abi manifests. DO NOT EDIT.
+#pragma once
+#include "mts_sdk/units.h"
+
+namespace mts::sdk::gen::win64_v462_9281 {
+
+inline constexpr const char kTargetId[] = "win64_v462_9281";
+inline constexpr uint32_t kPeTimeDateStamp = 0x6b12a621u;
+inline constexpr uint32_t kPeSizeOfImage   = 0x03a68000u;
+
+struct CPdxArrayHeaderLayout {
+    static constexpr size_t kMinReadableSize   = 24u;
+    static constexpr size_t kKnownExactSize    = 24u;
+    static constexpr bool   kHasKnownExactSize = true;
+    static constexpr size_t kAlignment         = 8u;
+
+    static constexpr ::mts::sdk::ByteOffset kDataOffset{8u};
+    using DataValueType = uintptr_t;
+    static constexpr size_t kDataSize = 8u;
+    static constexpr bool kDataCanRead  = true;
+    static constexpr bool kDataCanWrite = false;
+
+    static constexpr ::mts::sdk::ByteOffset kCapacityOffset{16u};
+    using CapacityValueType = int32_t;
+    static constexpr size_t kCapacitySize = 4u;
+    static constexpr bool kCapacityCanRead  = true;
+    static constexpr bool kCapacityCanWrite = false;
+
+    static constexpr ::mts::sdk::ByteOffset kSizeOffset{20u};
+    using SizeValueType = int32_t;
+    static constexpr size_t kSizeSize = 4u;
+    static constexpr bool kSizeCanRead  = true;
+    static constexpr bool kSizeCanWrite = false;
+};
+
+} // namespace mts::sdk::gen::win64_v462_9281
+"""
+
+MOCK_MT_HOOK_DECLS_H = """\
+#pragma once
+#include "mts_freestanding.h"
+
+namespace mts {
+
+bool mts_install_detour(
+    const char*    name,
+    uintptr_t      target,
+    void*          detour_fn,
+    void**         out_orig_trampoline,
+    const uint8_t* expected_sig,
+    size_t         sig_len);
+
+bool mts_apply_code_patch(
+    const char*    name,
+    uintptr_t      target,
+    const uint8_t* expected_bytes,
+    const uint8_t* patch_bytes,
+    size_t         len);
+
+} // namespace mts
+
+using mts::mts_install_detour;
+using mts::mts_apply_code_patch;
+"""
+
+MOCK_MAC_HOOK_DECLS_H = """\
+#pragma once
+#include "mts_freestanding.h"
+
+namespace mts::mac {
+
+using MacInstallDetourFn = bool (*)(
+    const char* name,
+    uintptr_t target_addr,
+    const uint8_t expected_sig[12],
+    void* detour_fn,
+    void** out_orig_trampoline);
+
+using MacApplyPatchFn = bool (*)(
+    const char* name,
+    uintptr_t target_addr,
+    const uint8_t* expected_bytes,
+    const uint8_t* patch_bytes,
+    size_t byte_len);
+
+struct MacContext {
+    uintptr_t          exe_base;
+    MacInstallDetourFn install_detour;
+    MacApplyPatchFn    apply_patch;
+};
+
+} // namespace mts::mac
+"""
+
+DEFAULT_VALID_S6_CONTROL_CPP = """\
+#include "mt_hook_mock.h"
+#include "mts_sdk/array_view.h"
+#include "win64_v462_9281/layouts.g.h"
+
+namespace s6_fixture_ns {
+using V462PdxArrayLayout = ::mts::sdk::gen::win64_v462_9281::CPdxArrayHeaderLayout;
+template <typename ElemT>
+using V462PdxArrayConstView = ::mts::sdk::PdxArrayConstView<ElemT, V462PdxArrayLayout>;
+
+constexpr uint8_t kSigCollect12[12] = {
+    0x48, 0x89, 0x5c, 0x24, 0x08, 0x57, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8b
+};
+} // namespace s6_fixture_ns
+
+int32_t s6_carray_probe(const void* arr_ptr) {
+    const auto view = s6_fixture_ns::V462PdxArrayConstView<void*>::from_raw(arr_ptr);
+    if (view.data() == nullptr || view.capacity() <= 0) {
+        return 0;
+    }
+    return view.size();
+}
+
+void init_s6_control(uintptr_t exe_base, void* detour_fn, void** out_orig) {
+    mts_install_detour(
+        "S6Control_CollectRenderObjects",
+        exe_base + 0x01dcbca0u,
+        detour_fn,
+        out_orig,
+        s6_fixture_ns::kSigCollect12,
+        sizeof(s6_fixture_ns::kSigCollect12));
+}
+"""
+
+
+class Phase15TestFailure(AssertionError):
+    pass
+
+
+def fail(msg: str) -> None:
+    raise Phase15TestFailure(msg)
+
+
+def find_marker_line(source_text: str, marker: str) -> int:
+    for idx, ln in enumerate(source_text.splitlines(), start=1):
+        if marker in ln:
+            return idx
+    fail(f"Marker '{marker}' not found in synthetic C++ fixture source")
+    return -1
+
+
+def write_lf(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    normalized = content.replace("\r\n", "\n").replace("\r", "\n")
+    if not normalized.endswith("\n"):
+        normalized += "\n"
+    path.write_bytes(normalized.encode("utf-8"))
+
+
+class HermeticWorkspace:
+    """Self-contained temporary repo + compile_commands.json builder."""
+
+    def __init__(
+        self,
+        root: Path,
+        extractor_exe: Path,
+        resource_dir: Optional[Path] = None,
+    ) -> None:
+        self.root = root
+        self.extractor_exe = extractor_exe
+        self.resource_dir = resource_dir
+        self.abi_dir = root / "mt" / "abi"
+        self.src_dir = root / "mt" / "src"
+        self.sdk_inc_dir = root / "mt" / "sdk" / "include"
+        self.sdk_gen_dir = root / "mt" / "sdk" / "generated"
+
+        validate_abi.build_minimal_fixture_tree(self.abi_dir, self.src_dir)
+        # Remove placeholder .cpp files from build_minimal_fixture_tree that individual tests manage,
+        # keeping opt_s7m_colony.h as a header stub so candidate_consumers validation passes cleanly.
+        for rel_cleanup in ("v314/opt_v314_render.cpp", "macos/opt_mac_render.cpp", "opt_s7m_colony.cpp"):
+            p = self.src_dir / rel_cleanup
+            if p.is_file():
+                p.unlink()
+        write_lf(self.src_dir / "opt_s7m_colony.h", "#pragma once\n// synthetic pending candidate consumer\n")
+
+        write_lf(self.sdk_inc_dir / "mts_freestanding.h", FREESTANDING_STDINT_PRELUDE)
+        write_lf(self.sdk_inc_dir / "mts_sdk" / "units.h", MOCK_SDK_UNITS_H)
+        write_lf(self.sdk_inc_dir / "mts_sdk" / "array_view.h", MOCK_SDK_ARRAY_VIEW_H)
+        write_lf(self.sdk_gen_dir / "win64_v462_9281" / "layouts.g.h", MOCK_GENERATED_V462_LAYOUTS_H)
+        write_lf(self.src_dir / "mt_hook_mock.h", MOCK_MT_HOOK_DECLS_H)
+        write_lf(self.src_dir / "macos" / "mac_hook_mock.h", MOCK_MAC_HOOK_DECLS_H)
+        write_lf(self.src_dir / "opt_s6_render.cpp", DEFAULT_VALID_S6_CONTROL_CPP)
+
+    def write_source(self, rel_under_src: str, content: str) -> Path:
+        p = self.src_dir / rel_under_src
+        write_lf(p, content)
+        return p
+
+    def write_census_baseline(
+        self,
+        enforced_scopes: Optional[List[Dict[str, Any]]] = None,
+        deferred_typed_offsets: Optional[List[Dict[str, Any]]] = None,
+    ) -> Path:
+        scan_res = audit_raw_offsets.scan_codebase(self.root)
+        doc = audit_raw_offsets.build_baseline_document(
+            scan_res,
+            existing_enforced_scopes=enforced_scopes or [],
+            existing_deferred_typed_offsets=deferred_typed_offsets or [],
+        )
+        if deferred_typed_offsets is not None:
+            doc["deferred_typed_offsets"] = deferred_typed_offsets
+            # Sync per-file sdk_typed_unit_fingerprints to the approved deferred list!
+            for f_rel, f_entry in doc.get("files", {}).items():
+                approved_fps: Dict[str, int] = {}
+                for d_it in deferred_typed_offsets:
+                    if d_it.get("file") == f_rel:
+                        fp = str(d_it.get("fingerprint") or "")
+                        if fp:
+                            approved_fps[fp] = approved_fps.get(fp, 0) + 1
+                f_entry["sdk_typed_unit_fingerprints"] = approved_fps
+                f_entry["counts"]["sdk_typed_unit_defs"] = sum(approved_fps.values())
+        baseline_p = self.abi_dir / "census_baseline.json"
+        write_lf(baseline_p, json.dumps(doc, indent=2, sort_keys=True))
+        return baseline_p
+
+    def write_compile_commands(
+        self,
+        cpp_files: Sequence[Path],
+        target_triple: str = "x86_64-pc-windows-msvc",
+    ) -> Path:
+        entries: List[Dict[str, Any]] = []
+        for cpp in cpp_files:
+            args = [
+                "clang++",
+                "-std=c++20",
+                "-O2",
+                "-nostdlibinc",
+                "-target",
+                target_triple,
+                f"-I{self.sdk_inc_dir.as_posix()}",
+                f"-I{self.sdk_gen_dir.as_posix()}",
+                f"-I{self.src_dir.as_posix()}",
+                f"-I{(self.src_dir / 'macos').as_posix()}",
+                "-c",
+                cpp.as_posix(),
+            ]
+            entries.append(
+                {
+                    "directory": self.root.as_posix(),
+                    "file": cpp.as_posix(),
+                    "arguments": args,
+                }
+            )
+        cc_path = self.root / "build_cc" / "compile_commands.json"
+        write_lf(cc_path, json.dumps(entries, indent=2))
+        return cc_path
+
+    def run_extractor(self, cc_path: Path, json_out: Path) -> Tuple[subprocess.CompletedProcess[str], Dict[str, Any]]:
+        cmd = [
+            str(self.extractor_exe),
+            "--compile-commands",
+            str(cc_path),
+            "--repo-root",
+            str(self.root),
+            "--json-out",
+            str(json_out),
+        ]
+        if self.resource_dir is not None:
+            cmd.extend(["--resource-dir", str(self.resource_dir)])
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        doc: Dict[str, Any] = {}
+        if json_out.is_file():
+            try:
+                doc = json.loads(json_out.read_text(encoding="utf-8"))
+            except json.JSONDecodeError:
+                doc = {}
+        return proc, doc
+
+    def run_reconciler(
+        self,
+        cc_path: Path,
+        out_dir: Path,
+        platform: str = "win64",
+        targets: str = "win64_v462_9281",
+        min_site_floor: int = 1,
+        enforce_mandatory: bool = True,
+    ) -> Tuple[subprocess.CompletedProcess[str], Dict[str, Any]]:
+        cmd = [
+            sys.executable,
+            "-B",
+            str(TOOLS_DIR / "reconcile_verifiers.py"),
+            "--repo-root",
+            str(self.root),
+            "--platform",
+            platform,
+            "--targets",
+            targets,
+            "--min-site-floor",
+            str(min_site_floor),
+            "--compile-commands",
+            str(cc_path),
+            "--clang-extractor",
+            str(self.extractor_exe),
+            "--out-dir",
+            str(out_dir),
+        ]
+        if self.resource_dir is not None:
+            cmd.extend(["--resource-dir", str(self.resource_dir)])
+        if enforce_mandatory:
+            cmd.append("--enforce-mandatory")
+        else:
+            cmd.append("--no-enforce-mandatory")
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        diff_doc: Dict[str, Any] = {}
+        diff_p = out_dir / "reconciliation_diff.json"
+        if diff_p.is_file():
+            try:
+                diff_doc = json.loads(diff_p.read_text(encoding="utf-8"))
+            except json.JSONDecodeError:
+                diff_doc = {}
+        return proc, diff_doc
+
+
+def _get_site(doc: Dict[str, Any], site_name: str) -> Dict[str, Any]:
+    sites = doc.get("hook_patch_sites") or []
+    for s in sites:
+        if (s.get("site_name") or s.get("name")) == site_name:
+            return s
+    fail(f"Expected hook/patch site '{site_name}' not found in Clang AST report: {json.dumps(sites, indent=2)}")
+    return {}
+
+
+def _site_reported_lines(site: Dict[str, Any]) -> List[int]:
+    out: List[int] = []
+    for k in ("line", "call_line", "diagnostic_line", "len_line", "mutation_line"):
+        v = site.get(k)
+        if isinstance(v, int) and v not in out:
+            out.append(v)
+    return out
+
+
+# ============================================================================
+# 1. P1-01 Same-Name Local Constants (Paired + Order-Swapped)
+# ============================================================================
+
+def test_p1_01_same_name_local_constants(extractor_exe: Path, resource_dir: Optional[Path]) -> None:
+    print("=== [1/7] P1-01: Same-Name Local Constants (Paired + Order-Swapped [A,B] & [B,A]) ===")
+    fn_bad_a = (
+        "void install_func_a_bad(uintptr_t exe_base, void* fn, void** orig) {\n"
+        "    constexpr size_t kLen = 5u; // MARK:A_LEN\n"
+        '    mts_install_detour("P101_BadSiteA", exe_base + 0x002ee290u, fn, orig, kSigP101, kLen); // MARK:A_CALL\n'
+        "}\n"
+    )
+    fn_good_b = (
+        "void install_func_b_good(uintptr_t exe_base, void* fn, void** orig) {\n"
+        "    constexpr size_t kLen = 12u; // MARK:B_LEN\n"
+        '    mts_install_detour("P101_GoodSiteB", exe_base + 0x002ee320u, fn, orig, kSigP101, kLen); // MARK:B_CALL\n'
+        "}\n"
+    )
+    fn_good_a_ctrl = (
+        "void install_func_a_good(uintptr_t exe_base, void* fn, void** orig) {\n"
+        "    constexpr size_t kLen = 12u; // MARK:ACTRL_LEN\n"
+        '    mts_install_detour("P101_GoodSiteA", exe_base + 0x002ee290u, fn, orig, kSigP101, kLen); // MARK:ACTRL_CALL\n'
+        "}\n"
+    )
+    header_part = (
+        '#include "mt_hook_mock.h"\n'
+        "namespace {\n"
+        "constexpr uint8_t kSigP101[12] = {\n"
+        "    0x48, 0x89, 0x5c, 0x24, 0x10, 0x55, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55\n"
+        "};\n"
+        "} // namespace\n\n"
+    )
+
+    for order_label, body_text in (
+        ("order_A_then_B", header_part + fn_bad_a + "\n" + fn_good_b),
+        ("order_B_then_A", header_part + fn_good_b + "\n" + fn_bad_a),
+    ):
+        with tempfile.TemporaryDirectory(prefix=f"mts_p101_{order_label}_") as tmp:
+            ws = HermeticWorkspace(Path(tmp), extractor_exe, resource_dir)
+            s6_cpp = ws.src_dir / "opt_s6_render.cpp"
+            fix_cpp = ws.write_source("opt_p101_fixture.cpp", body_text)
+            ws.write_census_baseline()
+            cc = ws.write_compile_commands([s6_cpp, fix_cpp])
+
+            proc, doc = ws.run_extractor(cc, Path(tmp) / "clang_out.json")
+            if proc.returncode != 0:
+                fail(f"P1-01 ({order_label}) extractor unexpectedly failed TU parse (rc={proc.returncode}): {proc.stderr}")
+            if int(doc.get("compile_database", {}).get("failed_tus") or 0) != 0:
+                fail(f"P1-01 ({order_label}) had unexpected failed_tus != 0: {doc.get('compile_database')}")
+
+            ln_a_len = find_marker_line(body_text, "MARK:A_LEN")
+            ln_a_call = find_marker_line(body_text, "MARK:A_CALL")
+            ln_b_call = find_marker_line(body_text, "MARK:B_CALL")
+
+            site_b = _get_site(doc, "P101_GoodSiteB")
+            site_a = _get_site(doc, "P101_BadSiteA")
+
+            if site_b.get("status") != "verified":
+                fail(f"P1-01 ({order_label}): GoodSiteB should be 'verified', got {site_b}")
+            if ln_b_call not in _site_reported_lines(site_b):
+                fail(
+                    f"P1-01 ({order_label}): GoodSiteB expected call line {ln_b_call}, got {_site_reported_lines(site_b)}"
+                )
+
+            if site_a.get("status") != "failed":
+                fail(f"P1-01 ({order_label}): BadSiteA (kLen=5) should be 'failed', got {site_a}")
+            a_lines = _site_reported_lines(site_a)
+            if not any(ln in (ln_a_call, ln_a_len) for ln in a_lines):
+                fail(
+                    f"P1-01 ({order_label}): BadSiteA diagnostic line {a_lines} did not match "
+                    f"A's call/length lines ({ln_a_call}, {ln_a_len})"
+                )
+            if ln_b_call in a_lines:
+                fail(f"P1-01 ({order_label}): BadSiteA collided with Function B's line {ln_b_call}!")
+
+            rec_proc, diff_doc = ws.run_reconciler(cc, Path(tmp) / "reports", min_site_floor=2)
+            if rec_proc.returncode == 0:
+                fail(f"P1-01 ({order_label}): reconcile_verifiers.py --enforce-mandatory unexpectedly passed!")
+            if diff_doc.get("overall_status") != "failed":
+                fail(f"P1-01 ({order_label}): reconciliation_diff.json should report overall_status='failed'")
+
+    # Positive paired control: both functions declare `constexpr size_t kLen = 12u;` -> MUST PASS
+    with tempfile.TemporaryDirectory(prefix="mts_p101_positive_") as tmp:
+        ws = HermeticWorkspace(Path(tmp), extractor_exe, resource_dir)
+        s6_cpp = ws.src_dir / "opt_s6_render.cpp"
+        pos_src = header_part + fn_good_a_ctrl + "\n" + fn_good_b
+        fix_cpp = ws.write_source("opt_p101_fixture.cpp", pos_src)
+        ws.write_census_baseline()
+        cc = ws.write_compile_commands([s6_cpp, fix_cpp])
+        rec_proc, diff_doc = ws.run_reconciler(cc, Path(tmp) / "reports", min_site_floor=3)
+        if rec_proc.returncode != 0 or diff_doc.get("overall_status") != "passed":
+            fail(
+                f"P1-01 positive paired control unexpectedly failed (rc={rec_proc.returncode}):\n"
+                f"{rec_proc.stdout}\n{rec_proc.stderr}"
+            )
+
+    print("  [PASS] P1-01 verified in [A, B], swapped [B, A], and positive control with exact line numbers.")
+
+
+# ============================================================================
+# 2. P1-02 Table Item Modified Before Call (3-Way Paired + macOS 5-arg range-for)
+# ============================================================================
+
+def test_p1_02_table_item_modified_before_call(extractor_exe: Path, resource_dir: Optional[Path]) -> None:
+    print("=== [2/7] P1-02: Table Item Modified Before Call (3-Way Paired + macOS Range-For Copy) ===")
+    common_prefix = (
+        '#include "mt_hook_mock.h"\n'
+        "struct RefSpec {\n"
+        "    const char*    name;\n"
+        "    uint32_t       rva;\n"
+        "    const uint8_t* expected_sig;\n"
+        "    size_t         sig_len;\n"
+        "};\n"
+        "constexpr uint8_t kGoodSig12[12] = {\n"
+        "    0x48, 0x89, 0x5c, 0x24, 0x08, 0x57, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8b\n"
+        "};\n"
+        "constexpr uint8_t kWrongSig12[12] = {\n"
+        "    0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90\n"
+        "};\n"
+        "static constexpr RefSpec kTable[1] = {\n"
+        '    {"P102_TableSite", 0x002ee400u, kGoodSig12, sizeof(kGoodSig12)},\n'
+        "};\n"
+        "extern void external_mutate(RefSpec* s);\n\n"
+    )
+
+    cases: List[Tuple[str, str, str, bool]] = [
+        (
+            "pair1_const_ref",
+            common_prefix
+            + "void install_p102(uintptr_t exe_base, void* fn, void** orig) {\n"
+            + "    const RefSpec& s = kTable[0];\n"
+            + "    mts_install_detour(s.name, exe_base + s.rva, fn, orig, s.expected_sig, s.sig_len); // MARK:CALL\n"
+            + "}\n",
+            "verified",
+            True,
+        ),
+        (
+            "pair2_unmodified_copy",
+            common_prefix
+            + "void install_p102(uintptr_t exe_base, void* fn, void** orig) {\n"
+            + "    RefSpec s = kTable[0];\n"
+            + "    mts_install_detour(s.name, exe_base + s.rva, fn, orig, s.expected_sig, s.sig_len); // MARK:CALL\n"
+            + "}\n",
+            "verified",
+            True,
+        ),
+        (
+            "pair3a_mutated_sig_and_len",
+            common_prefix
+            + "void install_p102(uintptr_t exe_base, void* fn, void** orig) {\n"
+            + "    RefSpec s = kTable[0];\n"
+            + "    s.expected_sig = kWrongSig12; // MARK:MUT_SIG\n"
+            + "    s.sig_len = 5u; // MARK:MUT_LEN\n"
+            + "    mts_install_detour(s.name, exe_base + s.rva, fn, orig, s.expected_sig, s.sig_len); // MARK:CALL\n"
+            + "}\n",
+            "failed",
+            False,
+        ),
+        (
+            "pair3a_mutated_sig_only",
+            common_prefix
+            + "void install_p102(uintptr_t exe_base, void* fn, void** orig) {\n"
+            + "    RefSpec s = kTable[0];\n"
+            + "    s.expected_sig = kWrongSig12; // MARK:MUT_SIG\n"
+            + "    mts_install_detour(s.name, exe_base + s.rva, fn, orig, s.expected_sig, s.sig_len); // MARK:CALL\n"
+            + "}\n",
+            "failed",
+            False,
+        ),
+        (
+            "pair3b_unknown_external_mutate",
+            common_prefix
+            + "void install_p102(uintptr_t exe_base, void* fn, void** orig) {\n"
+            + "    RefSpec s = kTable[0];\n"
+            + "    external_mutate(&s); // MARK:MUT_EXT\n"
+            + "    mts_install_detour(s.name, exe_base + s.rva, fn, orig, s.expected_sig, s.sig_len); // MARK:CALL\n"
+            + "}\n",
+            "needs_review",
+            False,
+        ),
+    ]
+
+    for label, src_code, exp_status, exp_reconcile_pass in cases:
+        with tempfile.TemporaryDirectory(prefix=f"mts_p102_{label}_") as tmp:
+            ws = HermeticWorkspace(Path(tmp), extractor_exe, resource_dir)
+            s6_cpp = ws.src_dir / "opt_s6_render.cpp"
+            fix_cpp = ws.write_source("opt_p102_fixture.cpp", src_code)
+            ws.write_census_baseline()
+            cc = ws.write_compile_commands([s6_cpp, fix_cpp])
+
+            proc, doc = ws.run_extractor(cc, Path(tmp) / "clang_out.json")
+            if proc.returncode != 0 or int(doc.get("compile_database", {}).get("failed_tus") or 0) != 0:
+                fail(f"P1-02 ({label}): C++ TU failed to parse cleanly (rc={proc.returncode}): {proc.stderr}")
+
+            site = _get_site(doc, "P102_TableSite")
+            if site.get("status") != exp_status:
+                fail(f"P1-02 ({label}): expected status '{exp_status}', got {site}")
+
+            allowed_lines = [find_marker_line(src_code, "MARK:CALL")]
+            for opt_m in ("MARK:MUT_SIG", "MARK:MUT_LEN", "MARK:MUT_EXT"):
+                if opt_m in src_code:
+                    allowed_lines.append(find_marker_line(src_code, opt_m))
+            rep_lines = _site_reported_lines(site)
+            if not any(ln in allowed_lines for ln in rep_lines):
+                fail(f"P1-02 ({label}): reported lines {rep_lines} did not match {allowed_lines}")
+
+            rec_proc, diff_doc = ws.run_reconciler(cc, Path(tmp) / "reports", min_site_floor=2)
+            if exp_reconcile_pass and rec_proc.returncode != 0:
+                fail(f"P1-02 ({label}): reconciler unexpectedly failed: {rec_proc.stdout}\n{rec_proc.stderr}")
+            if not exp_reconcile_pass and rec_proc.returncode == 0:
+                fail(
+                    f"P1-02 ({label}): reconciler --enforce-mandatory unexpectedly PASSED on status='{exp_status}'!"
+                )
+
+    # macOS 5-arg range-for copy mutation (`opt_mac_popmod.cpp` pattern)
+    mac_prefix = (
+        '#include "mac_hook_mock.h"\n'
+        "namespace mts::mac {\n"
+        "constexpr uintptr_t kRvaReader0 = 0x002c5120u;\n"
+        "constexpr uint8_t kGoodArmSig12[12] = {\n"
+        "    0xFF, 0x83, 0x02, 0xD1, 0xFA, 0x67, 0x05, 0xA9, 0xF8, 0x5F, 0x06, 0xA9\n"
+        "};\n"
+        "constexpr uint8_t kWrongArmSig12[12] = {\n"
+        "    0x1F, 0x20, 0x03, 0xD5, 0x1F, 0x20, 0x03, 0xD5, 0x1F, 0x20, 0x03, 0xD5\n"
+        "};\n"
+        "struct ReaderSpec {\n"
+        "    const char*    name;\n"
+        "    uintptr_t      rva;\n"
+        "    const uint8_t* sig;\n"
+        "};\n"
+        "static constexpr ReaderSpec kReaders[1] = {\n"
+        '    {"MacPopMod_TooltipReader0", kRvaReader0, kGoodArmSig12},\n'
+        "};\n"
+    )
+    for mac_label, loop_body, exp_mac_status, exp_mac_pass in (
+        (
+            "mac_range_for_const_ref_ok",
+            "void init_mac_popmod(const MacContext& ctx, void* fn, void** orig) {\n"
+            "    for (const ReaderSpec& rs : kReaders) {\n"
+            "        ctx.install_detour(rs.name, ctx.exe_base + rs.rva, rs.sig, fn, orig); // MARK:MAC_CALL\n"
+            "    }\n"
+            "}\n}\n",
+            "verified",
+            True,
+        ),
+        (
+            "mac_range_for_copy_mutated",
+            "void init_mac_popmod(const MacContext& ctx, void* fn, void** orig) {\n"
+            "    for (ReaderSpec rs : kReaders) {\n"
+            "        rs.sig = kWrongArmSig12; // MARK:MAC_MUT\n"
+            "        ctx.install_detour(rs.name, ctx.exe_base + rs.rva, rs.sig, fn, orig); // MARK:MAC_CALL\n"
+            "    }\n"
+            "}\n}\n",
+            "failed",
+            False,
+        ),
+    ):
+        with tempfile.TemporaryDirectory(prefix=f"mts_p102_{mac_label}_") as tmp:
+            ws = HermeticWorkspace(Path(tmp), extractor_exe, resource_dir)
+            full_mac_src = mac_prefix + loop_body
+            mac_cpp = ws.write_source("macos/opt_mac_popmod.cpp", full_mac_src)
+            ws.write_census_baseline()
+            cc = ws.write_compile_commands([mac_cpp], target_triple="arm64-apple-macosx14.0.0")
+
+            proc, doc = ws.run_extractor(cc, Path(tmp) / "clang_mac.json")
+            if proc.returncode != 0 or int(doc.get("compile_database", {}).get("failed_tus") or 0) != 0:
+                fail(f"P1-02 ({mac_label}) failed arm64 AST parse (rc={proc.returncode}): {proc.stderr}")
+
+            site = _get_site(doc, "MacPopMod_TooltipReader0")
+            if site.get("status") != exp_mac_status:
+                fail(f"P1-02 ({mac_label}): expected '{exp_mac_status}', got {site}")
+
+            rec_proc, _ = ws.run_reconciler(
+                cc,
+                Path(tmp) / "reports_mac",
+                platform="macos-arm64",
+                targets="macos_arm64_v462_9281",
+                min_site_floor=1,
+            )
+            if exp_mac_pass and rec_proc.returncode != 0:
+                fail(f"P1-02 ({mac_label}) reconciler unexpectedly failed: {rec_proc.stderr}")
+            if not exp_mac_pass and rec_proc.returncode == 0:
+                fail(f"P1-02 ({mac_label}) reconciler unexpectedly passed on mutated range-for copy!")
+
+    print("  [PASS] P1-02 verified across all 3 Win64 pairs (const&, copy, mutated/escaped) + macOS range-for copy.")
+
+
+# ============================================================================
+# 3. P2-01 Loop Coverage (4-Way Paired on 2-Row Table)
+# ============================================================================
+
+def test_p2_01_loop_coverage(extractor_exe: Path, resource_dir: Optional[Path]) -> None:
+    print("=== [3/7] P2-01: Loop Coverage (4-Way Paired on 2-Row Table) ===")
+    tbl_prefix = (
+        '#include "mt_hook_mock.h"\n'
+        "struct LoopSpec {\n"
+        "    const char*    name;\n"
+        "    uint32_t       rva;\n"
+        "    const uint8_t* sig;\n"
+        "    size_t         len;\n"
+        "};\n"
+        "constexpr uint8_t kLoopSigA[12] = {\n"
+        "    0x48, 0x89, 0x5c, 0x24, 0x08, 0x57, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8b\n"
+        "};\n"
+        "constexpr uint8_t kLoopSigB[12] = {\n"
+        "    0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8b, 0xd9, 0x48, 0x83, 0xf9\n"
+        "};\n"
+        "static constexpr LoopSpec kTwoRowTable[2] = {\n"
+        '    {"P201_Row0", 0x002ee500u, kLoopSigA, 12u}, // MARK:ROW0\n'
+        '    {"P201_Row1", 0x002ee540u, kLoopSigB, 12u}, // MARK:ROW1\n'
+        "};\n"
+        "extern size_t get_dynamic_limit();\n\n"
+    )
+
+    loop_cases = [
+        (
+            "full_loop",
+            "for (size_t i = 0; i < 2; ++i)",
+            [0, 1],
+            [],
+            "verified",
+            True,
+        ),
+        (
+            "stride_2_loop",
+            "for (size_t i = 0; i < 2; i += 2)",
+            [0],
+            [1],
+            "failed",
+            False,
+        ),
+        (
+            "short_upper_bound",
+            "for (size_t i = 0; i < 1; ++i)",
+            [0],
+            [1],
+            "failed",
+            False,
+        ),
+        (
+            "unknown_dynamic_bound",
+            "const size_t dynamic_limit = get_dynamic_limit();\n    for (size_t i = 0; i < dynamic_limit; ++i)",
+            [],
+            [0, 1],
+            "needs_review",
+            False,
+        ),
+    ]
+
+    for label, for_hdr, exp_covered, exp_uncovered, exp_tbl_status, exp_pass in loop_cases:
+        src_code = (
+            tbl_prefix
+            + "void install_p201(uintptr_t exe_base, void* fn, void** orig) {\n"
+            + f"    {for_hdr} {{\n"
+            + "        const LoopSpec& s = kTwoRowTable[i];\n"
+            + "        mts_install_detour(s.name, exe_base + s.rva, fn, orig, s.sig, s.len); // MARK:LOOP_CALL\n"
+            + "    }\n"
+            + "}\n"
+        )
+        with tempfile.TemporaryDirectory(prefix=f"mts_p201_{label}_") as tmp:
+            ws = HermeticWorkspace(Path(tmp), extractor_exe, resource_dir)
+            s6_cpp = ws.src_dir / "opt_s6_render.cpp"
+            fix_cpp = ws.write_source("opt_p201_fixture.cpp", src_code)
+            ws.write_census_baseline()
+            cc = ws.write_compile_commands([s6_cpp, fix_cpp])
+
+            proc, doc = ws.run_extractor(cc, Path(tmp) / "clang_p201.json")
+            if proc.returncode != 0 or int(doc.get("compile_database", {}).get("failed_tus") or 0) != 0:
+                fail(f"P2-01 ({label}) failed AST parse (rc={proc.returncode}): {proc.stderr}")
+
+            tables = [
+                t
+                for t in (doc.get("table_declarations") or [])
+                if (t.get("table_name") or t.get("name")) == "kTwoRowTable"
+            ]
+            if len(tables) != 1:
+                fail(f"P2-01 ({label}): expected kTwoRowTable in table_declarations, got {doc.get('table_declarations')}")
+            tbl = tables[0]
+            got_cov = sorted(int(x) for x in (tbl.get("covered_rows") or []))
+            raw_uncov = tbl.get("uncovered_rows") or []
+            got_uncov = sorted(
+                int(x.get("row_index", x.get("index"))) if isinstance(x, dict) else int(x)
+                for x in raw_uncov
+            )
+
+            if got_cov != exp_covered:
+                fail(f"P2-01 ({label}): expected covered_rows={exp_covered}, got {got_cov} (table={tbl})")
+            if got_uncov != exp_uncovered:
+                fail(f"P2-01 ({label}): expected uncovered_rows={exp_uncovered}, got {got_uncov} (table={tbl})")
+            if label == "unknown_dynamic_bound" and tbl.get("status") != "needs_review":
+                fail(f"P2-01 ({label}): dynamic bound must have status='needs_review', got {tbl}")
+
+            row1_line = find_marker_line(src_code, "MARK:ROW1")
+            if 1 in exp_uncovered and label in ("stride_2_loop", "short_upper_bound"):
+                # Verify row 1's exact declaration line is carried in table metadata or uncovered diagnostic
+                found_row1_line = False
+                for u_item in raw_uncov:
+                    if isinstance(u_item, dict) and int(u_item.get("line") or 0) == row1_line:
+                        found_row1_line = True
+                for r_item in (tbl.get("rows") or []):
+                    if isinstance(r_item, dict) and int(r_item.get("row_index", r_item.get("index", -1))) == 1:
+                        if int(r_item.get("line") or 0) == row1_line:
+                            found_row1_line = True
+                for s_item in (doc.get("hook_patch_sites") or []):
+                    if (s_item.get("site_name") or s_item.get("name")) == "P201_Row1" and int(s_item.get("line") or 0) == row1_line:
+                        found_row1_line = True
+                if f":{row1_line}" in str(tbl.get("diagnostic") or ""):
+                    found_row1_line = True
+                if not found_row1_line:
+                    fail(
+                        f"P2-01 ({label}): missing exact row 1 line {row1_line} in table/site diagnostics: "
+                        f"table={tbl}, sites={doc.get('hook_patch_sites')}"
+                    )
+
+            rec_proc, diff_doc = ws.run_reconciler(cc, Path(tmp) / "reports", min_site_floor=2)
+            if exp_pass and rec_proc.returncode != 0:
+                fail(f"P2-01 ({label}): full loop reconciler unexpectedly failed: {rec_proc.stderr}")
+            if not exp_pass:
+                if rec_proc.returncode == 0:
+                    fail(f"P2-01 ({label}): reconciler --enforce-mandatory unexpectedly passed!")
+                if label in ("stride_2_loop", "short_upper_bound"):
+                    diff_text = json.dumps(diff_doc)
+                    if f"opt_p201_fixture.cpp:{row1_line}" not in diff_text:
+                        fail(
+                            f"P2-01 ({label}): expected opt_p201_fixture.cpp:{row1_line} in reconciliation_diff.json, "
+                            f"got {diff_doc.get('hook_patch_reconciliation', {}).get('discrepancies')}"
+                        )
+
+    print("  [PASS] P2-01 verified across full loop, stride-2, short upper bound, and dynamic upper bound.")
+
+
+# ============================================================================
+# 4. P2-02 Type-Cast & Alias Offsets on S6 Embedded Array Entry
+# ============================================================================
+
+def test_p2_02_typed_offsets_and_aliases(extractor_exe: Path, resource_dir: Optional[Path]) -> None:
+    print("=== [4/7] P2-02: Type-Cast & Alias Offsets on S6 Embedded Array Entry (0x160 vs 0x168) ===")
+    alias_hdr = (
+        "#pragma once\n"
+        '#include "mts_sdk/units.h"\n'
+        "namespace s6_alias_ns {\n"
+        "using MyByteOff = ::mts::sdk::ByteOffset;\n"
+        "} // namespace s6_alias_ns\n"
+    )
+
+    def _build_s6_source(offset_stmt_lines: str) -> str:
+        return (
+            '#include "mt_hook_mock.h"\n'
+            '#include "mts_sdk/array_view.h"\n'
+            '#include "win64_v462_9281/layouts.g.h"\n'
+            '#include "s6_alias.h"\n\n'
+            "namespace {\n"
+            "using V462PdxArrayLayout = ::mts::sdk::gen::win64_v462_9281::CPdxArrayHeaderLayout;\n"
+            "template <typename ElemT>\n"
+            "using V462PdxArrayConstView = ::mts::sdk::PdxArrayConstView<ElemT, V462PdxArrayLayout>;\n"
+            "constexpr uint8_t kSigS6Gui12[12] = {\n"
+            "    0x48, 0x89, 0x5c, 0x24, 0x08, 0x57, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8b\n"
+            "};\n"
+            "} // namespace\n\n"
+            "int32_t s6_carray_push_fast(const void* arr_ptr) {\n"
+            "    const auto arr_view = V462PdxArrayConstView<void*>::from_raw(arr_ptr);\n"
+            "    if (arr_view.size() < arr_view.capacity() && arr_view.data() != nullptr) {\n"
+            "        return arr_view.size();\n"
+            "    }\n"
+            "    return 0;\n"
+            "}\n\n"
+            'extern "C" void* s6_gui_update_elements_entry(void* gui_self) {\n'
+            "    if (!gui_self) return nullptr;\n"
+            f"{offset_stmt_lines}\n"
+            "    auto* const* const elems = elems_view.data();\n"
+            "    const int32_t count = elems_view.size();\n"
+            "    const int32_t cap = elems_view.capacity();\n"
+            "    if (!elems || count <= 0 || cap <= 0) return nullptr;\n"
+            "    return const_cast<uint8_t*>(elems[0]);\n"
+            "}\n\n"
+            "void init_opt_s6_render(uintptr_t exe_base, void* fn, void** orig) {\n"
+            '    mts_install_detour("S6R3b_GuiUpdateElements", exe_base + 0x01dcf98eu, fn, orig, kSigS6Gui12, 12u);\n'
+            "}\n"
+        )
+
+    forms_templates = [
+        (
+            "named_decl",
+            "    constexpr ::mts::sdk::ByteOffset kOff{{{HEX}u}}; // MARK:OFF_LINE\n"
+            "    const auto elems_view = V462PdxArrayConstView<uint8_t* const>::from_embedded(gui_self, kOff);",
+        ),
+        (
+            "auto_decl",
+            "    constexpr auto kOff = ::mts::sdk::ByteOffset{{{HEX}u}}; // MARK:OFF_LINE\n"
+            "    const auto elems_view = V462PdxArrayConstView<uint8_t* const>::from_embedded(gui_self, kOff);",
+        ),
+        (
+            "temporary_ctor",
+            "    const auto elems_view = V462PdxArrayConstView<uint8_t* const>::from_embedded(\n"
+            "        gui_self, ::mts::sdk::ByteOffset{{{HEX}u}}); // MARK:OFF_LINE",
+        ),
+        (
+            "static_cast",
+            "    const auto elems_view = V462PdxArrayConstView<uint8_t* const>::from_embedded(\n"
+            "        gui_self, static_cast<::mts::sdk::ByteOffset>({HEX}u)); // MARK:OFF_LINE",
+        ),
+        (
+            "cross_header_alias",
+            "    constexpr s6_alias_ns::MyByteOff kOff{{{HEX}u}}; // MARK:OFF_LINE\n"
+            "    const auto elems_view = V462PdxArrayConstView<uint8_t* const>::from_embedded(\n"
+            "        gui_self, kOff);",
+        ),
+        (
+            "cross_header_alias_static_cast",
+            "    const auto elems_view = V462PdxArrayConstView<uint8_t* const>::from_embedded(\n"
+            "        gui_self, static_cast<s6_alias_ns::MyByteOff>({HEX}u)); // MARK:OFF_LINE",
+        ),
+    ]
+
+    approved_deferred = [
+        {
+            "file": "mt/src/opt_s6_render.cpp",
+            "fingerprint": "sdk_unit:s6_gui_update_elements_entry:ByteOffset:kV462GuiElementsArrayOff=0x160",
+            "function": "s6_gui_update_elements_entry",
+            "hex_value": "0x160",
+            "int_value": 352,
+            "name": "kV462GuiElementsArrayOff",
+            "reason": "Deferred CGui.m_Elements embedded array member offset pending Phase 3 CGuiLayout migration",
+            "unit_type": "ByteOffset",
+        }
+    ]
+    enforced_s6 = [
+        {
+            "access": "any",
+            "file": "mt/src/opt_s6_render.cpp",
+            "forbid_raw_offsets": [8, 16, 20, 360, 372],
+            "function": "s6_gui_update_elements_entry",
+            "reason": "Phase 1 embedded CPdxArrayHeader read-only pilot (from_embedded +0x160)",
+        }
+    ]
+
+    for hex_str, exp_int, expect_pass in (("0x160", 352, True), ("0x168", 360, False)):
+        for form_name, tpl in forms_templates:
+            stmt = tpl.format(HEX=hex_str)
+            s6_src = _build_s6_source(stmt)
+            off_line = find_marker_line(s6_src, "MARK:OFF_LINE")
+
+            with tempfile.TemporaryDirectory(prefix=f"mts_p202_{form_name}_{hex_str}_") as tmp:
+                ws = HermeticWorkspace(Path(tmp), extractor_exe, resource_dir)
+                ws.write_source("s6_alias.h", alias_hdr)
+                s6_cpp = ws.write_source("opt_s6_render.cpp", s6_src)
+                colony_cpp = ws.write_source(
+                    "opt_s7m_colony.cpp",
+                    '#include "mt_hook_mock.h"\n'
+                    "constexpr uint8_t kColSig[12] = {0x48,0x89,0x5c,0x24,0x08,0x57,0x48,0x83,0xec,0x20,0x48,0x8b};\n"
+                    "void init_col(uintptr_t b, void* f, void** o) {\n"
+                    '    mts_install_detour("S7M_ColonyControl", b + 0x006a2570u, f, o, kColSig, 12u);\n'
+                    "}\n",
+                )
+                ws.write_census_baseline(
+                    enforced_scopes=enforced_s6,
+                    deferred_typed_offsets=approved_deferred,
+                )
+                cc = ws.write_compile_commands([s6_cpp, colony_cpp])
+
+                proc, doc = ws.run_extractor(cc, Path(tmp) / "clang_p202.json")
+                if proc.returncode != 0 or int(doc.get("compile_database", {}).get("failed_tus") or 0) != 0:
+                    fail(f"P2-02 ({form_name}, {hex_str}) failed AST parse: {proc.stderr}")
+
+                hw_list = doc.get("handwritten_sdk_offsets") or []
+                if len(hw_list) != 1:
+                    fail(
+                        f"P2-02 ({form_name}, {hex_str}): expected exactly 1 handwritten_sdk_offsets entry "
+                        f"(0 from CPdxArrayHeaderLayout), got {len(hw_list)}: {hw_list}"
+                    )
+                hw = hw_list[0]
+                if (hw.get("unit_type") or hw.get("unit")) != "ByteOffset":
+                    fail(f"P2-02 ({form_name}, {hex_str}): expected unit_type='ByteOffset', got {hw}")
+                if hw.get("int_value") != exp_int or str(hw.get("hex_value") or "").lower() != hex_str:
+                    fail(f"P2-02 ({form_name}, {hex_str}): expected {exp_int} ({hex_str}), got {hw}")
+                if int(hw.get("line") or 0) != off_line:
+                    fail(f"P2-02 ({form_name}, {hex_str}): expected line {off_line}, got {hw.get('line')} ({hw})")
+
+                # Generated CPdxArrayHeaderLayout constants must appear in sdk_layout_usages, NEVER handwritten!
+                usages = doc.get("sdk_layout_usages") or []
+                usages_blob = json.dumps(usages)
+                for req_k in ("Data", "Capacity", "Size"):
+                    if req_k.lower() not in usages_blob.lower():
+                        fail(
+                            f"P2-02 ({form_name}, {hex_str}): missing CPdxArrayHeaderLayout::{req_k} in "
+                            f"sdk_layout_usages: {usages}"
+                        )
+
+                rec_proc, diff_doc = ws.run_reconciler(cc, Path(tmp) / "reports", min_site_floor=2)
+                if expect_pass:
+                    if rec_proc.returncode != 0 or diff_doc.get("overall_status") != "passed":
+                        fail(
+                            f"P2-02 ({form_name}, {hex_str}) unexpectedly failed reconciliation:\n"
+                            f"{rec_proc.stdout}\n{rec_proc.stderr}"
+                        )
+                else:
+                    if rec_proc.returncode == 0 or diff_doc.get("overall_status") != "failed":
+                        fail(f"P2-02 ({form_name}, {hex_str}) wrong offset 0x168 unexpectedly PASSED reconciliation!")
+                    abi_discs = diff_doc.get("abi_and_sdk_offset_reconciliation", {}).get("discrepancies") or []
+                    expected_loc = f"mt/src/opt_s6_render.cpp:{off_line}"
+                    if not any(d.get("location") == expected_loc and str(d.get("disposition", "")).startswith("blocking_") for d in abi_discs):
+                        fail(
+                            f"P2-02 ({form_name}, {hex_str}): expected blocking diagnostic at {expected_loc}, "
+                            f"got {abi_discs}"
+                        )
+
+    print("  [PASS] P2-02 verified across all 4 C++ forms + cross-header alias at 0x160 (pass) and 0x168 (fail).")
+
+
+# ============================================================================
+# 5. P2-03 Indirect Writes & Unknown Address Escape (macOS arm64)
+# ============================================================================
+
+def test_p2_03_indirect_writes_and_address_escape(extractor_exe: Path, resource_dir: Optional[Path]) -> None:
+    print("=== [5/7] P2-03: Indirect Writes & Unknown Address Escape (-target arm64-apple-macosx14.0.0) ===")
+    mac_sched_src = (
+        '#include "mac_hook_mock.h"\n'
+        "namespace mts::mac {\n"
+        "struct MockAtomicU8 {\n"
+        "    uint8_t val;\n"
+        "    uint8_t load(int order = 0) const noexcept { (void)order; return val; }\n"
+        "    void store(uint8_t v, int order = 0) noexcept { (void)order; val = v; }\n"
+        "};\n"
+        "struct MacWakeSyncCallbacks {\n"
+        "    void (*mtx_lock)(void*);\n"
+        "    void (*mtx_unlock)(void*);\n"
+        "};\n"
+        "namespace mac_sched_off {\n"
+        "inline constexpr size_t kWaitSlotMutexOff    = 0x40u;\n"
+        "inline constexpr size_t kWaitSlotStateOff    = 0x80u;\n"
+        "inline constexpr size_t kReadOnlyControlOff  = 0xc0u;\n"
+        "} // namespace mac_sched_off\n\n"
+        "constexpr uint8_t kSchedSig12[12] = {\n"
+        "    0xFF, 0x83, 0x02, 0xD1, 0xFA, 0x67, 0x05, 0xA9, 0xF8, 0x5F, 0x06, 0xA9\n"
+        "};\n\n"
+        "bool wake_slot_repro(uint8_t* slot, const MacWakeSyncCallbacks& cb) noexcept {\n"
+        "    cb.mtx_lock(slot + mac_sched_off::kWaitSlotMutexOff); // MARK:ESCAPE_LOCK\n"
+        "    auto* state_ptr = reinterpret_cast<MockAtomicU8*>(slot + mac_sched_off::kWaitSlotStateOff); // MARK:STATE_DECL\n"
+        "    const uint8_t prev = state_ptr->load(); // MARK:STATE_LOAD\n"
+        "    state_ptr->store(2u); // MARK:STATE_STORE\n"
+        "    return prev == 1u;\n"
+        "}\n\n"
+        "uint8_t read_only_control(const uint8_t* slot) noexcept {\n"
+        "    const auto* ro = reinterpret_cast<const MockAtomicU8*>(slot + mac_sched_off::kReadOnlyControlOff); // MARK:RO_DECL\n"
+        "    return ro->load(); // MARK:RO_LOAD\n"
+        "}\n\n"
+        "void init_opt_mac_scheduler(const MacContext& ctx, void* fn, void** orig) {\n"
+        '    ctx.install_detour("MacSched_WakeWorker", ctx.exe_base + 0x001a4000u, kSchedSig12, fn, orig);\n'
+        "}\n"
+        "} // namespace mts::mac\n"
+    )
+
+    ln_escape = find_marker_line(mac_sched_src, "MARK:ESCAPE_LOCK")
+    ln_load = find_marker_line(mac_sched_src, "MARK:STATE_LOAD")
+    ln_store = find_marker_line(mac_sched_src, "MARK:STATE_STORE")
+    ln_ro_load = find_marker_line(mac_sched_src, "MARK:RO_LOAD")
+
+    with tempfile.TemporaryDirectory(prefix="mts_p203_mac_sched_") as tmp:
+        ws = HermeticWorkspace(Path(tmp), extractor_exe, resource_dir)
+        mac_cpp = ws.write_source("macos/opt_mac_scheduler.cpp", mac_sched_src)
+        ws.write_census_baseline()
+        cc = ws.write_compile_commands([mac_cpp], target_triple="arm64-apple-macosx14.0.0")
+
+        proc, doc = ws.run_extractor(cc, Path(tmp) / "clang_p203.json")
+        if proc.returncode != 0 or int(doc.get("compile_database", {}).get("failed_tus") or 0) != 0:
+            fail(f"P2-03 failed arm64 AST parse (rc={proc.returncode}): {proc.stderr}")
+
+        accesses = doc.get("raw_offset_accesses") or []
+
+        def _match_offset(items: Sequence[Dict[str, Any]], val: int, sym_sub: str) -> List[Dict[str, Any]]:
+            out = []
+            for it in items:
+                iv = it.get("int_value") if it.get("int_value") is not None else it.get("offset")
+                joined = json.dumps(it)
+                if iv == val or sym_sub in joined:
+                    out.append(it)
+            return out
+
+        state_accs = _match_offset(accesses, 0x80, "kWaitSlotStateOff")
+        state_reads = [a for a in state_accs if a.get("access") == "read"]
+        state_writes = [a for a in state_accs if a.get("access") == "write"]
+        if not state_reads or not state_writes:
+            fail(
+                f"P2-03: kWaitSlotStateOff (0x80) must record BOTH 'read' and 'write', got: {state_accs}"
+            )
+        read_lines = [int(a.get("use_line") or a.get("line") or 0) for a in state_reads]
+        write_lines = [int(a.get("use_line") or a.get("line") or 0) for a in state_writes]
+        if ln_load not in read_lines:
+            fail(f"P2-03: expected kWaitSlotStateOff 'read' at line {ln_load}, got {read_lines} ({state_reads})")
+        if ln_store not in write_lines:
+            fail(f"P2-03: expected kWaitSlotStateOff 'write' at line {ln_store}, got {write_lines} ({state_writes})")
+
+        mutex_accs = _match_offset(accesses, 0x40, "kWaitSlotMutexOff")
+        if not mutex_accs:
+            fail(f"P2-03: kWaitSlotMutexOff (0x40) missing from raw_offset_accesses: {accesses}")
+        if any(a.get("access") == "read" for a in mutex_accs):
+            fail(f"P2-03: kWaitSlotMutexOff passed to void* callback was misclassified as 'read': {mutex_accs}")
+        escape_hits = [
+            a
+            for a in mutex_accs
+            if a.get("access") == "address_escape_unknown"
+            and str(a.get("status") or "").lower() == "needs_review"
+            and int(a.get("use_line") or a.get("line") or 0) == ln_escape
+        ]
+        if not escape_hits:
+            fail(
+                f"P2-03: expected kWaitSlotMutexOff 'address_escape_unknown' + status='needs_review' "
+                f"at line {ln_escape}, got {mutex_accs}"
+            )
+
+        ro_accs = _match_offset(accesses, 0xC0, "kReadOnlyControlOff")
+        ro_kinds = {a.get("access") for a in ro_accs}
+        if ro_kinds != {"read"}:
+            fail(f"P2-03: pure read-only control should register ONLY {{'read'}}, got {ro_kinds} ({ro_accs})")
+        ro_lines = [int(a.get("use_line") or a.get("line") or 0) for a in ro_accs]
+        if ln_ro_load not in ro_lines:
+            fail(f"P2-03: expected read-only control 'read' at line {ln_ro_load}, got {ro_lines}")
+
+        # Verify that if wake_slot_repro is placed inside `enforced_scopes`, `address_escape_unknown` blocks mandatory gate
+        ws.write_census_baseline(
+            enforced_scopes=[
+                {
+                    "access": "any",
+                    "file": "mt/src/macos/opt_mac_scheduler.cpp",
+                    "forbid_raw_offsets": [64],
+                    "function": "wake_slot_repro",
+                    "reason": "Test enforced scope blocking on unknown pointer escape",
+                }
+            ]
+        )
+        rec_proc, _ = ws.run_reconciler(
+            cc,
+            Path(tmp) / "reports_mac_enforced",
+            platform="macos-arm64",
+            targets="macos_arm64_v462_9281",
+            min_site_floor=1,
+        )
+        if rec_proc.returncode == 0:
+            fail("P2-03: unknown address escape inside enforced_scopes unexpectedly passed reconciler!")
+
+    print("  [PASS] P2-03 verified: state_ptr read+write lines, mtx_lock address_escape_unknown, and RO control.")
+
+
+# ============================================================================
+# 6. Failure-Path Gates (Checklist Item 4)
+# ============================================================================
+
+def test_failure_path_gates(extractor_exe: Path, resource_dir: Optional[Path]) -> None:
+    print("=== [6/7] Failure-Path Gates: Missing CC, Missing Tool, Broken C++ TU & Empty Mandatory Set ===")
+    reconciler_py = TOOLS_DIR / "reconcile_verifiers.py"
+
+    with tempfile.TemporaryDirectory(prefix="mts_failgates_") as tmp:
+        tmp_p = Path(tmp)
+        ws = HermeticWorkspace(tmp_p / "ws", extractor_exe, resource_dir)
+        ws.write_census_baseline()
+        valid_cc = ws.write_compile_commands([ws.src_dir / "opt_s6_render.cpp"])
+
+        # Gate 6a: Missing compile_commands.json -> non-zero exit
+        missing_cc = tmp_p / "does_not_exist_compile_commands.json"
+        r_missing_cc = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                str(reconciler_py),
+                "--repo-root",
+                str(ws.root),
+                "--platform",
+                "win64",
+                "--compile-commands",
+                str(missing_cc),
+                "--clang-extractor",
+                str(extractor_exe),
+                "--out-dir",
+                str(tmp_p / "out_6a"),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if r_missing_cc.returncode == 0:
+            fail("Gate 6a: missing compile_commands.json unexpectedly returned exit code 0!")
+
+        # Gate 6b: Missing --clang-extractor binary -> non-zero exit
+        missing_tool = tmp_p / "nonexistent_mts_clang_extractor.exe"
+        r_missing_tool = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                str(reconciler_py),
+                "--repo-root",
+                str(ws.root),
+                "--platform",
+                "win64",
+                "--compile-commands",
+                str(valid_cc),
+                "--clang-extractor",
+                str(missing_tool),
+                "--out-dir",
+                str(tmp_p / "out_6b"),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if r_missing_tool.returncode == 0:
+            fail("Gate 6b: missing --clang-extractor binary unexpectedly returned exit code 0!")
+
+        # Gate 6c: Syntax-broken C++ TU -> non-zero exit naming the broken TU
+        ws_broken = HermeticWorkspace(tmp_p / "ws_broken", extractor_exe, resource_dir)
+        broken_cpp = ws_broken.write_source(
+            "opt_syntax_broken.cpp",
+            '#include "mt_hook_mock.h"\n'
+            "void broken_fn() {\n"
+            "    undeclared_identifier_xyz = 123 + ;\n"
+            "}\n",
+        )
+        ws_broken.write_census_baseline()
+        broken_cc = ws_broken.write_compile_commands([ws_broken.src_dir / "opt_s6_render.cpp", broken_cpp])
+        ext_proc, _ = ws_broken.run_extractor(broken_cc, tmp_p / "broken_ext.json")
+        if ext_proc.returncode == 0:
+            fail("Gate 6c: mts_clang_extractor unexpectedly returned 0 on syntax-broken C++ TU!")
+        rec_broken_proc, diff_broken = ws_broken.run_reconciler(broken_cc, tmp_p / "out_6c", min_site_floor=1)
+        if rec_broken_proc.returncode == 0:
+            fail("Gate 6c: reconcile_verifiers.py unexpectedly returned 0 on syntax-broken C++ TU!")
+        combined_broken_out = (
+            rec_broken_proc.stdout
+            + "\n"
+            + rec_broken_proc.stderr
+            + "\n"
+            + json.dumps(diff_broken)
+        )
+        if "opt_syntax_broken.cpp" not in combined_broken_out:
+            fail(f"Gate 6c: broken TU name 'opt_syntax_broken.cpp' missing from failure output:\n{combined_broken_out}")
+
+        # Gate 6d: Empty mandatory hook/patch record set -> non-zero exit
+        ws_empty = HermeticWorkspace(tmp_p / "ws_empty", extractor_exe, resource_dir)
+        empty_s6 = ws_empty.write_source(
+            "opt_s6_render.cpp",
+            '#include "mts_sdk/array_view.h"\n'
+            '#include "win64_v462_9281/layouts.g.h"\n'
+            "using V462PdxArrayLayout = ::mts::sdk::gen::win64_v462_9281::CPdxArrayHeaderLayout;\n"
+            "int no_hooks_installed_at_all() { return 0; }\n",
+        )
+        ws_empty.write_census_baseline()
+        empty_cc = ws_empty.write_compile_commands([empty_s6])
+        rec_empty_proc, _ = ws_empty.run_reconciler(empty_cc, tmp_p / "out_6d", min_site_floor=1)
+        if rec_empty_proc.returncode == 0:
+            fail("Gate 6d: empty mandatory hook/patch record set (0 sites) unexpectedly returned 0!")
+
+    print("  [PASS] All 4 fail-closed gates (missing CC, missing tool, broken TU, empty mandatory sites) verified.")
+
+
+# ============================================================================
+# 7. Round-1 & Round-2 Selftest Chaining
+# ============================================================================
+
+def test_round1_and_round2_selftests() -> None:
+    print("=== [7/7] Chaining Round-1 & Round-2 ABI / SDK / Offset / Reconciler Selftests ===")
+    scripts = [
+        "validate_abi.py",
+        "generate_sdk.py",
+        "diff_abi.py",
+        "audit_raw_offsets.py",
+        "reconcile_verifiers.py",
+    ]
+    if (TOOLS_DIR / "abi_verifier_common.py").is_file():
+        scripts.append("abi_verifier_common.py")
+
+    for script_name in scripts:
+        script_path = TOOLS_DIR / script_name
+        proc = subprocess.run(
+            [sys.executable, "-B", str(script_path), "--selftest"],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode != 0:
+            fail(
+                f"{script_name} --selftest failed (rc={proc.returncode}):\n"
+                f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+            )
+        print(f"  [PASS] {script_name} --selftest (rc=0)")
+
+
+# ============================================================================
+# 8. P1-02b macOS Helper Local-Variable Forwarding & Failure Report Persistence
+# ============================================================================
+
+def test_p1_02b_macos_helper_local_vars_and_report_persistence(
+    extractor_exe: Path,
+    resource_dir: Optional[Path],
+) -> None:
+    print("=== [8/8] P1-02b & P2-01: macOS Helper Local-Variable Idioms (4 Modules) & Report Persistence ===")
+
+    arm_sigs_hdr = (
+        '#include "mac_hook_mock.h"\n'
+        "namespace mts::mac {\n"
+        "constexpr uint8_t kArmSigA[12] = {\n"
+        "    0xFF, 0x83, 0x02, 0xD1, 0xFA, 0x67, 0x05, 0xA9, 0xF8, 0x5F, 0x06, 0xA9\n"
+        "};\n"
+        "constexpr uint8_t kArmSigB[12] = {\n"
+        "    0xFD, 0x7B, 0xBF, 0xA9, 0xFD, 0x03, 0x00, 0x91, 0xF3, 0x53, 0x01, 0xA9\n"
+        "};\n"
+        "constexpr uint8_t kArmSigWrong[12] = {\n"
+        "    0x1F, 0x20, 0x03, 0xD5, 0x1F, 0x20, 0x03, 0xD5, 0x1F, 0x20, 0x03, 0xD5\n"
+        "};\n"
+    )
+
+    # Positive multi-module macOS workspace covering ALL 4 production helper patterns simultaneously:
+    #   1) opt_mac_ai.cpp: lambda(const Spec& spec) + `const uintptr_t target = ctx.exe_base + spec.rva;`
+    #   2) opt_mac_daily_micro.cpp: lambda(size_t idx) + `const Spec& spec = kSpecs[idx]; const uintptr_t target = b + spec.rva;`
+    #   3) opt_mac_popmod.cpp: lambda(name, rva, sig, ...) + `const uintptr_t target = ctx.exe_base + rva;`
+    #      called BOTH directly with literals AND via `for (const ReaderSpec& rs : kReaders)`
+    #   4) opt_mac_scheduler.cpp: helper function + `const uintptr_t target_addr = g_sched.exe_base + rva;`
+    #      cross-reconciled against `kVerifyTable` including mutually-exclusive if/else branch calls
+    mac_ai_src = (
+        arm_sigs_hdr
+        + "struct MacAiHookSpec { const char* name; uintptr_t rva; const uint8_t* expected_sig; };\n"
+        + "static constexpr MacAiHookSpec kMacAiHookSpecs[2] = {\n"
+        + '    {"MacAi_BypassWeighted", 0x00110000u, kArmSigA},\n'
+        + '    {"MacAi_BypassHops",     0x00110400u, kArmSigB},\n'
+        + "};\n"
+        + "void init_mac_ai(const MacContext& ctx, void* fn1, void* fn2, void** o1, void** o2) {\n"
+        + "    auto install = [&](const MacAiHookSpec& spec, void* detour, void** orig) {\n"
+        + "        const uintptr_t target = ctx.exe_base + spec.rva;\n"
+        + "        if (ctx.install_detour) {\n"
+        + "            ctx.install_detour(spec.name, target, spec.expected_sig, detour, orig);\n"
+        + "        }\n"
+        + "    };\n"
+        + "    install(kMacAiHookSpecs[0], fn1, o1);\n"
+        + "    install(kMacAiHookSpecs[1], fn2, o2);\n"
+        + "}\n}\n"
+    )
+
+    mac_dm_src = (
+        arm_sigs_hdr
+        + "struct MacDmHookSpec { const char* name; uintptr_t rva; const uint8_t* expected_sig; };\n"
+        + "static constexpr MacDmHookSpec kMacDmSpecs[2] = {\n"
+        + '    {"MacDm_HasExplored", 0x00220000u, kArmSigA},\n'
+        + '    {"MacDm_AddExplored", 0x00220400u, kArmSigB},\n'
+        + "};\n"
+        + "void init_mac_dm(const MacContext& ctx, void* fn1, void* fn2, void** o1, void** o2) {\n"
+        + "    const uintptr_t b = ctx.exe_base;\n"
+        + "    auto try_hook = [&](size_t spec_idx, void* detour_fn, void** out_orig) -> bool {\n"
+        + "        const MacDmHookSpec& spec = kMacDmSpecs[spec_idx];\n"
+        + "        const uintptr_t target = b + spec.rva;\n"
+        + "        return ctx.install_detour(spec.name, target, spec.expected_sig, detour_fn, out_orig);\n"
+        + "    };\n"
+        + "    if (try_hook(1u, fn2, o2)) {\n"
+        + "        try_hook(0u, fn1, o1);\n"
+        + "    }\n"
+        + "}\n}\n"
+    )
+
+    mac_pm_src = (
+        arm_sigs_hdr
+        + "constexpr uintptr_t kRvaDirectLookup = 0x00330000u;\n"
+        + "constexpr uintptr_t kRvaReader0      = 0x00330400u;\n"
+        + "constexpr uintptr_t kRvaReader1      = 0x00330800u;\n"
+        + "struct ReaderSpec { const char* name; uintptr_t rva; const uint8_t* sig; };\n"
+        + "void init_mac_pm(const MacContext& ctx, void* fn, void** orig) {\n"
+        + "    auto try_hook = [&](const char* hname, uintptr_t rva, const uint8_t sig[12], void* detour, void** out_orig) {\n"
+        + "        const uintptr_t target = ctx.exe_base + rva;\n"
+        + "        return ctx.install_detour(hname, target, sig, detour, out_orig);\n"
+        + "    };\n"
+        + '    try_hook("MacPm_DirectLookup", kRvaDirectLookup, kArmSigA, fn, orig);\n'
+        + "    const ReaderSpec kReaders[2] = {\n"
+        + '        {"MacPm_Reader0", kRvaReader0, kArmSigA},\n'
+        + '        {"MacPm_Reader1", kRvaReader1, kArmSigB},\n'
+        + "    };\n"
+        + "    for (const ReaderSpec& rs : kReaders) {\n"
+        + "        try_hook(rs.name, rs.rva, rs.sig, fn, orig);\n"
+        + "    }\n"
+        + "}\n}\n"
+    )
+
+    mac_sched_src = (
+        arm_sigs_hdr
+        + "constexpr uintptr_t kRvaSchedCpu  = 0x00440000u;\n"
+        + "constexpr uintptr_t kRvaSchedSpin = 0x00440400u;\n"
+        + "struct MacSchedVerifyEntry { const char* name; uintptr_t rva; const uint8_t expected[12]; };\n"
+        + "static constexpr MacSchedVerifyEntry kVerifyTable[2] = {\n"
+        + '    {"MacSched_GetCpuCount",  kRvaSchedCpu,  {0xFF,0x83,0x02,0xD1,0xFA,0x67,0x05,0xA9,0xF8,0x5F,0x06,0xA9}},\n'
+        + '    {"MacSched_SpinWaitTask", kRvaSchedSpin, {0xFD,0x7B,0xBF,0xA9,0xFD,0x03,0x00,0x91,0xF3,0x53,0x01,0xA9}},\n'
+        + "};\n"
+        + "struct SchedGlobal { uintptr_t exe_base; MacInstallDetourFn install_detour; } g_sched;\n"
+        + "bool install_mac_sched_detour(const char* name, uintptr_t rva, const uint8_t expected_sig[12], void* fn, void** orig) {\n"
+        + "    const uintptr_t target_addr = g_sched.exe_base + rva;\n"
+        + "    return g_sched.install_detour(name, target_addr, expected_sig, fn, orig);\n"
+        + "}\n"
+        + "void init_mac_sched(bool real_macho, void* fn, void** orig) {\n"
+        + '    install_mac_sched_detour("MacSched_GetCpuCount", kRvaSchedCpu, kArmSigA, fn, orig);\n'
+        + "    if (real_macho) {\n"
+        + '        install_mac_sched_detour("MacSched_SpinWaitTask", kRvaSchedSpin, kArmSigB, fn, orig);\n'
+        + "    } else {\n"
+        + '        install_mac_sched_detour("MacSched_SpinWaitTask", kRvaSchedSpin, kArmSigB, fn, orig);\n'
+        + "    }\n"
+        + "}\n}\n"
+    )
+
+    with tempfile.TemporaryDirectory(prefix="mts_p102b_mac_helpers_") as tmp:
+        tmp_p = Path(tmp)
+        ws = HermeticWorkspace(tmp_p / "ws_pos", extractor_exe, resource_dir)
+        f_ai = ws.write_source("macos/opt_mac_ai.cpp", mac_ai_src)
+        f_dm = ws.write_source("macos/opt_mac_daily_micro.cpp", mac_dm_src)
+        f_pm = ws.write_source("macos/opt_mac_popmod.cpp", mac_pm_src)
+        f_sc = ws.write_source("macos/opt_mac_scheduler.cpp", mac_sched_src)
+        ws.write_census_baseline()
+        cc = ws.write_compile_commands([f_ai, f_dm, f_pm, f_sc], target_triple="arm64-apple-macosx14.0.0")
+
+        rec_proc, diff_doc = ws.run_reconciler(
+            cc,
+            tmp_p / "out_pos",
+            platform="macos-arm64",
+            targets="macos_arm64_v462_9281",
+            min_site_floor=9,
+        )
+        if rec_proc.returncode != 0 or diff_doc.get("overall_status") != "passed":
+            fail(
+                f"P1-02b positive 4-module macOS helper reconciliation failed (rc={rec_proc.returncode}):\n"
+                f"STDOUT:\n{rec_proc.stdout}\nSTDERR:\n{rec_proc.stderr}\nDIFF:\n{json.dumps(diff_doc, indent=2)}"
+            )
+        t_rec = diff_doc["hook_patch_reconciliation"]["per_target"]["macos_arm64_v462_9281"]
+        if t_rec.get("matched_count") != 9 or t_rec.get("legacy_verified") != 9 or t_rec.get("clang_verified") != 9:
+            fail(f"P1-02b expected 9/9 matched macOS sites across 4 helper idioms, got: {t_rec}")
+
+        # Paired Negative 1: Helper mutates local `target += 4u;` before install_detour -> MUST FAIL CLOSED
+        # AND persist all 5 diagnostic report files in --out-dir (P2-01)!
+        ws_neg1 = HermeticWorkspace(tmp_p / "ws_neg1", extractor_exe, resource_dir)
+        bad_pm_src = mac_pm_src.replace(
+            "const uintptr_t target = ctx.exe_base + rva;",
+            "uintptr_t target = ctx.exe_base + rva;\n        target += 4u; // MARK:BAD_TARGET_MUT",
+        )
+        f_bad_pm = ws_neg1.write_source("macos/opt_mac_popmod.cpp", bad_pm_src)
+        ws_neg1.write_census_baseline()
+        cc_neg1 = ws_neg1.write_compile_commands([f_bad_pm], target_triple="arm64-apple-macosx14.0.0")
+        out_neg1 = tmp_p / "out_neg1"
+        neg1_proc, neg1_diff = ws_neg1.run_reconciler(
+            cc_neg1,
+            out_neg1,
+            platform="macos-arm64",
+            targets="macos_arm64_v462_9281",
+            min_site_floor=3,
+        )
+        if neg1_proc.returncode == 0 or neg1_diff.get("overall_status") != "failed":
+            fail("P1-02b negative 1: mutated helper-local `target += 4u` unexpectedly passed!")
+        for req_report in (
+            "legacy_report.json",
+            "clang_ast_report.json",
+            "reconciliation_diff.json",
+            "binary_verification.json",
+            "reconciliation_summary.md",
+        ):
+            if not (out_neg1 / req_report).is_file():
+                fail(f"P2-01: failed reconciliation did not persist diagnostic artifact '{req_report}'!")
+
+        # Paired Negative 2: Helper copies struct parameter and mutates `copy.expected_sig = kArmSigWrong;` -> MUST FAIL CLOSED
+        ws_neg2 = HermeticWorkspace(tmp_p / "ws_neg2", extractor_exe, resource_dir)
+        bad_ai_src = mac_ai_src.replace(
+            "const uintptr_t target = ctx.exe_base + spec.rva;\n"
+            "        if (ctx.install_detour) {\n"
+            "            ctx.install_detour(spec.name, target, spec.expected_sig, detour, orig);\n"
+            "        }",
+            "MacAiHookSpec copy = spec;\n"
+            "        copy.expected_sig = kArmSigWrong;\n"
+            "        const uintptr_t target = ctx.exe_base + copy.rva;\n"
+            "        if (ctx.install_detour) {\n"
+            "            ctx.install_detour(copy.name, target, copy.expected_sig, detour, orig);\n"
+            "        }",
+        )
+        f_bad_ai = ws_neg2.write_source("macos/opt_mac_ai.cpp", bad_ai_src)
+        ws_neg2.write_census_baseline()
+        cc_neg2 = ws_neg2.write_compile_commands([f_bad_ai], target_triple="arm64-apple-macosx14.0.0")
+        neg2_proc, neg2_diff = ws_neg2.run_reconciler(
+            cc_neg2,
+            tmp_p / "out_neg2",
+            platform="macos-arm64",
+            targets="macos_arm64_v462_9281",
+            min_site_floor=2,
+        )
+        if neg2_proc.returncode == 0 or neg2_diff.get("overall_status") != "failed":
+            fail("P1-02b negative 2: helper-local struct copy mutation `copy.expected_sig = kArmSigWrong` unexpectedly passed!")
+
+        # Paired Negative 3 (P2-01): Early fatal error (missing compile_commands.json) STILL writes summary/diff to --out-dir!
+        out_fatal = tmp_p / "out_fatal"
+        fatal_proc = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                str(TOOLS_DIR / "reconcile_verifiers.py"),
+                "--repo-root",
+                str(REPO_ROOT),
+                "--platform",
+                "macos-arm64",
+                "--compile-commands",
+                str(tmp_p / "missing_compile_commands.json"),
+                "--clang-extractor",
+                str(extractor_exe),
+                "--out-dir",
+                str(out_fatal),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if fatal_proc.returncode == 0:
+            fail("P2-01 fatal error check unexpectedly returned 0!")
+        if not (out_fatal / "reconciliation_diff.json").is_file() or not (out_fatal / "reconciliation_summary.md").is_file():
+            fail("P2-01: fatal precondition failure did not write diagnostic reconciliation_diff.json / reconciliation_summary.md!")
+
+    print("  [PASS] All 4 macOS production helper idioms (9/9 sites), negative helper mutations, and failure report persistence verified.")
+
+
+def resolve_extractor_and_resource_dir(
+    cli_extractor: Optional[str],
+    cli_resource_dir: Optional[str],
+) -> Tuple[Path, Optional[Path]]:
+    raw_ext = cli_extractor or os.environ.get("MTS_CLANG_EXTRACTOR", "").strip()
+    if not raw_ext:
+        raise Phase15TestFailure(
+            "Missing required --clang-extractor <exe> (or MTS_CLANG_EXTRACTOR environment variable). "
+            "Failing closed."
+        )
+    ext_path = Path(raw_ext).resolve()
+    if not ext_path.is_file():
+        raise Phase15TestFailure(f"--clang-extractor binary not found: {ext_path}")
+
+    probe = subprocess.run([str(ext_path), "--print-version"], capture_output=True, text=True, check=False)
+    if probe.returncode != 0:
+        raise Phase15TestFailure(
+            f"--clang-extractor '{ext_path.name} --print-version' failed (rc={probe.returncode}): {probe.stderr}"
+        )
+
+    raw_res = cli_resource_dir or os.environ.get("MTS_CLANG_RESOURCE_DIR", "").strip()
+    if raw_res:
+        res_p = Path(raw_res).resolve()
+        if not res_p.is_dir():
+            raise Phase15TestFailure(f"--resource-dir directory does not exist: {res_p}")
+        return ext_path, res_p
+
+    llvm_env = os.environ.get("MTS_LLVM_DIR", "").strip()
+    if llvm_env:
+        cand = Path(llvm_env) / "lib" / "clang"
+        if cand.is_dir():
+            subdirs = sorted(p for p in cand.iterdir() if p.is_dir())
+            if subdirs:
+                return ext_path, subdirs[-1].resolve()
+
+    return ext_path, None
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    ap = argparse.ArgumentParser(
+        description="End-to-end Phase 1.5 regression suite for mts_clang_extractor & reconcile_verifiers.py"
+    )
+    ap.add_argument(
+        "--clang-extractor",
+        default=None,
+        help="Path to mts_clang_extractor executable (or set MTS_CLANG_EXTRACTOR; fails closed if missing)",
+    )
+    ap.add_argument(
+        "--resource-dir",
+        default=None,
+        help="Optional Clang builtin resource-dir override (or set MTS_CLANG_RESOURCE_DIR)",
+    )
+    args = ap.parse_args(argv)
+
+    try:
+        extractor_exe, resource_dir = resolve_extractor_and_resource_dir(
+            args.clang_extractor, args.resource_dir
+        )
+        test_p1_01_same_name_local_constants(extractor_exe, resource_dir)
+        test_p1_02_table_item_modified_before_call(extractor_exe, resource_dir)
+        test_p2_01_loop_coverage(extractor_exe, resource_dir)
+        test_p2_02_typed_offsets_and_aliases(extractor_exe, resource_dir)
+        test_p2_03_indirect_writes_and_address_escape(extractor_exe, resource_dir)
+        test_failure_path_gates(extractor_exe, resource_dir)
+        test_round1_and_round2_selftests()
+        test_p1_02b_macos_helper_local_vars_and_report_persistence(extractor_exe, resource_dir)
+        print("\n=== ALL 8 PHASE 1.5 DUAL-TRACK VERIFIER REGRESSION SUITES PASSED (0 failures) ===")
+        return 0
+    except Phase15TestFailure as exc:
+        print(f"\n[PHASE 1.5 SUITE FAILED] {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

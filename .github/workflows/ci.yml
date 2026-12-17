@@ -14,7 +14,7 @@ jobs:
   windows-x64:
     name: Windows x64 (16 top-level / 25 v4.6.2 submodules + 9 v3.14 modules, 35 suites)
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     permissions:
       contents: read
 
@@ -192,7 +192,70 @@ jobs:
             Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value ($summaryMd + "`n") -Encoding UTF8
           }
 
+      - name: Phase 1.5 pinned LLVM 22.1.8 Clang AST/CFG bootstrap, regression suite & dual-track reconciliation
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $llvmCacheDir = Join-Path $env:RUNNER_TEMP "llvm_sdk_cache_win64"
+          $extractorBuildDir = Join-Path $env:RUNNER_TEMP "clang_extractor_build_win64"
+          $reportsOutDir = Join-Path $env:RUNNER_TEMP "phase15_reports_win64"
+          New-Item -ItemType Directory -Force -Path $reportsOutDir | Out-Null
+
+          python mt/tools/bootstrap_llvm_sdk.py --selftest
+          if ($LASTEXITCODE -ne 0) { throw "bootstrap_llvm_sdk.py --selftest failed" }
+
+          python mt/tools/bootstrap_llvm_sdk.py `
+            --cache-dir $llvmCacheDir `
+            --build-dir $extractorBuildDir `
+            --json-summary (Join-Path $reportsOutDir "llvm_bootstrap_summary.json")
+          if ($LASTEXITCODE -ne 0) { throw "bootstrap_llvm_sdk.py build failed" }
+
+          $extractorExe = Get-ChildItem -LiteralPath $extractorBuildDir -Recurse -Filter "mts_clang_extractor.exe" -File |
+            Select-Object -First 1 -ExpandProperty FullName
+          if ([string]::IsNullOrWhiteSpace($extractorExe)) {
+            throw "Compiled mts_clang_extractor.exe not found under $extractorBuildDir"
+          }
+
+          python mt/tools/abi_verifier_common.py --selftest
+          $commonRc = $LASTEXITCODE
+
+          python mt/tools/reconcile_verifiers.py `
+            --platform win64 `
+            --compile-commands (Join-Path $PWD "build\cmake\windows-release\compile_commands.json") `
+            --clang-extractor $extractorExe `
+            --out-dir $reportsOutDir `
+            --win64-dll (Join-Path $PWD "build\cmake\windows-release\stage\version.dll") `
+            --enforce-mandatory
+          $reconcileRc = $LASTEXITCODE
+
+          $summaryFile = Join-Path $reportsOutDir "reconciliation_summary.md"
+          if ((-not [string]::IsNullOrWhiteSpace($env:GITHUB_STEP_SUMMARY)) -and (Test-Path -LiteralPath $summaryFile)) {
+            $recMd = Get-Content -LiteralPath $summaryFile -Raw
+            Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value ($recMd + "`n") -Encoding UTF8
+          }
+
+          $prevEap = $ErrorActionPreference
+          $ErrorActionPreference = 'Continue'
+          python mt/tools/test_phase15_verifiers.py --clang-extractor $extractorExe 2>&1 |
+            Tee-Object -FilePath (Join-Path $reportsOutDir "regression_suite.log")
+          $suiteRc = $LASTEXITCODE
+          $ErrorActionPreference = $prevEap
+
+          if ($commonRc -ne 0) { throw "abi_verifier_common.py --selftest failed (rc=$commonRc)" }
+          if ($reconcileRc -ne 0) { throw "reconcile_verifiers.py dual-track reconciliation failed (rc=$reconcileRc)" }
+          if ($suiteRc -ne 0) { throw "test_phase15_verifiers.py regression suite failed (rc=$suiteRc)" }
+
+      - name: Upload Phase 1.5 dual-track verifier reconciliation reports (Windows x64)
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: stellaris-sdk-phase15-reports-win64
+          path: ${{ runner.temp }}/phase15_reports_win64/*
+          if-no-files-found: warn
+          retention-days: 30
+
       - name: Upload release candidate artifact (reused verbatim for local live verification & release)
+        if: ${{ success() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: stellaris-mt-candidate-win64
@@ -208,7 +271,7 @@ jobs:
   macos-arm64:
     name: macOS arm64 Apple Silicon (6 modules, 75 verified sites, 6 suites)
     runs-on: macos-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     permissions:
       contents: read
 
@@ -352,7 +415,74 @@ jobs:
                   f.write(md + "\n")
           PY
 
+      - name: Phase 1.5 pinned LLVM 22.1.8 Clang AST/CFG bootstrap, regression suite & dual-track reconciliation
+        shell: bash
+        run: |
+          set -euo pipefail
+          LLVM_CACHE_DIR="${RUNNER_TEMP}/llvm_sdk_cache_macos_arm64"
+          EXTRACTOR_BUILD_DIR="${RUNNER_TEMP}/clang_extractor_build_macos_arm64"
+          REPORTS_OUT_DIR="${RUNNER_TEMP}/phase15_reports_macos_arm64"
+          mkdir -p "${REPORTS_OUT_DIR}"
+
+          python3 mt/tools/bootstrap_llvm_sdk.py --selftest
+          python3 mt/tools/bootstrap_llvm_sdk.py \
+            --cache-dir "${LLVM_CACHE_DIR}" \
+            --build-dir "${EXTRACTOR_BUILD_DIR}" \
+            --json-summary "${REPORTS_OUT_DIR}/llvm_bootstrap_summary.json"
+
+          EXTRACTOR_EXE="$(find "${EXTRACTOR_BUILD_DIR}" -type f -name "mts_clang_extractor" | head -n 1)"
+          if [[ -z "${EXTRACTOR_EXE}" || ! -x "${EXTRACTOR_EXE}" ]]; then
+            echo "[FAIL] Compiled mts_clang_extractor binary not found under ${EXTRACTOR_BUILD_DIR}" >&2
+            exit 1
+          fi
+
+          set +e
+          python3 mt/tools/abi_verifier_common.py --selftest
+          COMMON_RC=$?
+
+          python3 mt/tools/reconcile_verifiers.py \
+            --platform macos-arm64 \
+            --compile-commands "$PWD/build/cmake/macos-arm64-release/compile_commands.json" \
+            --clang-extractor "${EXTRACTOR_EXE}" \
+            --out-dir "${REPORTS_OUT_DIR}" \
+            --macos-dylib "$PWD/build/cmake/macos-arm64-release/stage/libstellaris_mt.dylib" \
+            --enforce-mandatory
+          RECONCILE_RC=$?
+
+          python3 mt/tools/test_phase15_verifiers.py --clang-extractor "${EXTRACTOR_EXE}" 2>&1 | \
+            tee "${REPORTS_OUT_DIR}/regression_suite.log"
+          SUITE_RC=${PIPESTATUS[0]}
+          set -e
+
+          if [[ -n "${GITHUB_STEP_SUMMARY:-}" && -f "${REPORTS_OUT_DIR}/reconciliation_summary.md" ]]; then
+            cat "${REPORTS_OUT_DIR}/reconciliation_summary.md" >> "${GITHUB_STEP_SUMMARY}"
+            echo "" >> "${GITHUB_STEP_SUMMARY}"
+          fi
+
+          if [[ "${COMMON_RC}" -ne 0 ]]; then
+            echo "[FAIL] abi_verifier_common.py --selftest failed (rc=${COMMON_RC})" >&2
+            exit "${COMMON_RC}"
+          fi
+          if [[ "${RECONCILE_RC}" -ne 0 ]]; then
+            echo "[FAIL] reconcile_verifiers.py dual-track reconciliation failed (rc=${RECONCILE_RC})" >&2
+            exit "${RECONCILE_RC}"
+          fi
+          if [[ "${SUITE_RC}" -ne 0 ]]; then
+            echo "[FAIL] test_phase15_verifiers.py regression suite failed (rc=${SUITE_RC})" >&2
+            exit "${SUITE_RC}"
+          fi
+
+      - name: Upload Phase 1.5 dual-track verifier reconciliation reports (macOS arm64)
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: stellaris-sdk-phase15-reports-macos-arm64
+          path: ${{ runner.temp }}/phase15_reports_macos_arm64/*
+          if-no-files-found: warn
+          retention-days: 30
+
       - name: Upload macOS arm64 release candidate artifact (v4.6.2 / 9281 ONLY)
+        if: ${{ success() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: stellaris-mt-candidate-macos-arm64
@@ -628,6 +758,7 @@ jobs:
             --report-macos-out "${OUT}/security-report-macos-arm64.json"
 
       - name: Upload sanitized CycloneDX SBOMs, build records & security reports
+        if: ${{ success() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: stellaris-mt-security-reports
@@ -640,6 +771,7 @@ jobs:
             ${{ runner.temp }}/security_reports_out/build-record-macos-arm64.json
           if-no-files-found: error
           retention-days: 30
+
   signpath-test-signing:
     name: SignPath Foundation Test-Signing & PE64 Byte-Equivalence Gate
     needs: [ windows-x64, defender-scan-win64, supply-chain-security ]
