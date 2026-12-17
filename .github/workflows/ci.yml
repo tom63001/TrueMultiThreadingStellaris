@@ -216,6 +216,11 @@ jobs:
             throw "Compiled mts_clang_extractor.exe not found under $extractorBuildDir"
           }
 
+          $prevEap = $ErrorActionPreference
+          $prevNativeEap = $PSNativeCommandUseErrorActionPreference
+          $ErrorActionPreference = 'Continue'
+          $PSNativeCommandUseErrorActionPreference = $false
+
           python mt/tools/abi_verifier_common.py --selftest
           $commonRc = $LASTEXITCODE
 
@@ -228,18 +233,18 @@ jobs:
             --enforce-mandatory
           $reconcileRc = $LASTEXITCODE
 
+          python mt/tools/test_phase15_verifiers.py --clang-extractor $extractorExe 2>&1 |
+            Tee-Object -FilePath (Join-Path $reportsOutDir "regression_suite.log")
+          $suiteRc = $LASTEXITCODE
+
+          $PSNativeCommandUseErrorActionPreference = $prevNativeEap
+          $ErrorActionPreference = $prevEap
+
           $summaryFile = Join-Path $reportsOutDir "reconciliation_summary.md"
           if ((-not [string]::IsNullOrWhiteSpace($env:GITHUB_STEP_SUMMARY)) -and (Test-Path -LiteralPath $summaryFile)) {
             $recMd = Get-Content -LiteralPath $summaryFile -Raw
             Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value ($recMd + "`n") -Encoding UTF8
           }
-
-          $prevEap = $ErrorActionPreference
-          $ErrorActionPreference = 'Continue'
-          python mt/tools/test_phase15_verifiers.py --clang-extractor $extractorExe 2>&1 |
-            Tee-Object -FilePath (Join-Path $reportsOutDir "regression_suite.log")
-          $suiteRc = $LASTEXITCODE
-          $ErrorActionPreference = $prevEap
 
           if ($commonRc -ne 0) { throw "abi_verifier_common.py --selftest failed (rc=$commonRc)" }
           if ($reconcileRc -ne 0) { throw "reconcile_verifiers.py dual-track reconciliation failed (rc=$reconcileRc)" }

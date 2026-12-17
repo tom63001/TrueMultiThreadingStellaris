@@ -12,6 +12,7 @@
 #include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/AST/Stmt.h"
 #include "clang/AST/Type.h"
+#include "clang/Analysis/Analyses/ExprMutationAnalyzer.h"
 #include "clang/Analysis/CFG.h"
 #include "clang/Basic/Diagnostic.h"
 #include "clang/Basic/SourceLocation.h"
@@ -943,12 +944,26 @@ struct RawOffsetAccessRecord {
   std::string Diagnostic;
 };
 
+struct EmaMutationHintRecord {
+  std::string TargetId;
+  std::string Module;
+  std::string File;
+  std::string Function;
+  std::string Symbol;
+  std::string Kind; // "var_mutation" | "pointee_mutation" | "base_member_mutation"
+  int DeclLine = 0;
+  int MutationLine = 0;
+  std::string MutationStmtClass;
+};
+
 struct GlobalReport {
   std::vector<HookPatchSiteRecord> HookPatchSites;
   std::vector<TableDeclarationRecord> TableDeclarations;
   std::vector<SdkLayoutUsageRecord> SdkLayoutUsages;
   std::vector<HandwrittenSdkOffsetRecord> HandwrittenSdkOffsets;
   std::vector<RawOffsetAccessRecord> RawOffsetAccesses;
+  int EmaAnalyzedFunctions = 0;
+  std::vector<EmaMutationHintRecord> EmaMutationHints;
 };
 
 // ============================================================================
@@ -1581,6 +1596,8 @@ struct BlockDataflowState {
   std::set<const clang::VarDecl *> MutatedVars;
   std::map<const clang::VarDecl *, PointsToSet> RefTargets;
   std::map<const clang::VarDecl *, PointsToSet> PtrTargets;
+  std::map<FieldTarget, PointsToSet> FieldRefTargets;
+  std::map<FieldTarget, PointsToSet> FieldPtrTargets;
   std::set<FieldTarget> AddressTakenTargets;
   std::set<const clang::VarDecl *> PoisonedBaseObjs;
   std::map<const clang::VarDecl *, int> PoisonedBaseLines;
@@ -1612,6 +1629,8 @@ struct BlockDataflowState {
            InitializedLocalVars == O.InitializedLocalVars &&
            MutatedVars == O.MutatedVars && RefTargets == O.RefTargets &&
            PtrTargets == O.PtrTargets &&
+           FieldRefTargets == O.FieldRefTargets &&
+           FieldPtrTargets == O.FieldPtrTargets &&
            AddressTakenTargets == O.AddressTakenTargets &&
            PoisonedBaseObjs == O.PoisonedBaseObjs &&
            PoisonedBaseLines == O.PoisonedBaseLines;
@@ -1731,6 +1750,24 @@ BlockDataflowState joinDataflowStates(const BlockDataflowState &A,
       Out.PtrTargets[VD] = BPts;
     } else {
       It->second.mergeFrom(BPts);
+    }
+  }
+
+  for (const auto &[FT, BFRef] : B.FieldRefTargets) {
+    auto It = Out.FieldRefTargets.find(FT);
+    if (It == Out.FieldRefTargets.end()) {
+      Out.FieldRefTargets[FT] = BFRef;
+    } else {
+      It->second.mergeFrom(BFRef);
+    }
+  }
+
+  for (const auto &[FT, BFPtr] : B.FieldPtrTargets) {
+    auto It = Out.FieldPtrTargets.find(FT);
+    if (It == Out.FieldPtrTargets.end()) {
+      Out.FieldPtrTargets[FT] = BFPtr;
+    } else {
+      It->second.mergeFrom(BFPtr);
     }
   }
 
@@ -3021,6 +3058,217 @@ public:
     return nullptr;
   }
 
+  const PointsToSet *
+  lookupFieldRefTargets(const FieldTarget &FT, const BlockDataflowState &State,
+                        const ParamBindingEnv *Env = nullptr) const {
+    if (!FT.BaseVar || !FT.Field)
+      return nullptr;
+    FieldTarget Key{FT.BaseVar->getCanonicalDecl(),
+                    FT.Field->getCanonicalDecl()};
+    auto It = State.FieldRefTargets.find(Key);
+    if (It != State.FieldRefTargets.end())
+      return &It->second;
+    if (!llvm::isa<clang::ParmVarDecl>(Key.BaseVar)) {
+      for (const ParamBindingEnv *CurEnv = Env; CurEnv;
+           CurEnv = CurEnv->ParentEnv) {
+        if (CurEnv->CallerState) {
+          auto CIt = CurEnv->CallerState->FieldRefTargets.find(Key);
+          if (CIt != CurEnv->CallerState->FieldRefTargets.end())
+            return &CIt->second;
+        }
+      }
+      if (const auto *OuterFD = llvm::dyn_cast_or_null<clang::FunctionDecl>(
+              Key.BaseVar->getDeclContext())) {
+        auto ExIt = FnExitStates.find(OuterFD);
+        if (ExIt != FnExitStates.end()) {
+          auto OIt = ExIt->second.FieldRefTargets.find(Key);
+          if (OIt != ExIt->second.FieldRefTargets.end())
+            return &OIt->second;
+        }
+      }
+    }
+    return nullptr;
+  }
+
+  const PointsToSet *
+  lookupFieldPtrTargets(const FieldTarget &FT, const BlockDataflowState &State,
+                        const ParamBindingEnv *Env = nullptr) const {
+    if (!FT.BaseVar || !FT.Field)
+      return nullptr;
+    FieldTarget Key{FT.BaseVar->getCanonicalDecl(),
+                    FT.Field->getCanonicalDecl()};
+    auto It = State.FieldPtrTargets.find(Key);
+    if (It != State.FieldPtrTargets.end())
+      return &It->second;
+    if (!llvm::isa<clang::ParmVarDecl>(Key.BaseVar)) {
+      for (const ParamBindingEnv *CurEnv = Env; CurEnv;
+           CurEnv = CurEnv->ParentEnv) {
+        if (CurEnv->CallerState) {
+          auto CIt = CurEnv->CallerState->FieldPtrTargets.find(Key);
+          if (CIt != CurEnv->CallerState->FieldPtrTargets.end())
+            return &CIt->second;
+        }
+      }
+      if (const auto *OuterFD = llvm::dyn_cast_or_null<clang::FunctionDecl>(
+              Key.BaseVar->getDeclContext())) {
+        auto ExIt = FnExitStates.find(OuterFD);
+        if (ExIt != FnExitStates.end()) {
+          auto OIt = ExIt->second.FieldPtrTargets.find(Key);
+          if (OIt != ExIt->second.FieldPtrTargets.end())
+            return &OIt->second;
+        }
+      }
+    }
+    return nullptr;
+  }
+
+  std::optional<PointsToSet> resolveInlineRecordMemberTargets(
+      const clang::Expr *BaseExpr, const clang::FieldDecl *FD, bool IsRefField,
+      const BlockDataflowState &State, int Depth,
+      const ParamBindingEnv *Env) const {
+    if (!BaseExpr || !FD || Depth > 8)
+      return std::nullopt;
+    const clang::Expr *BS = stripAllCasts(BaseExpr);
+    if (!BS)
+      return std::nullopt;
+
+    auto extractFromInitVec =
+        [&](const clang::RecordDecl *RD,
+            llvm::ArrayRef<const clang::Expr *> Inits)
+        -> std::optional<PointsToSet> {
+      if (!RD)
+        return std::nullopt;
+      RD = RD->getDefinition();
+      if (!RD)
+        return std::nullopt;
+      unsigned BaseOffset = 0;
+      if (const auto *CXXRD = llvm::dyn_cast<clang::CXXRecordDecl>(RD))
+        BaseOffset = CXXRD->getNumBases();
+      for (const clang::FieldDecl *CurF : RD->fields()) {
+        if (CurF->getCanonicalDecl() == FD->getCanonicalDecl()) {
+          unsigned Idx = BaseOffset + CurF->getFieldIndex();
+          if (Idx < Inits.size() && Inits[Idx]) {
+            return IsRefField ? resolveLValueTargets(Inits[Idx], State,
+                                                     Depth + 1, Env)
+                              : evalPointerTargets(Inits[Idx], State,
+                                                   Depth + 1, Env);
+          }
+          break;
+        }
+      }
+      return std::nullopt;
+    };
+
+    if (const auto *ILE = llvm::dyn_cast<clang::InitListExpr>(BS)) {
+      std::vector<const clang::Expr *> Inits;
+      Inits.reserve(ILE->getNumInits());
+      for (unsigned I = 0; I < ILE->getNumInits(); ++I)
+        Inits.push_back(ILE->getInit(I));
+      return extractFromInitVec(ILE->getType()->getAsRecordDecl(), Inits);
+    }
+    if (const auto *PLIE = llvm::dyn_cast<clang::CXXParenListInitExpr>(BS)) {
+      std::vector<const clang::Expr *> Inits;
+      for (const clang::Expr *IE : PLIE->getInitExprs())
+        Inits.push_back(IE);
+      return extractFromInitVec(PLIE->getType()->getAsRecordDecl(), Inits);
+    }
+    if (const auto *CXXC = llvm::dyn_cast<clang::CXXConstructExpr>(BS)) {
+      if (const clang::CXXConstructorDecl *CD = CXXC->getConstructor()) {
+        if (CD->isCopyOrMoveConstructor() && CXXC->getNumArgs() >= 1) {
+          return resolveInlineRecordMemberTargets(
+              CXXC->getArg(0), FD, IsRefField, State, Depth + 1, Env);
+        }
+        if (const auto *DefCD = llvm::dyn_cast_or_null<clang::CXXConstructorDecl>(
+                CD->getDefinition())) {
+          for (const clang::CXXCtorInitializer *CI : DefCD->inits()) {
+            const clang::FieldDecl *InitFD = CI->getMember();
+            if (!InitFD ||
+                InitFD->getCanonicalDecl() != FD->getCanonicalDecl() ||
+                !CI->getInit())
+              continue;
+            const clang::Expr *IE = stripAllCasts(CI->getInit());
+            if (const auto *DRE =
+                    llvm::dyn_cast_or_null<clang::DeclRefExpr>(IE)) {
+              if (const auto *PVD =
+                      llvm::dyn_cast<clang::ParmVarDecl>(DRE->getDecl())) {
+                unsigned PIdx = PVD->getFunctionScopeIndex();
+                if (PIdx < CXXC->getNumArgs()) {
+                  return IsRefField
+                             ? resolveLValueTargets(CXXC->getArg(PIdx), State,
+                                                    Depth + 1, Env)
+                             : evalPointerTargets(CXXC->getArg(PIdx), State,
+                                                  Depth + 1, Env);
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    return std::nullopt;
+  }
+
+  std::optional<PointsToSet>
+  resolveCallReturnedTargets(const clang::CallExpr *CE, bool ExpectRefReturn,
+                             const BlockDataflowState &State, int Depth,
+                             const ParamBindingEnv *Env) const {
+    if (!CE || Depth > 8)
+      return std::nullopt;
+    const clang::FunctionDecl *DirectCallee = CE->getDirectCallee();
+    if (!DirectCallee || !DirectCallee->doesThisDeclarationHaveABody() ||
+        !isUserSourceLoc(DirectCallee->getLocation()) ||
+        isSdkHeaderLoc(DirectCallee->getLocation())) {
+      return std::nullopt;
+    }
+    const clang::FunctionDecl *DefFD = DirectCallee->getDefinition()
+                                           ? DirectCallee->getDefinition()
+                                           : DirectCallee;
+    if (!DefFD || !DefFD->getBody())
+      return std::nullopt;
+    if (ExpectRefReturn && !DefFD->getReturnType()->isReferenceType())
+      return std::nullopt;
+    if (!ExpectRefReturn && !DefFD->getReturnType()->isPointerType())
+      return std::nullopt;
+
+    const bool IsOpCall = llvm::isa<clang::CXXOperatorCallExpr>(CE) &&
+                          llvm::isa<clang::CXXMethodDecl>(DefFD);
+    const unsigned ArgShift = IsOpCall ? 1u : 0u;
+
+    ParamBindingEnv CallEnv;
+    for (unsigned P = 0;
+         P < DefFD->getNumParams() && (P + ArgShift) < CE->getNumArgs(); ++P) {
+      CallEnv.ArgExprs[DefFD->getParamDecl(P)->getCanonicalDecl()] =
+          CE->getArg(P + ArgShift);
+    }
+    CallEnv.CallerState = &State;
+    CallEnv.ParentEnv = Env;
+
+    class ReturnCollector : public clang::RecursiveASTVisitor<ReturnCollector> {
+    public:
+      std::vector<const clang::Expr *> RetExprs;
+      bool TraverseLambdaExpr(clang::LambdaExpr *) { return true; }
+      bool VisitReturnStmt(clang::ReturnStmt *RS) {
+        if (RS && RS->getRetValue())
+          RetExprs.push_back(RS->getRetValue());
+        return true;
+      }
+    };
+    ReturnCollector RC;
+    RC.TraverseStmt(DefFD->getBody());
+    if (RC.RetExprs.empty())
+      return std::nullopt;
+
+    PointsToSet Merged;
+    for (const clang::Expr *RE : RC.RetExprs) {
+      PointsToSet Sub =
+          ExpectRefReturn
+              ? resolveLValueTargets(RE, State, Depth + 1, &CallEnv)
+              : evalPointerTargets(RE, State, Depth + 1, &CallEnv);
+      Merged.mergeFrom(Sub);
+    }
+    return Merged;
+  }
+
   PointsToSet resolveLValueTargets(const clang::Expr *LV,
                                    const BlockDataflowState &State,
                                    int Depth = 0,
@@ -3037,6 +3285,40 @@ public:
     }
 
     if (const auto *DRE = llvm::dyn_cast<clang::DeclRefExpr>(S)) {
+      if (const auto *BD = llvm::dyn_cast<clang::BindingDecl>(DRE->getDecl())) {
+        if (const clang::VarDecl *HV = BD->getHoldingVar()) {
+          const clang::VarDecl *HCanon = HV->getCanonicalDecl();
+          if (HV->getType()->isReferenceType()) {
+            if (const PointsToSet *Found = lookupRefTargets(HCanon, State, Env))
+              return *Found;
+            Out.Unknown = true;
+            return Out;
+          }
+          Out.addWholeVar(HCanon);
+          return Out;
+        }
+        if (const clang::Expr *BE = BD->getBinding()) {
+          PointsToSet BPts = resolveLValueTargets(BE, State, Depth + 1, Env);
+          if (!BPts.Unknown || !BPts.FieldTargets.empty())
+            return BPts;
+        }
+        if (const auto *DD =
+                llvm::dyn_cast_or_null<clang::VarDecl>(BD->getDecomposedDecl())) {
+          const clang::VarDecl *DCanon = DD->getCanonicalDecl();
+          if (DD->getType()->isReferenceType() && !State.RowVars.count(DCanon)) {
+            if (const PointsToSet *Found = lookupRefTargets(DCanon, State, Env)) {
+              for (const clang::VarDecl *T : Found->Targets)
+                Out.addWholeVar(T);
+              Out.Unknown = Found->Unknown;
+              return Out;
+            }
+            Out.Unknown = true;
+            return Out;
+          }
+          Out.addWholeVar(DCanon);
+          return Out;
+        }
+      }
       if (const auto *VD = llvm::dyn_cast<clang::VarDecl>(DRE->getDecl())) {
         const clang::VarDecl *Canon = VD->getCanonicalDecl();
         if (VD->getType()->isReferenceType() && !State.RowVars.count(Canon)) {
@@ -3044,6 +3326,18 @@ public:
             return *Found;
           if (VD->isInitCapture() && VD->getInit())
             return resolveLValueTargets(VD->getInit(), State, Depth + 1, Env);
+          if (const auto *PVD = llvm::dyn_cast<clang::ParmVarDecl>(VD)) {
+            if (Env && Env->CallerState && !State.MutatedVars.count(Canon) &&
+                !classifyHookStruct(
+                     PVD->getType().getNonReferenceType()->getAsRecordDecl())
+                     .has_value()) {
+              auto PIt = Env->ArgExprs.find(PVD->getCanonicalDecl());
+              if (PIt != Env->ArgExprs.end()) {
+                return resolveLValueTargets(PIt->second, *Env->CallerState,
+                                            Depth + 1, Env->ParentEnv);
+              }
+            }
+          }
         }
         Out.addWholeVar(Canon);
         return Out;
@@ -3079,32 +3373,78 @@ public:
       return evalPointerTargets(ASE->getBase(), State, Depth + 1, Env);
     }
 
-    if (const auto *OCE = llvm::dyn_cast<clang::CXXOperatorCallExpr>(S)) {
-      if ((OCE->getOperator() == clang::OO_Subscript ||
-           OCE->getOperator() == clang::OO_Star) &&
-          OCE->getNumArgs() >= 1) {
-        return resolveLValueTargets(OCE->getArg(0), State, Depth + 1, Env);
+    if (const auto *CE = llvm::dyn_cast<clang::CallExpr>(S)) {
+      if (auto RetPts =
+              resolveCallReturnedTargets(CE, /*ExpectRefReturn=*/true, State,
+                                         Depth + 1, Env)) {
+        return *RetPts;
+      }
+      if (const auto *OCE = llvm::dyn_cast<clang::CXXOperatorCallExpr>(CE)) {
+        if ((OCE->getOperator() == clang::OO_Subscript ||
+             OCE->getOperator() == clang::OO_Star) &&
+            OCE->getNumArgs() >= 1) {
+          return resolveLValueTargets(OCE->getArg(0), State, Depth + 1, Env);
+        }
       }
     }
 
     if (const auto *ME = llvm::dyn_cast<clang::MemberExpr>(S)) {
-      PointsToSet BasePts =
-          ME->isArrow()
-              ? evalPointerTargets(ME->getBase(), State, Depth + 1, Env)
-              : resolveLValueTargets(ME->getBase(), State, Depth + 1, Env);
       if (const auto *FD =
               llvm::dyn_cast<clang::FieldDecl>(ME->getMemberDecl())) {
+        if (FD->getType()->isReferenceType()) {
+          if (!ME->isArrow()) {
+            if (auto TempPts = resolveInlineRecordMemberTargets(
+                    ME->getBase(), FD, /*IsRefField=*/true, State, Depth + 1,
+                    Env)) {
+              return *TempPts;
+            }
+          }
+          PointsToSet BasePts =
+              ME->isArrow()
+                  ? evalPointerTargets(ME->getBase(), State, Depth + 1, Env)
+                  : resolveLValueTargets(ME->getBase(), State, Depth + 1, Env);
+          Out.Unknown = BasePts.Unknown;
+          if (BasePts.Targets.empty())
+            Out.Unknown = true;
+          for (const clang::VarDecl *ObjV : BasePts.Targets) {
+            if (const PointsToSet *Found = lookupFieldRefTargets(
+                    FieldTarget{ObjV, FD}, State, Env)) {
+              Out.mergeFrom(*Found);
+            } else {
+              Out.Unknown = true;
+            }
+          }
+          return Out;
+        }
+
+        PointsToSet BasePts =
+            ME->isArrow()
+                ? evalPointerTargets(ME->getBase(), State, Depth + 1, Env)
+                : resolveLValueTargets(ME->getBase(), State, Depth + 1, Env);
         Out.Unknown = BasePts.Unknown;
         for (const FieldTarget &FT : BasePts.FieldTargets)
           Out.addFieldVar(FT.BaseVar, FD);
         return Out;
       }
-      return BasePts;
+      return ME->isArrow()
+                 ? evalPointerTargets(ME->getBase(), State, Depth + 1, Env)
+                 : resolveLValueTargets(ME->getBase(), State, Depth + 1, Env);
     }
 
     if (const auto *BO = llvm::dyn_cast<clang::BinaryOperator>(S)) {
       if (BO->isAssignmentOp())
         return resolveLValueTargets(BO->getLHS(), State, Depth + 1, Env);
+      if (BO->getOpcode() == clang::BO_PtrMemD ||
+          BO->getOpcode() == clang::BO_PtrMemI) {
+        PointsToSet BasePts =
+            (BO->getOpcode() == clang::BO_PtrMemI)
+                ? evalPointerTargets(BO->getLHS(), State, Depth + 1, Env)
+                : resolveLValueTargets(BO->getLHS(), State, Depth + 1, Env);
+        Out.Unknown = BasePts.Unknown;
+        for (const clang::VarDecl *ObjV : BasePts.Targets)
+          Out.addWholeVar(ObjV);
+        return Out;
+      }
     }
 
     if (const auto *CO = llvm::dyn_cast<clang::ConditionalOperator>(S)) {
@@ -3149,6 +3489,10 @@ public:
     }
 
     if (const auto *DRE = llvm::dyn_cast<clang::DeclRefExpr>(S)) {
+      if (const auto *BD = llvm::dyn_cast<clang::BindingDecl>(DRE->getDecl())) {
+        if (const clang::Expr *BE = BD->getBinding())
+          return evalPointerTargets(BE, State, Depth + 1, Env);
+      }
       if (const auto *VD = llvm::dyn_cast<clang::VarDecl>(DRE->getDecl())) {
         const clang::VarDecl *Canon = VD->getCanonicalDecl();
         if (VD->getType()->isArrayType() || State.BufVars.count(Canon)) {
@@ -3207,6 +3551,37 @@ public:
         return evalPointerTargets(BO->getLHS(), State, Depth + 1, Env);
     }
 
+    if (const auto *ME = llvm::dyn_cast<clang::MemberExpr>(S)) {
+      if (const auto *FD =
+              llvm::dyn_cast<clang::FieldDecl>(ME->getMemberDecl())) {
+        if (FD->getType()->isPointerType()) {
+          if (!ME->isArrow()) {
+            if (auto TempPts = resolveInlineRecordMemberTargets(
+                    ME->getBase(), FD, /*IsRefField=*/false, State, Depth + 1,
+                    Env)) {
+              return *TempPts;
+            }
+          }
+          PointsToSet BasePts =
+              ME->isArrow()
+                  ? evalPointerTargets(ME->getBase(), State, Depth + 1, Env)
+                  : resolveLValueTargets(ME->getBase(), State, Depth + 1, Env);
+          Out.Unknown = BasePts.Unknown;
+          if (BasePts.Targets.empty())
+            Out.Unknown = true;
+          for (const clang::VarDecl *ObjV : BasePts.Targets) {
+            if (const PointsToSet *Found = lookupFieldPtrTargets(
+                    FieldTarget{ObjV, FD}, State, Env)) {
+              Out.mergeFrom(*Found);
+            } else {
+              Out.Unknown = true;
+            }
+          }
+          return Out;
+        }
+      }
+    }
+
     if (llvm::isa<clang::CXXNewExpr>(S))
       return Out;
 
@@ -3227,6 +3602,11 @@ public:
           return Out;
         }
       }
+      if (auto RetPts =
+              resolveCallReturnedTargets(CE, /*ExpectRefReturn=*/false, State,
+                                         Depth + 1, Env)) {
+        return *RetPts;
+      }
     }
 
     if (const auto *CO = llvm::dyn_cast<clang::ConditionalOperator>(S)) {
@@ -3243,6 +3623,128 @@ public:
     return Out;
   }
 
+  void recordAggregateMemberAliases(const clang::VarDecl *ObjCanon,
+                                    const clang::RecordDecl *RD,
+                                    const clang::Expr *InitExpr,
+                                    BlockDataflowState &State) const {
+    if (!ObjCanon || !RD || !InitExpr)
+      return;
+    ObjCanon = ObjCanon->getCanonicalDecl();
+    RD = RD->getDefinition();
+    if (!RD)
+      return;
+
+    const clang::Expr *S = stripAllCasts(InitExpr);
+    if (!S)
+      return;
+
+    auto bindFromInitVec = [&](llvm::ArrayRef<const clang::Expr *> Inits) {
+      unsigned BaseOffset = 0;
+      if (const auto *CXXRD = llvm::dyn_cast<clang::CXXRecordDecl>(RD))
+        BaseOffset = CXXRD->getNumBases();
+      for (const clang::FieldDecl *FD : RD->fields()) {
+        unsigned Idx = BaseOffset + FD->getFieldIndex();
+        if (Idx >= Inits.size() || !Inits[Idx])
+          continue;
+        const clang::FieldDecl *FCanon = FD->getCanonicalDecl();
+        if (FD->getType()->isReferenceType()) {
+          PointsToSet FPts = resolveLValueTargets(Inits[Idx], State);
+          State.FieldRefTargets[FieldTarget{ObjCanon, FCanon}] = FPts;
+          if (!FD->getType().getNonReferenceType().isConstQualified()) {
+            State.AddressTakenTargets.insert(FPts.FieldTargets.begin(),
+                                             FPts.FieldTargets.end());
+          }
+        } else if (FD->getType()->isPointerType()) {
+          PointsToSet PPts = evalPointerTargets(Inits[Idx], State);
+          State.FieldPtrTargets[FieldTarget{ObjCanon, FCanon}] = PPts;
+          if (!FD->getType()->getPointeeType().isConstQualified()) {
+            State.AddressTakenTargets.insert(PPts.FieldTargets.begin(),
+                                             PPts.FieldTargets.end());
+          }
+        }
+      }
+    };
+
+    if (const auto *ILE = llvm::dyn_cast<clang::InitListExpr>(S)) {
+      std::vector<const clang::Expr *> Inits;
+      Inits.reserve(ILE->getNumInits());
+      for (unsigned I = 0; I < ILE->getNumInits(); ++I)
+        Inits.push_back(ILE->getInit(I));
+      bindFromInitVec(Inits);
+      return;
+    }
+    if (const auto *PLIE = llvm::dyn_cast<clang::CXXParenListInitExpr>(S)) {
+      std::vector<const clang::Expr *> Inits;
+      for (const clang::Expr *IE : PLIE->getInitExprs())
+        Inits.push_back(IE);
+      bindFromInitVec(Inits);
+      return;
+    }
+    if (const auto *CXXC = llvm::dyn_cast<clang::CXXConstructExpr>(S)) {
+      const clang::CXXConstructorDecl *CD = CXXC->getConstructor();
+      if (!CD)
+        return;
+      if (CD->isCopyOrMoveConstructor() && CXXC->getNumArgs() >= 1) {
+        PointsToSet SrcPts = resolveLValueTargets(CXXC->getArg(0), State);
+        if (!SrcPts.Unknown && SrcPts.Targets.size() == 1) {
+          const clang::VarDecl *SrcCanon = *SrcPts.Targets.begin();
+          for (const clang::FieldDecl *FD : RD->fields()) {
+            const clang::FieldDecl *FCanon = FD->getCanonicalDecl();
+            FieldTarget SrcFT{SrcCanon, FCanon};
+            FieldTarget DstFT{ObjCanon, FCanon};
+            auto RIt = State.FieldRefTargets.find(SrcFT);
+            if (RIt != State.FieldRefTargets.end())
+              State.FieldRefTargets[DstFT] = RIt->second;
+            auto PIt = State.FieldPtrTargets.find(SrcFT);
+            if (PIt != State.FieldPtrTargets.end())
+              State.FieldPtrTargets[DstFT] = PIt->second;
+          }
+        } else {
+          recordAggregateMemberAliases(ObjCanon, RD, CXXC->getArg(0), State);
+        }
+        return;
+      }
+      if (const auto *DefCD = llvm::dyn_cast_or_null<clang::CXXConstructorDecl>(
+              CD->getDefinition())) {
+        for (const clang::CXXCtorInitializer *CI : DefCD->inits()) {
+          const clang::FieldDecl *FD = CI->getMember();
+          if (!FD || !CI->getInit())
+            continue;
+          const clang::FieldDecl *FCanon = FD->getCanonicalDecl();
+          const clang::Expr *IE = stripAllCasts(CI->getInit());
+          const clang::Expr *MappedArg = nullptr;
+          if (const auto *DRE = llvm::dyn_cast_or_null<clang::DeclRefExpr>(IE)) {
+            if (const auto *PVD =
+                    llvm::dyn_cast<clang::ParmVarDecl>(DRE->getDecl())) {
+              unsigned PIdx = PVD->getFunctionScopeIndex();
+              if (PIdx < CXXC->getNumArgs())
+                MappedArg = CXXC->getArg(PIdx);
+            }
+          }
+          if (FD->getType()->isReferenceType()) {
+            PointsToSet FPts;
+            if (MappedArg)
+              FPts = resolveLValueTargets(MappedArg, State);
+            else
+              FPts.Unknown = true;
+            State.FieldRefTargets[FieldTarget{ObjCanon, FCanon}] = FPts;
+            if (!FD->getType().getNonReferenceType().isConstQualified()) {
+              State.AddressTakenTargets.insert(FPts.FieldTargets.begin(),
+                                               FPts.FieldTargets.end());
+            }
+          } else if (FD->getType()->isPointerType() && MappedArg) {
+            PointsToSet PPts = evalPointerTargets(MappedArg, State);
+            State.FieldPtrTargets[FieldTarget{ObjCanon, FCanon}] = PPts;
+            if (!FD->getType()->getPointeeType().isConstQualified()) {
+              State.AddressTakenTargets.insert(PPts.FieldTargets.begin(),
+                                               PPts.FieldTargets.end());
+            }
+          }
+        }
+      }
+    }
+  }
+
   void scanAddressTakenInExpr(const clang::Stmt *Root,
                               BlockDataflowState &State) const {
     if (!Root)
@@ -3253,12 +3755,101 @@ public:
       BlockDataflowState &St;
       AddrScanner(const TuSemanticAnalyzer &S, BlockDataflowState &St)
           : Self(S), St(St) {}
-      bool TraverseLambdaExpr(clang::LambdaExpr *) { return true; }
+      bool TraverseLambdaExpr(clang::LambdaExpr *LE) {
+        if (LE) {
+          for (const clang::LambdaCapture &Cap : LE->captures()) {
+            if (!Cap.capturesVariable() ||
+                Cap.getCaptureKind() != clang::LCK_ByRef)
+              continue;
+            const auto *CVD =
+                llvm::dyn_cast_or_null<clang::VarDecl>(Cap.getCapturedVar());
+            if (!CVD || CVD->getType().getNonReferenceType().isConstQualified())
+              continue;
+            const clang::VarDecl *CCanon = CVD->getCanonicalDecl();
+            if (CVD->getType()->isReferenceType()) {
+              if (const PointsToSet *RP = Self.lookupRefTargets(CCanon, St)) {
+                St.AddressTakenTargets.insert(RP->FieldTargets.begin(),
+                                              RP->FieldTargets.end());
+              } else {
+                St.AddressTakenTargets.insert(FieldTarget{CCanon, nullptr});
+              }
+            } else {
+              St.AddressTakenTargets.insert(FieldTarget{CCanon, nullptr});
+            }
+          }
+        }
+        return true;
+      }
       bool VisitUnaryOperator(clang::UnaryOperator *UO) {
         if (UO->getOpcode() == clang::UO_AddrOf) {
           PointsToSet Pts = Self.resolveLValueTargets(UO->getSubExpr(), St);
           St.AddressTakenTargets.insert(Pts.FieldTargets.begin(),
                                         Pts.FieldTargets.end());
+        }
+        return true;
+      }
+      bool VisitInitListExpr(clang::InitListExpr *ILE) {
+        const clang::RecordDecl *RD =
+            ILE->getType()->getAsRecordDecl()
+                ? ILE->getType()->getAsRecordDecl()->getDefinition()
+                : nullptr;
+        if (!RD)
+          return true;
+        unsigned BaseOffset = 0;
+        if (const auto *CXXRD = llvm::dyn_cast<clang::CXXRecordDecl>(RD))
+          BaseOffset = CXXRD->getNumBases();
+        for (const clang::FieldDecl *FD : RD->fields()) {
+          unsigned Idx = BaseOffset + FD->getFieldIndex();
+          if (Idx >= ILE->getNumInits() || !ILE->getInit(Idx))
+            continue;
+          if (FD->getType()->isLValueReferenceType() &&
+              !FD->getType().getNonReferenceType().isConstQualified()) {
+            PointsToSet Pts = Self.resolveLValueTargets(ILE->getInit(Idx), St);
+            St.AddressTakenTargets.insert(Pts.FieldTargets.begin(),
+                                          Pts.FieldTargets.end());
+          }
+        }
+        return true;
+      }
+      bool VisitCXXParenListInitExpr(clang::CXXParenListInitExpr *PLIE) {
+        const clang::RecordDecl *RD =
+            PLIE->getType()->getAsRecordDecl()
+                ? PLIE->getType()->getAsRecordDecl()->getDefinition()
+                : nullptr;
+        if (!RD)
+          return true;
+        std::vector<const clang::Expr *> Inits;
+        for (const clang::Expr *IE : PLIE->getInitExprs())
+          Inits.push_back(IE);
+        unsigned BaseOffset = 0;
+        if (const auto *CXXRD = llvm::dyn_cast<clang::CXXRecordDecl>(RD))
+          BaseOffset = CXXRD->getNumBases();
+        for (const clang::FieldDecl *FD : RD->fields()) {
+          unsigned Idx = BaseOffset + FD->getFieldIndex();
+          if (Idx >= Inits.size() || !Inits[Idx])
+            continue;
+          if (FD->getType()->isLValueReferenceType() &&
+              !FD->getType().getNonReferenceType().isConstQualified()) {
+            PointsToSet Pts = Self.resolveLValueTargets(Inits[Idx], St);
+            St.AddressTakenTargets.insert(Pts.FieldTargets.begin(),
+                                          Pts.FieldTargets.end());
+          }
+        }
+        return true;
+      }
+      bool VisitCXXConstructExpr(clang::CXXConstructExpr *CCE) {
+        const clang::CXXConstructorDecl *CD = CCE->getConstructor();
+        if (!CD)
+          return true;
+        for (unsigned I = 0; I < CD->getNumParams() && I < CCE->getNumArgs();
+             ++I) {
+          clang::QualType PTy = CD->getParamDecl(I)->getType();
+          if (PTy->isLValueReferenceType() &&
+              !PTy.getNonReferenceType().isConstQualified()) {
+            PointsToSet Pts = Self.resolveLValueTargets(CCE->getArg(I), St);
+            St.AddressTakenTargets.insert(Pts.FieldTargets.begin(),
+                                          Pts.FieldTargets.end());
+          }
         }
         return true;
       }
@@ -3815,8 +4406,12 @@ public:
     llvm::SmallPtrSetImpl<const clang::VarDecl *> &SeenVars =
         ActiveVars ? *ActiveVars : LocalActive;
 
-    // 1. Check variable/parameter/reference in local CFG State BEFORE caller Env substitution!
+    // 1. Check variable/parameter/reference/binding in local CFG State BEFORE caller Env substitution!
     if (const auto *DRE = llvm::dyn_cast<clang::DeclRefExpr>(S)) {
+      if (const auto *BD = llvm::dyn_cast<clang::BindingDecl>(DRE->getDecl())) {
+        if (const clang::Expr *BE = BD->getBinding())
+          return evalRvaStateExpr(BE, State, ForLoops, Env, &SeenVars);
+      }
       if (const auto *OrigVD = llvm::dyn_cast<clang::VarDecl>(DRE->getDecl())) {
         const clang::VarDecl *VD = OrigVD;
         const clang::VarDecl *Canon = VD->getCanonicalDecl();
@@ -4599,6 +5194,8 @@ public:
           PointsToSet RefPts = resolveLValueTargets(CleanInit, State);
           State.RefTargets[Canon] = RefPts;
           if (!VD->getType().getNonReferenceType().isConstQualified()) {
+            State.AddressTakenTargets.insert(RefPts.FieldTargets.begin(),
+                                             RefPts.FieldTargets.end());
             for (const clang::VarDecl *T : RefPts.Targets) {
               if (Tables.count(T))
                 Tables[T].IsTableMutated = true;
@@ -4635,9 +5232,10 @@ public:
 
         scanAddressTakenInExpr(Init, State);
 
-        // 4b. Propagate or validate module-base provenance across struct copies / aggregate initializers
+        // 4b. Propagate or validate module-base provenance & reference/pointer member aliases across struct copies / aggregate initializers
         if (const clang::RecordDecl *VarRD =
                 VD->getType()->getAsRecordDecl()) {
+          recordAggregateMemberAliases(Canon, VarRD, Init, State);
           if (recordHasBaseField(VarRD)) {
             int PoisonLn = 0;
             if (!isExprCleanBaseStruct(Init, State, ForLoops, nullptr,
@@ -4670,68 +5268,82 @@ public:
         const clang::Expr *LHS = stripParensAndImplicit(BO->getLHS());
         if (RecordStmtStates)
           recordStmtStateTree(BO->getRHS(), State);
+        scanAddressTakenInExpr(BO->getLHS(), State);
         scanAddressTakenInExpr(BO->getRHS(), State);
 
-        // Case A: Field mutation `s.field = ...`, `r.field = ...`, `p->field = ...`, `(*p).field = ...`
+        // Case A: Non-reference value field mutation `s.field = ...`, `r.field = ...`, `p->field = ...`, `(*p).field = ...`
+        // (Reference-typed fields such as `struct H { U& x; }; h.x += 4` write through the reference alias and fall through to Case D!)
         if (const auto *ME = llvm::dyn_cast<clang::MemberExpr>(LHS)) {
           if (const auto *FD =
                   llvm::dyn_cast<clang::FieldDecl>(ME->getMemberDecl())) {
-            const bool IsBaseField = isBaseFieldName(FD->getName());
-            PointsToSet BasePts =
-                ME->isArrow() ? evalPointerTargets(ME->getBase(), State)
-                              : resolveLValueTargets(ME->getBase(), State);
+            if (!FD->getType()->isReferenceType()) {
+              const bool IsBaseField = isBaseFieldName(FD->getName());
+              PointsToSet BasePts =
+                  ME->isArrow() ? evalPointerTargets(ME->getBase(), State)
+                                : resolveLValueTargets(ME->getBase(), State);
 
-            if (IsBaseField) {
-              bool ValidPureBaseAssign = false;
-              if (BO->getOpcode() == clang::BO_Assign) {
-                RvaBindingState RhsSt =
-                    evalRvaStateExpr(BO->getRHS(), State, ForLoops);
-                ValidPureBaseAssign =
-                    (RhsSt.State == RvaBindingState::PureModuleBase);
+              if (FD->getType()->isPointerType() &&
+                  BO->getOpcode() == clang::BO_Assign && !BasePts.Unknown &&
+                  BasePts.Targets.size() == 1) {
+                State.FieldPtrTargets[FieldTarget{
+                    *BasePts.Targets.begin(), FD->getCanonicalDecl()}] =
+                    evalPointerTargets(BO->getRHS(), State);
               }
-              for (const clang::VarDecl *ObjCanon : BasePts.Targets) {
-                if (ValidPureBaseAssign && !BasePts.Unknown &&
-                    BasePts.Targets.size() == 1)
-                  State.unpoisonBaseObj(ObjCanon);
-                else
-                  State.poisonBaseObj(ObjCanon, Line);
-              }
-            }
 
-            if (!ME->isArrow()) {
-              if (auto TblSub = evalTableSubscriptRowBinding(
-                      ME->getBase(), State, ForLoops)) {
-                if (TblSub->TableDecl)
-                  Tables[TblSub->TableDecl].IsTableMutated = true;
-              }
-            }
-
-            for (const clang::VarDecl *ObjCanon : BasePts.Targets) {
-              if (Tables.count(ObjCanon))
-                Tables[ObjCanon].IsTableMutated = true;
-              ensureParamRowVarMaterialized(ObjCanon, State);
-              auto It = State.RowVars.find(ObjCanon);
-              if (It != State.RowVars.end() &&
-                  (It->second.TableDecl || It->second.FromParamDecl)) {
-                if (!BasePts.Unknown && BasePts.Targets.size() == 1) {
-                  applyRowFieldMutation(It->second, FD, BO->getOpcode(),
-                                        BO->getRHS(), State, ForLoops, Line);
-                } else {
-                  It->second.State = RowBindingState::UnknownMutatedOrEscaped;
-                  It->second.LastMutationLine = Line;
-                  It->second.EscapeReason =
-                      "ambiguous alias mutation on struct row field";
+              if (IsBaseField) {
+                bool ValidPureBaseAssign = false;
+                if (BO->getOpcode() == clang::BO_Assign) {
+                  RvaBindingState RhsSt =
+                      evalRvaStateExpr(BO->getRHS(), State, ForLoops);
+                  ValidPureBaseAssign =
+                      (RhsSt.State == RvaBindingState::PureModuleBase);
+                }
+                for (const clang::VarDecl *ObjCanon : BasePts.Targets) {
+                  if (ValidPureBaseAssign && !BasePts.Unknown &&
+                      BasePts.Targets.size() == 1)
+                    State.unpoisonBaseObj(ObjCanon);
+                  else
+                    State.poisonBaseObj(ObjCanon, Line);
                 }
               }
+
+              if (!ME->isArrow()) {
+                if (auto TblSub = evalTableSubscriptRowBinding(
+                        ME->getBase(), State, ForLoops)) {
+                  if (TblSub->TableDecl)
+                    Tables[TblSub->TableDecl].IsTableMutated = true;
+                }
+              }
+
+              for (const clang::VarDecl *ObjCanon : BasePts.Targets) {
+                if (Tables.count(ObjCanon))
+                  Tables[ObjCanon].IsTableMutated = true;
+                ensureParamRowVarMaterialized(ObjCanon, State);
+                auto It = State.RowVars.find(ObjCanon);
+                if (It != State.RowVars.end() &&
+                    (It->second.TableDecl || It->second.FromParamDecl)) {
+                  if (!BasePts.Unknown && BasePts.Targets.size() == 1) {
+                    applyRowFieldMutation(It->second, FD, BO->getOpcode(),
+                                          BO->getRHS(), State, ForLoops, Line);
+                  } else {
+                    It->second.State = RowBindingState::UnknownMutatedOrEscaped;
+                    It->second.LastMutationLine = Line;
+                    It->second.EscapeReason =
+                        "ambiguous alias mutation on struct row field";
+                  }
+                }
+              }
+              if (BasePts.Unknown) {
+                for (const FieldTarget &AT : State.AddressTakenTargets)
+                  invalidateOrMutateFieldTarget(
+                      AT, State, Line,
+                      "variable may be mutated through unknown struct pointer");
+              }
+              return;
             }
-            if (BasePts.Unknown) {
-              for (const FieldTarget &AT : State.AddressTakenTargets)
-                invalidateOrMutateFieldTarget(
-                    AT, State, Line,
-                    "variable may be mutated through unknown struct pointer");
-            }
+          } else {
+            return;
           }
-          return;
         }
 
         // Case B: Array element mutation `buf[i] = ...;` on a known local byte buffer
@@ -4874,32 +5486,35 @@ public:
     if (const auto *UO = llvm::dyn_cast<clang::UnaryOperator>(S)) {
       if (UO->isIncrementDecrementOp()) {
         const clang::Expr *Sub = stripParensAndImplicit(UO->getSubExpr());
+        scanAddressTakenInExpr(Sub, State);
         if (const auto *ME = llvm::dyn_cast<clang::MemberExpr>(Sub)) {
           if (const auto *FD =
                   llvm::dyn_cast<clang::FieldDecl>(ME->getMemberDecl())) {
-            const bool IsBaseField = isBaseFieldName(FD->getName());
-            PointsToSet BasePts =
-                ME->isArrow() ? evalPointerTargets(ME->getBase(), State)
-                              : resolveLValueTargets(ME->getBase(), State);
-            for (const clang::VarDecl *ObjCanon : BasePts.Targets) {
-              if (IsBaseField)
-                State.poisonBaseObj(ObjCanon, Line);
-              if (Tables.count(ObjCanon))
-                Tables[ObjCanon].IsTableMutated = true;
-              ensureParamRowVarMaterialized(ObjCanon, State);
-              auto It = State.RowVars.find(ObjCanon);
-              if (It != State.RowVars.end()) {
-                applyRowFieldMutation(It->second, FD, clang::BO_AddAssign,
-                                      nullptr, State, ForLoops, Line);
+            if (!FD->getType()->isReferenceType()) {
+              const bool IsBaseField = isBaseFieldName(FD->getName());
+              PointsToSet BasePts =
+                  ME->isArrow() ? evalPointerTargets(ME->getBase(), State)
+                                : resolveLValueTargets(ME->getBase(), State);
+              for (const clang::VarDecl *ObjCanon : BasePts.Targets) {
+                if (IsBaseField)
+                  State.poisonBaseObj(ObjCanon, Line);
+                if (Tables.count(ObjCanon))
+                  Tables[ObjCanon].IsTableMutated = true;
+                ensureParamRowVarMaterialized(ObjCanon, State);
+                auto It = State.RowVars.find(ObjCanon);
+                if (It != State.RowVars.end()) {
+                  applyRowFieldMutation(It->second, FD, clang::BO_AddAssign,
+                                        nullptr, State, ForLoops, Line);
+                }
               }
+              if (BasePts.Unknown) {
+                for (const FieldTarget &AT : State.AddressTakenTargets)
+                  invalidateOrMutateFieldTarget(
+                      AT, State, Line,
+                      "variable may be incremented through unknown pointer");
+              }
+              return;
             }
-            if (BasePts.Unknown) {
-              for (const FieldTarget &AT : State.AddressTakenTargets)
-                invalidateOrMutateFieldTarget(
-                    AT, State, Line,
-                    "variable may be incremented through unknown pointer");
-            }
-            return;
           }
         }
 
@@ -5398,6 +6013,10 @@ public:
       if (V && V->getDeclContext() != DefOp)
         CallerState.BufVars[V] = BufSt;
     }
+    for (const FieldTarget &AT : ExitState.AddressTakenTargets) {
+      if (AT.BaseVar && AT.BaseVar->getDeclContext() != DefOp)
+        CallerState.AddressTakenTargets.insert(AT);
+    }
   }
 
   void runFunctionCfgDataflow(const clang::FunctionDecl *FD) {
@@ -5581,6 +6200,14 @@ public:
             : ForLoops;
 
     const clang::Expr *S = stripAllCasts(E);
+    if (!S)
+      return std::nullopt;
+    if (const auto *BDRE = llvm::dyn_cast<clang::DeclRefExpr>(S)) {
+      if (const auto *BD = llvm::dyn_cast<clang::BindingDecl>(BDRE->getDecl())) {
+        if (const clang::Expr *BE = BD->getBinding())
+          S = stripAllCasts(BE);
+      }
+    }
     if (!S)
       return std::nullopt;
 
@@ -7042,6 +7669,142 @@ public:
 
       Report.TableDeclarations.push_back(Tbl.Record);
     }
+
+    // Parallel observational LLVM ExprMutationAnalyzer probe on hook/patch
+    // installer & helper functions (strictly non-gating; recorded separately
+    // under `llvm_probes.ema_mutation_hints` per Phase 1.5 design).
+    std::set<const clang::FunctionDecl *> EmaCandidateFns;
+    for (const auto &DS : DirectSinks) {
+      if (DS.OwnerFn && DS.OwnerFn->getBody())
+        EmaCandidateFns.insert(DS.OwnerFn);
+    }
+    if (!HelperSinkMap.empty()) {
+      class HelperCallerCollector
+          : public clang::RecursiveASTVisitor<HelperCallerCollector> {
+      public:
+        const clang::FunctionDecl *CurFn;
+        const std::map<const clang::FunctionDecl *, std::vector<size_t>> &HMap;
+        std::set<const clang::FunctionDecl *> &OutFns;
+        HelperCallerCollector(
+            const clang::FunctionDecl *F,
+            const std::map<const clang::FunctionDecl *, std::vector<size_t>>
+                &HM,
+            std::set<const clang::FunctionDecl *> &OF)
+            : CurFn(F), HMap(HM), OutFns(OF) {}
+        bool TraverseLambdaExpr(clang::LambdaExpr *) { return true; }
+        bool VisitCallExpr(clang::CallExpr *CE) {
+          if (const clang::FunctionDecl *Callee = CE->getDirectCallee()) {
+            if (HMap.count(Callee) && CurFn && CurFn->getBody())
+              OutFns.insert(CurFn);
+          }
+          return true;
+        }
+      };
+      for (const clang::FunctionDecl *FD : Functions) {
+        HelperCallerCollector HCC(FD, HelperSinkMap, EmaCandidateFns);
+        HCC.TraverseStmt(FD->getBody());
+      }
+    }
+
+    for (const clang::FunctionDecl *FD : EmaCandidateFns) {
+      if (!FD || !FD->getBody())
+        continue;
+      ++Report.EmaAnalyzedFunctions;
+      const std::string FnName = getEnclosingNamedFunction(FD);
+      const LocInfo FnLoc = getLocInfo(FD->getLocation());
+      clang::ExprMutationAnalyzer EMA(*FD->getBody(), Ctx);
+
+      class LocalAndMemberCollector
+          : public clang::RecursiveASTVisitor<LocalAndMemberCollector> {
+      public:
+        const clang::FunctionDecl *Owner;
+        std::vector<const clang::VarDecl *> Vars;
+        std::vector<const clang::MemberExpr *> BaseMembers;
+        explicit LocalAndMemberCollector(const clang::FunctionDecl *F)
+            : Owner(F) {}
+        bool TraverseLambdaExpr(clang::LambdaExpr *) { return true; }
+        bool VisitVarDecl(clang::VarDecl *VD) {
+          if (VD && VD->getDeclContext() == Owner && !VD->isConstexpr() &&
+              !VD->isStaticLocal()) {
+            Vars.push_back(VD);
+          }
+          return true;
+        }
+        bool VisitMemberExpr(clang::MemberExpr *ME) {
+          if (ME) {
+            if (const auto *FDl =
+                    llvm::dyn_cast<clang::FieldDecl>(ME->getMemberDecl())) {
+              if (isBaseFieldName(FDl->getName()))
+                BaseMembers.push_back(ME);
+            }
+          }
+          return true;
+        }
+      };
+
+      LocalAndMemberCollector Col(FD);
+      for (const clang::ParmVarDecl *PVD : FD->parameters()) {
+        if (PVD)
+          Col.Vars.push_back(PVD);
+      }
+      Col.TraverseStmt(FD->getBody());
+
+      for (const clang::VarDecl *VD : Col.Vars) {
+        if (!VD)
+          continue;
+        std::string Sym = VD->getNameAsString();
+        if (Sym.empty())
+          Sym = "<decomposition>";
+        const int DeclLn = getLocInfo(VD->getLocation()).Line;
+        if (const clang::Stmt *MutS = EMA.findMutation(VD)) {
+          LocInfo MLoc = getLocInfo(MutS->getBeginLoc());
+          EmaMutationHintRecord H;
+          H.TargetId = TargetId;
+          H.Module = ModuleName;
+          H.File = MLoc.File.empty() ? FnLoc.File : MLoc.File;
+          H.Function = FnName;
+          H.Symbol = Sym;
+          H.Kind = "var_mutation";
+          H.DeclLine = DeclLn;
+          H.MutationLine = MLoc.Line;
+          H.MutationStmtClass = MutS->getStmtClassName();
+          Report.EmaMutationHints.push_back(std::move(H));
+        }
+        if (VD->getType()->isPointerType()) {
+          if (const clang::Stmt *PMutS = EMA.findPointeeMutation(VD)) {
+            LocInfo MLoc = getLocInfo(PMutS->getBeginLoc());
+            EmaMutationHintRecord H;
+            H.TargetId = TargetId;
+            H.Module = ModuleName;
+            H.File = MLoc.File.empty() ? FnLoc.File : MLoc.File;
+            H.Function = FnName;
+            H.Symbol = Sym;
+            H.Kind = "pointee_mutation";
+            H.DeclLine = DeclLn;
+            H.MutationLine = MLoc.Line;
+            H.MutationStmtClass = PMutS->getStmtClassName();
+            Report.EmaMutationHints.push_back(std::move(H));
+          }
+        }
+      }
+      for (const clang::MemberExpr *ME : Col.BaseMembers) {
+        if (const clang::Stmt *MMutS = EMA.findMutation(ME)) {
+          LocInfo UseLoc = getLocInfo(ME->getBeginLoc());
+          LocInfo MLoc = getLocInfo(MMutS->getBeginLoc());
+          EmaMutationHintRecord H;
+          H.TargetId = TargetId;
+          H.Module = ModuleName;
+          H.File = MLoc.File.empty() ? FnLoc.File : MLoc.File;
+          H.Function = FnName;
+          H.Symbol = ME->getMemberDecl()->getNameAsString();
+          H.Kind = "base_member_mutation";
+          H.DeclLine = UseLoc.Line;
+          H.MutationLine = MLoc.Line;
+          H.MutationStmtClass = MMutS->getStmtClassName();
+          Report.EmaMutationHints.push_back(std::move(H));
+        }
+      }
+    }
   }
 
   // --------------------------------------------------------------------------
@@ -8068,6 +8831,28 @@ void finalizeAndSortReport(GlobalReport &R) {
                                     B.IntValue);
                   }),
       R.RawOffsetAccesses.end());
+
+  std::sort(R.EmaMutationHints.begin(), R.EmaMutationHints.end(),
+            [](const EmaMutationHintRecord &A, const EmaMutationHintRecord &B) {
+              return std::tie(A.TargetId, A.Module, A.File, A.Function,
+                              A.MutationLine, A.DeclLine, A.Kind, A.Symbol,
+                              A.MutationStmtClass) <
+                     std::tie(B.TargetId, B.Module, B.File, B.Function,
+                              B.MutationLine, B.DeclLine, B.Kind, B.Symbol,
+                              B.MutationStmtClass);
+            });
+  R.EmaMutationHints.erase(
+      std::unique(
+          R.EmaMutationHints.begin(), R.EmaMutationHints.end(),
+          [](const EmaMutationHintRecord &A, const EmaMutationHintRecord &B) {
+            return std::tie(A.TargetId, A.Module, A.File, A.Function,
+                            A.MutationLine, A.DeclLine, A.Kind, A.Symbol,
+                            A.MutationStmtClass) ==
+                   std::tie(B.TargetId, B.Module, B.File, B.Function,
+                            B.MutationLine, B.DeclLine, B.Kind, B.Symbol,
+                            B.MutationStmtClass);
+          }),
+      R.EmaMutationHints.end());
 }
 
 bool writeJsonOutputFile(llvm::StringRef OutPath, const llvm::json::Value &Root,
@@ -8308,6 +9093,29 @@ llvm::json::Value buildJsonReport(llvm::StringRef SanitizedCdbPath,
       {"tu_results", std::move(TuArr)},
   };
 
+  llvm::json::Array EmaHintsArr;
+  for (const auto &H : Report.EmaMutationHints) {
+    EmaHintsArr.push_back(llvm::json::Object{
+        {"decl_line", H.DeclLine},
+        {"file", H.File},
+        {"function", H.Function},
+        {"kind", H.Kind},
+        {"module", H.Module},
+        {"mutation_line", H.MutationLine},
+        {"mutation_stmt_class", H.MutationStmtClass},
+        {"symbol", H.Symbol},
+        {"target_id", H.TargetId},
+    });
+  }
+  llvm::json::Object LlvmProbesObj{
+      {"ema_analyzed_functions", Report.EmaAnalyzedFunctions},
+      {"ema_mutation_hint_count",
+       static_cast<int>(Report.EmaMutationHints.size())},
+      {"ema_mutation_hints", std::move(EmaHintsArr)},
+      {"gating", false},
+      {"mode", "observational"},
+  };
+
   llvm::json::Object ToolObj{
       {"clang_version", CLANG_VERSION_STRING},
       {"llvm_version", LLVM_VERSION_STRING},
@@ -8318,6 +9126,7 @@ llvm::json::Value buildJsonReport(llvm::StringRef SanitizedCdbPath,
       {"compile_database", std::move(CdbObj)},
       {"handwritten_sdk_offsets", std::move(HandwrittenArr)},
       {"hook_patch_sites", std::move(SitesArr)},
+      {"llvm_probes", std::move(LlvmProbesObj)},
       {"raw_offset_accesses", std::move(RawAccessArr)},
       {"schema_version", 1},
       {"sdk_layout_usages", std::move(LayoutArr)},

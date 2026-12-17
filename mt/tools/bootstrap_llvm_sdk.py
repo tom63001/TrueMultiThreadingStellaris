@@ -26,6 +26,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import urllib.request
 from pathlib import Path
 from typing import Dict, Optional, Tuple
@@ -481,9 +482,19 @@ def resolve_or_bootstrap_llvm_root(
     extracted_root.parent.mkdir(parents=True, exist_ok=True)
     if extracted_root.exists():
         shutil.rmtree(extracted_root)
-    staged_sdk.replace(extracted_root)
+    last_replace_err: Optional[OSError] = None
+    for attempt in range(10):
+        try:
+            staged_sdk.replace(extracted_root)
+            last_replace_err = None
+            break
+        except PermissionError as exc:
+            last_replace_err = exc
+            time.sleep(0.5 * (attempt + 1))
+    if last_replace_err is not None:
+        shutil.move(str(staged_sdk), str(extracted_root))
     if staging_parent.exists():
-        shutil.rmtree(staging_parent)
+        shutil.rmtree(staging_parent, ignore_errors=True)
 
     marker.write_text(spec["sha256"].lower() + "\n", encoding="utf-8", newline="\n")
     return extracted_root

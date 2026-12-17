@@ -1316,6 +1316,19 @@ def render_reconciliation_markdown(
         f"(performed=`{bin_doc['real_binary_verification']['performed']}`)"
     )
     lines.append("")
+
+    probes_sec = diff_doc.get("llvm_probes_observational")
+    if isinstance(probes_sec, dict) and probes_sec:
+        lines.append("## 7. LLVM Observational Probe (`ExprMutationAnalyzer`, Non-Gating)")
+        lines.append("")
+        lines.append(
+            f"- **Mode**: `{probes_sec.get('mode', 'observational')}` (`gating={probes_sec.get('gating', False)}`)"
+        )
+        lines.append(
+            f"- **Installer Functions Analyzed**: `{probes_sec.get('ema_analyzed_functions', 0)}` | "
+            f"**Mutation Hints Recorded**: `{probes_sec.get('ema_mutation_hint_count', 0)}`"
+        )
+        lines.append("")
     return "\n".join(lines) + "\n"
 
 
@@ -1574,6 +1587,15 @@ def execute_reconciliation(args: argparse.Namespace) -> int:
         "blocking_failures": cdb_blocking_failures,
     }
 
+    raw_llvm_probes = clang_raw_doc.get("llvm_probes") if isinstance(clang_raw_doc.get("llvm_probes"), dict) else {}
+    raw_ema_hints = raw_llvm_probes.get("ema_mutation_hints") if isinstance(raw_llvm_probes.get("ema_mutation_hints"), list) else []
+    llvm_probes_summary = {
+        "mode": "observational",
+        "gating": False,
+        "ema_analyzed_functions": int(raw_llvm_probes.get("ema_analyzed_functions") or 0),
+        "ema_mutation_hint_count": int(raw_llvm_probes.get("ema_mutation_hint_count") or len(raw_ema_hints)),
+    }
+
     clang_report_out_doc = {
         "schema_version": int(clang_raw_doc.get("schema_version") or SCHEMA_VERSION),
         "tool": merged_tool_info,
@@ -1583,6 +1605,10 @@ def execute_reconciliation(args: argparse.Namespace) -> int:
         "sdk_layout_usages": clang_raw_doc.get("sdk_layout_usages", []),
         "handwritten_sdk_offsets": clang_raw_doc.get("handwritten_sdk_offsets", []),
         "raw_offset_accesses": clang_raw_doc.get("raw_offset_accesses", []),
+        "llvm_probes": {
+            **llvm_probes_summary,
+            "ema_mutation_hints": raw_ema_hints,
+        },
     }
 
     # 5. Reconcile Hook & Code-Patch Sites + Table Declarations per `(target_id, module, site_name, kind)`
@@ -2534,6 +2560,7 @@ def execute_reconciliation(args: argparse.Namespace) -> int:
             "raw_offset_review_items": raw_offset_review_items,
             "discrepancies": abi_discrepancies,
         },
+        "llvm_probes_observational": llvm_probes_summary,
     }
 
     binary_verification_doc = {

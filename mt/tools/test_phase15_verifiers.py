@@ -30,6 +30,9 @@ NEVER mutating repository files):
   9. Phase 1.5 Recheck Matrix (PopMod 3-site helper `normal`/`late`/`param`/`alias`/`ptr`/`base`
      matrix, indirect ref & pointer field mutation on struct copy, Windows `opt_distmatrix` ref &
      pointer target mutation, and non-destructive protected `--out-dir` rejection)
+  10. Phase 1.5 Support-Boundary Closure (Full 27-Scenario `18` bad / `9` good matrix including
+     `bind_ref`/`bind_copy`, `pm`/`read_ptr`, `return_ref`/`read_ref`, `holder`/`other`, paired
+     Windows `MtContext` & `HookSpec` variants, and non-gating `llvm_probes` EMA verification)
 """
 from __future__ import annotations
 
@@ -639,7 +642,7 @@ def _snapshot_tree_recursive(root_dir: Path) -> Tuple[Set[str], Dict[str, str]]:
 # ============================================================================
 
 def test_p1_01_same_name_local_constants(extractor_exe: Path, resource_dir: Optional[Path]) -> None:
-    print("=== [1/9] P1-01: Same-Name Local Constants (Paired + Order-Swapped [A,B] & [B,A]) ===")
+    print("=== [1/10] P1-01: Same-Name Local Constants (Paired + Order-Swapped [A,B] & [B,A]) ===")
     fn_bad_a = (
         "void install_func_a_bad(uintptr_t exe_base, void* fn, void** orig) {\n"
         "    constexpr size_t kLen = 5u; // MARK:A_LEN\n"
@@ -738,7 +741,7 @@ def test_p1_01_same_name_local_constants(extractor_exe: Path, resource_dir: Opti
 # ============================================================================
 
 def test_p1_02_table_item_modified_before_call(extractor_exe: Path, resource_dir: Optional[Path]) -> None:
-    print("=== [2/9] P1-02: Table Item Modified Before Call (3-Way Paired + macOS Range-For Copy) ===")
+    print("=== [2/10] P1-02: Table Item Modified Before Call (3-Way Paired + macOS Range-For Copy) ===")
     common_prefix = (
         '#include "mt_hook_mock.h"\n'
         "struct RefSpec {\n"
@@ -926,7 +929,7 @@ def test_p1_02_table_item_modified_before_call(extractor_exe: Path, resource_dir
 # ============================================================================
 
 def test_p2_01_loop_coverage(extractor_exe: Path, resource_dir: Optional[Path]) -> None:
-    print("=== [3/9] P2-01: Loop Coverage (4-Way Paired on 2-Row Table) ===")
+    print("=== [3/10] P2-01: Loop Coverage (4-Way Paired on 2-Row Table) ===")
     tbl_prefix = (
         '#include "mt_hook_mock.h"\n'
         "struct LoopSpec {\n"
@@ -1070,7 +1073,7 @@ def test_p2_01_loop_coverage(extractor_exe: Path, resource_dir: Optional[Path]) 
 # ============================================================================
 
 def test_p2_02_typed_offsets_and_aliases(extractor_exe: Path, resource_dir: Optional[Path]) -> None:
-    print("=== [4/9] P2-02: Type-Cast & Alias Offsets on S6 Embedded Array Entry (0x160 vs 0x168) ===")
+    print("=== [4/10] P2-02: Type-Cast & Alias Offsets on S6 Embedded Array Entry (0x160 vs 0x168) ===")
     alias_hdr = (
         "#pragma once\n"
         '#include "mts_sdk/units.h"\n'
@@ -1248,7 +1251,7 @@ def test_p2_02_typed_offsets_and_aliases(extractor_exe: Path, resource_dir: Opti
 # ============================================================================
 
 def test_p2_03_indirect_writes_and_address_escape(extractor_exe: Path, resource_dir: Optional[Path]) -> None:
-    print("=== [5/9] P2-03: Indirect Writes & Unknown Address Escape (-target arm64-apple-macosx14.0.0) ===")
+    print("=== [5/10] P2-03: Indirect Writes & Unknown Address Escape (-target arm64-apple-macosx14.0.0) ===")
     mac_sched_src = (
         '#include "mac_hook_mock.h"\n'
         "namespace mts::mac {\n"
@@ -1382,7 +1385,7 @@ def test_p2_03_indirect_writes_and_address_escape(extractor_exe: Path, resource_
 # ============================================================================
 
 def test_failure_path_gates(extractor_exe: Path, resource_dir: Optional[Path]) -> None:
-    print("=== [6/9] Failure-Path Gates: Missing CC, Missing Tool, Broken C++ TU & Empty Mandatory Set ===")
+    print("=== [6/10] Failure-Path Gates: Missing CC, Missing Tool, Broken C++ TU, Empty Set & Mandatory needs_review ===")
     reconciler_py = TOOLS_DIR / "reconcile_verifiers.py"
 
     with tempfile.TemporaryDirectory(prefix="mts_failgates_") as tmp:
@@ -1483,7 +1486,50 @@ def test_failure_path_gates(extractor_exe: Path, resource_dir: Optional[Path]) -
         if rec_empty_proc.returncode == 0:
             fail("Gate 6d: empty mandatory hook/patch record set (0 sites) unexpectedly returned 0!")
 
-    print("  [PASS] All 4 fail-closed gates (missing CC, missing tool, broken TU, empty mandatory sites) verified.")
+        # Gate 6e: Mandatory hook/patch site in `needs_review` (0 `failed` sites) -> non-zero exit + persisted reports
+        ws_nr = HermeticWorkspace(tmp_p / "ws_needs_review", extractor_exe, resource_dir)
+        nr_s6 = ws_nr.write_source(
+            "opt_s6_render.cpp",
+            '#include "mt_hook_mock.h"\n'
+            '#include "mts_sdk/array_view.h"\n'
+            '#include "win64_v462_9281/layouts.g.h"\n'
+            "using V462PdxArrayLayout = ::mts::sdk::gen::win64_v462_9281::CPdxArrayHeaderLayout;\n"
+            "struct S6NrSpec { const char* name; uint32_t rva; uint8_t expected_sig[12]; size_t sig_len; };\n"
+            "extern void external_unknown_touch(S6NrSpec* s);\n"
+            "static constexpr S6NrSpec kS6NrSpecs[1] = {{\n"
+            '    "S6Nr_CollectRenderObjects",\n'
+            "    0x01dcbca0u,\n"
+            "    {0x48, 0x89, 0x5c, 0x24, 0x08, 0x57, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8b},\n"
+            "    12u\n"
+            "}};\n"
+            "void init_s6_nr(uintptr_t exe_base, void* fn, void** orig) {\n"
+            "    S6NrSpec copy = kS6NrSpecs[0];\n"
+            "    external_unknown_touch(&copy);\n"
+            "    mts_install_detour(copy.name, exe_base + copy.rva, fn, orig, copy.expected_sig, copy.sig_len);\n"
+            "}\n",
+        )
+        ws_nr.write_census_baseline()
+        nr_cc = ws_nr.write_compile_commands([nr_s6])
+        out_6e = tmp_p / "out_6e"
+        rec_nr_proc, diff_nr = ws_nr.run_reconciler(nr_cc, out_6e, min_site_floor=1)
+        if rec_nr_proc.returncode == 0 or diff_nr.get("overall_status") != "failed":
+            fail("Gate 6e: mandatory `needs_review` site unexpectedly passed `--enforce-mandatory`!")
+        t_nr = diff_nr["hook_patch_reconciliation"]["per_target"]["win64_v462_9281"]
+        if int(t_nr.get("clang_needs_review_count") or 0) < 1 or int(t_nr.get("clang_verified") or 0) != 0:
+            fail(f"Gate 6e: expected clang_needs_review_count >= 1 and clang_verified == 0, got: {t_nr}")
+        for req_name in (
+            "legacy_report.json",
+            "clang_ast_report.json",
+            "reconciliation_diff.json",
+            "binary_verification.json",
+            "reconciliation_summary.md",
+        ):
+            if not (out_6e / req_name).is_file():
+                fail(f"Gate 6e: failed `needs_review` run did not persist diagnostic file '{req_name}'!")
+
+    print(
+        "  [PASS] All 5 fail-closed gates (missing CC, missing tool, broken TU, empty mandatory sites, mandatory needs_review) verified."
+    )
 
 
 # ============================================================================
@@ -1491,7 +1537,7 @@ def test_failure_path_gates(extractor_exe: Path, resource_dir: Optional[Path]) -
 # ============================================================================
 
 def test_round1_and_round2_selftests() -> None:
-    print("=== [7/9] Chaining Round-1 & Round-2 ABI / SDK / Offset / Reconciler Selftests ===")
+    print("=== [7/10] Chaining Round-1 & Round-2 ABI / SDK / Offset / Reconciler Selftests ===")
     scripts = [
         "validate_abi.py",
         "generate_sdk.py",
@@ -1527,7 +1573,7 @@ def test_p1_02b_macos_helper_local_vars_and_report_persistence(
     extractor_exe: Path,
     resource_dir: Optional[Path],
 ) -> None:
-    print("=== [8/9] P1-02b & P2-01: macOS Helper Local-Variable Idioms (4 Modules) & Report Persistence ===")
+    print("=== [8/10] P1-02b & P2-01: macOS Helper Local-Variable Idioms (4 Modules) & Report Persistence ===")
 
     arm_sigs_hdr = (
         '#include "mac_hook_mock.h"\n'
@@ -1823,7 +1869,7 @@ def test_p15_recheck_address_alias_base_and_protected_dirs(
     extractor_exe: Path,
     resource_dir: Optional[Path],
 ) -> None:
-    print("=== [9/9] Phase 1.5 Recheck: PopMod Address Matrix, Indirect Copy Mut, Win64 Ref/Ptr & Protected Out-Dirs ===")
+    print("=== [9/10] Phase 1.5 Recheck: PopMod Address Matrix, Indirect Copy Mut, Win64 Ref/Ptr & Protected Out-Dirs ===")
 
     arm_sigs_hdr = (
         '#include "mac_hook_mock.h"\n'
@@ -2584,6 +2630,583 @@ def test_p15_recheck_address_alias_base_and_protected_dirs(
     )
 
 
+# ============================================================================
+# 10. Phase 1.5 Support-Boundary Closure: Full 27-Scenario Matrix (18 Bad / 9 Good)
+#     + Paired Windows `MtContext` / `HookSpec` Variants + Observational EMA Probe
+# ============================================================================
+
+def test_p15_27_scenario_support_boundary_and_controls(
+    extractor_exe: Path,
+    resource_dir: Optional[Path],
+) -> None:
+    print("=== [10/10] Phase 1.5 Support-Boundary Closure: 27-Scenario Matrix (18 Bad / 9 Good) + Win64 Variants ===")
+
+    arm_sigs_hdr = (
+        '#include "mac_hook_mock.h"\n'
+        "namespace mts::mac {\n"
+        "constexpr uint8_t kArmSigA[12] = {\n"
+        "    0xFF, 0x83, 0x02, 0xD1, 0xFA, 0x67, 0x05, 0xA9, 0xF8, 0x5F, 0x06, 0xA9\n"
+        "};\n"
+        "constexpr uint8_t kArmSigB[12] = {\n"
+        "    0xFD, 0x7B, 0xBF, 0xA9, 0xFD, 0x03, 0x00, 0x91, 0xF3, 0x53, 0x01, 0xA9\n"
+        "};\n"
+        "constexpr uint8_t kArmSigWrong[12] = {\n"
+        "    0x1F, 0x20, 0x03, 0xD5, 0x1F, 0x20, 0x03, 0xD5, 0x1F, 0x20, 0x03, 0xD5\n"
+        "};\n"
+        "using U = uintptr_t;\n"
+        "using Ctx = MacContext;\n"
+        "inline void bump(U& x) { x += 4u; }\n"
+    )
+
+    def _build_popmod_27_src(body_stmts: str) -> str:
+        return (
+            arm_sigs_hdr
+            + "constexpr uintptr_t kRvaDirectLookup = 0x00330000u;\n"
+            + "constexpr uintptr_t kRvaReader0      = 0x00330400u;\n"
+            + "constexpr uintptr_t kRvaReader1      = 0x00330800u;\n"
+            + "struct ReaderSpec { const char* name; uintptr_t rva; const uint8_t* sig; };\n"
+            + "void init_mac_pm(const MacContext& ctx, void* fn, void** orig) {\n"
+            + "    auto try_hook = [&](const char* hname, uintptr_t rva, const uint8_t sig[12], void* detour, void** out_orig) {\n"
+            + f"{body_stmts}\n"
+            + "        return ctx.install_detour(hname, target, sig, detour, out_orig);\n"
+            + "    };\n"
+            + '    try_hook("MacPm_DirectLookup", kRvaDirectLookup, kArmSigA, fn, orig); // MARK:PM_DIRECT\n'
+            + "    const ReaderSpec kReaders[2] = {\n"
+            + '        {"MacPm_Reader0", kRvaReader0, kArmSigA},\n'
+            + '        {"MacPm_Reader1", kRvaReader1, kArmSigB},\n'
+            + "    };\n"
+            + "    for (const ReaderSpec& rs : kReaders) {\n"
+            + "        try_hook(rs.name, rs.rva, rs.sig, fn, orig); // MARK:PM_LOOP\n"
+            + "    }\n"
+            + "}\n}\n"
+        )
+
+    # Exact 27-scenario matrix (9 good controls `is_bad=False` + 18 bad mutations `is_bad=True`):
+    scenarios_27: List[Tuple[str, bool, str, Tuple[str, ...]]] = [
+        (
+            "normal",
+            False,
+            "        auto local = ctx;\n"
+            "        U target = local.exe_base + rva;",
+            (),
+        ),
+        (
+            "read_ref",
+            False,
+            "        auto local = ctx;\n"
+            "        auto& ref = local.exe_base; (void)ref;\n"
+            "        U target = local.exe_base + rva;",
+            (),
+        ),
+        (
+            "read_ptr",
+            False,
+            "        auto local = ctx;\n"
+            "        auto* p = &local.exe_base; (void)p;\n"
+            "        U target = local.exe_base + rva;",
+            (),
+        ),
+        (
+            "direct",
+            True,
+            "        auto local = ctx;\n"
+            "        local.exe_base += 4u; // MARK:S27_MUT\n"
+            "        U target = local.exe_base + rva;",
+            ("MARK:S27_MUT",),
+        ),
+        (
+            "assign",
+            True,
+            "        auto local = ctx;\n"
+            "        local.exe_base = ctx.exe_base + 4u; // MARK:S27_MUT\n"
+            "        U target = local.exe_base + rva;",
+            ("MARK:S27_MUT",),
+        ),
+        (
+            "alias",
+            True,
+            "        auto local = ctx;\n"
+            "        auto& ref = local.exe_base;\n"
+            "        ref += 4u; // MARK:S27_MUT\n"
+            "        U target = local.exe_base + rva;",
+            ("MARK:S27_MUT",),
+        ),
+        (
+            "ptr",
+            True,
+            "        auto local = ctx;\n"
+            "        auto* p = &local.exe_base;\n"
+            "        *p += 4u; // MARK:S27_MUT\n"
+            "        U target = local.exe_base + rva;",
+            ("MARK:S27_MUT",),
+        ),
+        (
+            "bind_ref",
+            True,
+            "        auto local = ctx;\n"
+            "        auto& [base, install, patch, other] = local;\n"
+            "        base += 4u; // MARK:S27_MUT\n"
+            "        U target = local.exe_base + rva;",
+            ("MARK:S27_MUT",),
+        ),
+        (
+            "bind_copy",
+            False,
+            "        auto local = ctx;\n"
+            "        auto [base, install, patch, other] = local;\n"
+            "        base += 4u;\n"
+            "        U target = local.exe_base + rva;",
+            (),
+        ),
+        (
+            "pm",
+            True,
+            "        auto local = ctx;\n"
+            "        auto pm = &Ctx::exe_base;\n"
+            "        local.*pm += 4u; // MARK:S27_MUT\n"
+            "        U target = local.exe_base + rva;",
+            ("MARK:S27_MUT",),
+        ),
+        (
+            "return_ref",
+            True,
+            "        auto local = ctx;\n"
+            "        auto field = [&]() -> U& { return local.exe_base; };\n"
+            "        field() += 4u; // MARK:S27_MUT\n"
+            "        U target = local.exe_base + rva;",
+            ("MARK:S27_MUT",),
+        ),
+        (
+            "holder",
+            True,
+            "        auto local = ctx;\n"
+            "        struct H { U& x; };\n"
+            "        H h{local.exe_base};\n"
+            "        h.x += 4u; // MARK:S27_MUT\n"
+            "        U target = local.exe_base + rva;",
+            ("MARK:S27_MUT",),
+        ),
+        (
+            "lambda",
+            True,
+            "        auto local = ctx;\n"
+            "        [&]() { local.exe_base += 4u; }(); // MARK:S27_MUT\n"
+            "        U target = local.exe_base + rva;",
+            ("MARK:S27_MUT",),
+        ),
+        (
+            "helper",
+            True,
+            "        auto local = ctx;\n"
+            "        bump(local.exe_base); // MARK:S27_MUT\n"
+            "        U target = local.exe_base + rva;",
+            ("MARK:S27_MUT",),
+        ),
+        (
+            "other",
+            False,
+            "        auto local = ctx;\n"
+            "        local.other += 4u;\n"
+            "        U target = local.exe_base + rva;",
+            (),
+        ),
+        (
+            "late",
+            False,
+            "        auto local = ctx;\n"
+            "        U target = local.exe_base + rva;\n"
+            "        local.exe_base += 4u;",
+            (),
+        ),
+        (
+            "late_ref",
+            False,
+            "        auto local = ctx;\n"
+            "        U target = local.exe_base + rva;\n"
+            "        auto& ref = local.exe_base;\n"
+            "        ref += 4u;",
+            (),
+        ),
+        (
+            "early_rva",
+            True,
+            "        auto local = ctx;\n"
+            "        rva += 4u; // MARK:S27_MUT\n"
+            "        U target = local.exe_base + rva;",
+            ("MARK:S27_MUT",),
+        ),
+        (
+            "late_rva",
+            False,
+            "        auto local = ctx;\n"
+            "        U target = local.exe_base + rva;\n"
+            "        rva += 4u;",
+            (),
+        ),
+        (
+            "target_ref",
+            True,
+            "        auto local = ctx;\n"
+            "        U target = local.exe_base + rva;\n"
+            "        auto& ref = target;\n"
+            "        ref += 4u; // MARK:S27_MUT",
+            ("MARK:S27_MUT",),
+        ),
+        (
+            "target_ptr",
+            True,
+            "        auto local = ctx;\n"
+            "        U target = local.exe_base + rva;\n"
+            "        auto* p = &target;\n"
+            "        *p += 4u; // MARK:S27_MUT",
+            ("MARK:S27_MUT",),
+        ),
+        (
+            "target_direct",
+            True,
+            "        auto local = ctx;\n"
+            "        U target = local.exe_base + rva;\n"
+            "        target += 4u; // MARK:S27_MUT",
+            ("MARK:S27_MUT",),
+        ),
+        (
+            "target_lambda",
+            True,
+            "        auto local = ctx;\n"
+            "        U target = local.exe_base + rva;\n"
+            "        [&]() { target += 4u; }(); // MARK:S27_MUT",
+            ("MARK:S27_MUT",),
+        ),
+        (
+            "branch",
+            True,
+            "        auto local = ctx;\n"
+            "        if (fn) local.exe_base += 4u; // MARK:S27_MUT\n"
+            "        U target = local.exe_base + rva;",
+            ("MARK:S27_MUT",),
+        ),
+        (
+            "restored",
+            False,
+            "        auto local = ctx;\n"
+            "        local.exe_base += 4u;\n"
+            "        local.exe_base = ctx.exe_base;\n"
+            "        U target = local.exe_base + rva;",
+            (),
+        ),
+        (
+            "aggregate",
+            True,
+            "        Ctx local{ctx.exe_base + 4u, ctx.install_detour, ctx.apply_patch, ctx.other}; // MARK:S27_MUT\n"
+            "        U target = local.exe_base + rva;",
+            ("MARK:S27_MUT",),
+        ),
+        (
+            "displaced",
+            True,
+            "        auto local = ctx;\n"
+            "        U target = (local.exe_base + 4u) + rva; // MARK:S27_MUT",
+            ("MARK:S27_MUT",),
+        ),
+    ]
+
+    if len(scenarios_27) != 27:
+        fail(f"Expected 27 scenarios, got {len(scenarios_27)}")
+    if sum(1 for _, bad, _, _ in scenarios_27 if bad) != 18:
+        fail("Expected exactly 18 bad scenarios in 27-scenario matrix")
+    if sum(1 for _, bad, _, _ in scenarios_27 if not bad) != 9:
+        fail("Expected exactly 9 good controls in 27-scenario matrix")
+
+    with tempfile.TemporaryDirectory(prefix="mts_p15_s27_") as tmp:
+        tmp_p = Path(tmp)
+        bad_blocked = 0
+        good_passed = 0
+
+        for case_name, is_bad, body_stmts, markers in scenarios_27:
+            ws = HermeticWorkspace(tmp_p / f"s27_{case_name}", extractor_exe, resource_dir)
+            src = _build_popmod_27_src(body_stmts.replace("U target =", "uintptr_t target ="))
+            f_pm = ws.write_source("macos/opt_mac_popmod.cpp", src)
+            hdr = f_pm.with_name("mac_hook_mock.h")
+            hdr_txt = hdr.read_text(encoding="utf-8")
+            write_lf(hdr, hdr_txt.replace("    apply_patch;", "    apply_patch;\n    uintptr_t other;"))
+            ws.write_census_baseline()
+            cc = ws.write_compile_commands([f_pm], target_triple="arm64-apple-macosx14.0.0")
+            out_dir = tmp_p / f"out_s27_{case_name}"
+            proc, diff_doc = ws.run_reconciler(
+                cc,
+                out_dir,
+                platform="macos-arm64",
+                targets="macos_arm64_v462_9281",
+                min_site_floor=3,
+            )
+            clang_doc = _read_clang_report(out_dir)
+            _assert_clean_tu_parse(clang_doc, diff_doc, f"s27:{case_name}")
+
+            # Verify observational llvm_probes metadata is emitted and non-gating
+            probes = clang_doc.get("llvm_probes")
+            if not isinstance(probes, dict) or probes.get("gating") is not False or probes.get("mode") != "observational":
+                fail(f"Suite 10 (s27:{case_name}): missing or invalid non-gating llvm_probes section: {probes}")
+
+            t_rec = diff_doc["hook_patch_reconciliation"]["per_target"]["macos_arm64_v462_9281"]
+            if not is_bad:
+                if proc.returncode != 0 or diff_doc.get("overall_status") != "passed":
+                    fail(
+                        f"Suite 10 positive control '{case_name}' falsely rejected (rc={proc.returncode}):\n"
+                        f"{json.dumps(diff_doc, indent=2)}"
+                    )
+                if t_rec.get("matched_count") != 3 or t_rec.get("clang_verified") != 3:
+                    fail(f"Suite 10 positive control '{case_name}' expected 3/3 clang_verified, got: {t_rec}")
+                good_passed += 1
+            else:
+                if proc.returncode == 0 or diff_doc.get("overall_status") != "failed":
+                    fail(f"Suite 10 negative scenario '{case_name}' slipped through reconciler (rc=0)!")
+                if t_rec.get("clang_verified") != 0:
+                    fail(
+                        f"Suite 10 negative scenario '{case_name}' was NOT blocked by Clang backend "
+                        f"(clang_verified={t_rec.get('clang_verified')}): {t_rec}"
+                    )
+                mut_lines = [find_marker_line(src, m) for m in markers]
+                ln_direct = find_marker_line(src, "MARK:PM_DIRECT")
+                ln_loop = find_marker_line(src, "MARK:PM_LOOP")
+                for site_name, call_ln in (
+                    ("MacPm_DirectLookup", ln_direct),
+                    ("MacPm_Reader0", ln_loop),
+                    ("MacPm_Reader1", ln_loop),
+                ):
+                    _assert_clang_site_rejected(
+                        clang_doc,
+                        diff_doc,
+                        site_name,
+                        [*mut_lines, call_ln],
+                    )
+                bad_blocked += 1
+
+        if bad_blocked != 18 or good_passed != 9:
+            fail(f"Suite 10 27-scenario tally mismatch: bad_blocked={bad_blocked}/18, good_passed={good_passed}/9")
+
+        # Paired Windows `MtContext` + `HookSpec` production-replica matrix for the 4 newly closed idioms & extensions
+        s6_layout_only_cpp = (
+            '#include "mts_sdk/array_view.h"\n'
+            '#include "win64_v462_9281/layouts.g.h"\n'
+            "namespace s6_s10 {\n"
+            "using V462PdxArrayLayout = ::mts::sdk::gen::win64_v462_9281::CPdxArrayHeaderLayout;\n"
+            "template <typename ElemT>\n"
+            "using V462PdxArrayConstView = ::mts::sdk::PdxArrayConstView<ElemT, V462PdxArrayLayout>;\n"
+            "} // namespace s6_s10\n"
+            "int32_t s6_s10_probe(const void* arr_ptr) {\n"
+            "    const auto view = s6_s10::V462PdxArrayConstView<void*>::from_raw(arr_ptr);\n"
+            "    if (view.data() == nullptr || view.capacity() <= 0) return 0;\n"
+            "    return view.size();\n"
+            "}\n"
+        )
+
+        def _build_win_dm_variant(fn_body: str, extra_decls: str = "") -> str:
+            decl_blk = f"{extra_decls}\n" if extra_decls else ""
+            return (
+                '#include "mt_hook_mock.h"\n'
+                "struct WinMtContext {\n"
+                "    uintptr_t exe_base;\n"
+                "    uint32_t  physical_cores;\n"
+                "    uint64_t  vcache_ccd_mask;\n"
+                "};\n"
+                "struct DistMatrixHookSpec {\n"
+                "    const char* name;\n"
+                "    uint32_t    rva;\n"
+                "    uint8_t     expected_sig[12];\n"
+                "    size_t      sig_len;\n"
+                "};\n"
+                "static constexpr DistMatrixHookSpec kDmSpecs[1] = {{\n"
+                '    "RecalcGalacticDistanceMatrix",\n'
+                "    0x00b4fc70u,\n"
+                "    {0x48, 0x89, 0x4C, 0x24, 0x08, 0x55, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56},\n"
+                "    12u\n"
+                "}};\n"
+                + decl_blk
+                + "void init_opt_distmatrix(const WinMtContext& ctx, void* fn, void** orig) {\n"
+                + f"{fn_body}\n"
+                + "}\n"
+            )
+
+        win_cases: List[Tuple[str, bool, str, str]] = [
+            (
+                "win_bind_copy_good",
+                False,
+                "    const auto& spec = kDmSpecs[0];\n"
+                "    auto local = ctx;\n"
+                "    auto [b, pc, vm] = local;\n"
+                "    b += 4u;\n"
+                "    const uintptr_t target_addr = local.exe_base + spec.rva;\n"
+                "    mts_install_detour(spec.name, target_addr, fn, orig, spec.expected_sig, spec.sig_len); // MARK:WIN_CALL",
+                "",
+            ),
+            (
+                "win_bind_ref_bad",
+                True,
+                "    const auto& spec = kDmSpecs[0];\n"
+                "    auto local = ctx;\n"
+                "    auto& [b, pc, vm] = local;\n"
+                "    b += 4u; // MARK:WIN_MUT\n"
+                "    const uintptr_t target_addr = local.exe_base + spec.rva;\n"
+                "    mts_install_detour(spec.name, target_addr, fn, orig, spec.expected_sig, spec.sig_len); // MARK:WIN_CALL",
+                "",
+            ),
+            (
+                "win_read_ptr_good",
+                False,
+                "    const auto& spec = kDmSpecs[0];\n"
+                "    auto local = ctx;\n"
+                "    auto* p = &local.exe_base; (void)p;\n"
+                "    const uintptr_t target_addr = local.exe_base + spec.rva;\n"
+                "    mts_install_detour(spec.name, target_addr, fn, orig, spec.expected_sig, spec.sig_len); // MARK:WIN_CALL",
+                "",
+            ),
+            (
+                "win_pm_dot_bad",
+                True,
+                "    const auto& spec = kDmSpecs[0];\n"
+                "    auto local = ctx;\n"
+                "    auto pm = &WinMtContext::exe_base;\n"
+                "    local.*pm += 4u; // MARK:WIN_MUT\n"
+                "    const uintptr_t target_addr = local.exe_base + spec.rva;\n"
+                "    mts_install_detour(spec.name, target_addr, fn, orig, spec.expected_sig, spec.sig_len); // MARK:WIN_CALL",
+                "",
+            ),
+            (
+                "win_pm_arrow_bad",
+                True,
+                "    const auto& spec = kDmSpecs[0];\n"
+                "    auto local = ctx;\n"
+                "    auto* lp = &local;\n"
+                "    auto pm = &WinMtContext::exe_base;\n"
+                "    lp->*pm += 4u; // MARK:WIN_MUT\n"
+                "    const uintptr_t target_addr = local.exe_base + spec.rva;\n"
+                "    mts_install_detour(spec.name, target_addr, fn, orig, spec.expected_sig, spec.sig_len); // MARK:WIN_CALL",
+                "",
+            ),
+            (
+                "win_read_ref_lambda_good",
+                False,
+                "    const auto& spec = kDmSpecs[0];\n"
+                "    auto local = ctx;\n"
+                "    auto field = [&]() -> uintptr_t& { return local.exe_base; };\n"
+                "    const uintptr_t& ro = field(); (void)ro;\n"
+                "    const uintptr_t target_addr = local.exe_base + spec.rva;\n"
+                "    mts_install_detour(spec.name, target_addr, fn, orig, spec.expected_sig, spec.sig_len); // MARK:WIN_CALL",
+                "",
+            ),
+            (
+                "win_return_ref_lambda_bad",
+                True,
+                "    const auto& spec = kDmSpecs[0];\n"
+                "    auto local = ctx;\n"
+                "    auto field = [&]() -> uintptr_t& { return local.exe_base; };\n"
+                "    field() += 4u; // MARK:WIN_MUT\n"
+                "    const uintptr_t target_addr = local.exe_base + spec.rva;\n"
+                "    mts_install_detour(spec.name, target_addr, fn, orig, spec.expected_sig, spec.sig_len); // MARK:WIN_CALL",
+                "",
+            ),
+            (
+                "win_return_ref_helper_bad",
+                True,
+                "    const auto& spec = kDmSpecs[0];\n"
+                "    auto local = ctx;\n"
+                "    get_base_ref(local) += 4u; // MARK:WIN_MUT\n"
+                "    const uintptr_t target_addr = local.exe_base + spec.rva;\n"
+                "    mts_install_detour(spec.name, target_addr, fn, orig, spec.expected_sig, spec.sig_len); // MARK:WIN_CALL",
+                "static inline uintptr_t& get_base_ref(WinMtContext& c) { return c.exe_base; }",
+            ),
+            (
+                "win_holder_other_good",
+                False,
+                "    const auto& spec = kDmSpecs[0];\n"
+                "    auto local = ctx;\n"
+                "    struct H32 { uint32_t& x; };\n"
+                "    H32 h{local.physical_cores};\n"
+                "    h.x += 2u;\n"
+                "    const uintptr_t target_addr = local.exe_base + spec.rva;\n"
+                "    mts_install_detour(spec.name, target_addr, fn, orig, spec.expected_sig, spec.sig_len); // MARK:WIN_CALL",
+                "",
+            ),
+            (
+                "win_holder_bad",
+                True,
+                "    const auto& spec = kDmSpecs[0];\n"
+                "    auto local = ctx;\n"
+                "    struct H { uintptr_t& x; };\n"
+                "    H h{local.exe_base};\n"
+                "    h.x += 4u; // MARK:WIN_MUT\n"
+                "    const uintptr_t target_addr = local.exe_base + spec.rva;\n"
+                "    mts_install_detour(spec.name, target_addr, fn, orig, spec.expected_sig, spec.sig_len); // MARK:WIN_CALL",
+                "",
+            ),
+            (
+                "win_temp_holder_bad",
+                True,
+                "    const auto& spec = kDmSpecs[0];\n"
+                "    auto local = ctx;\n"
+                "    struct H { uintptr_t& x; };\n"
+                "    H{local.exe_base}.x += 4u; // MARK:WIN_MUT\n"
+                "    const uintptr_t target_addr = local.exe_base + spec.rva;\n"
+                "    mts_install_detour(spec.name, target_addr, fn, orig, spec.expected_sig, spec.sig_len); // MARK:WIN_CALL",
+                "",
+            ),
+            (
+                "win_spec_bind_ref_len_bad",
+                True,
+                "    auto copy = kDmSpecs[0];\n"
+                "    auto& [n, r, sig, len] = copy;\n"
+                "    len = 8u; // MARK:WIN_MUT\n"
+                "    const uintptr_t target_addr = ctx.exe_base + copy.rva;\n"
+                "    mts_install_detour(copy.name, target_addr, fn, orig, copy.expected_sig, copy.sig_len); // MARK:WIN_CALL",
+                "",
+            ),
+            (
+                "win_spec_pm_rva_bad",
+                True,
+                "    auto copy = kDmSpecs[0];\n"
+                "    auto pm = &DistMatrixHookSpec::rva;\n"
+                "    copy.*pm += 4u; // MARK:WIN_MUT\n"
+                "    const uintptr_t target_addr = ctx.exe_base + copy.rva;\n"
+                "    mts_install_detour(copy.name, target_addr, fn, orig, copy.expected_sig, copy.sig_len); // MARK:WIN_CALL",
+                "",
+            ),
+        ]
+
+        for w_name, w_bad, w_body, w_decls in win_cases:
+            ws_w = HermeticWorkspace(tmp_p / w_name, extractor_exe, resource_dir)
+            f_s6 = ws_w.write_source("opt_s6_render.cpp", s6_layout_only_cpp)
+            w_src = _build_win_dm_variant(w_body, w_decls)
+            f_dm = ws_w.write_source("opt_distmatrix.cpp", w_src)
+            ws_w.write_census_baseline()
+            cc_w = ws_w.write_compile_commands([f_s6, f_dm])
+            out_w = tmp_p / f"out_{w_name}"
+            proc_w, diff_w = ws_w.run_reconciler(cc_w, out_w, min_site_floor=1)
+            clang_w = _read_clang_report(out_w)
+            _assert_clean_tu_parse(clang_w, diff_w, w_name)
+            t_w = diff_w["hook_patch_reconciliation"]["per_target"]["win64_v462_9281"]
+            if not w_bad:
+                if proc_w.returncode != 0 or diff_w.get("overall_status") != "passed" or t_w.get("clang_verified") != 1:
+                    fail(
+                        f"Suite 10 Win64 positive control '{w_name}' failed (rc={proc_w.returncode}):\n"
+                        f"{json.dumps(diff_w, indent=2)}"
+                    )
+            else:
+                if proc_w.returncode == 0 or diff_w.get("overall_status") != "failed" or t_w.get("clang_verified") != 0:
+                    fail(f"Suite 10 Win64 negative case '{w_name}' unexpectedly passed: {t_w}")
+                ln_w_mut = find_marker_line(w_src, "MARK:WIN_MUT")
+                ln_w_call = find_marker_line(w_src, "MARK:WIN_CALL")
+                _assert_clang_site_rejected(
+                    clang_w,
+                    diff_w,
+                    "RecalcGalacticDistanceMatrix",
+                    [ln_w_mut, ln_w_call],
+                )
+
+    print(
+        "  [PASS] Full 27-scenario matrix (18/18 bad blocked, 9/9 good passed), 13 paired Win64 MtContext/HookSpec variants, and observational EMA probe verified."
+    )
+
+
 def resolve_extractor_and_resource_dir(
     cli_extractor: Optional[str],
     cli_resource_dir: Optional[str],
@@ -2651,7 +3274,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         test_round1_and_round2_selftests()
         test_p1_02b_macos_helper_local_vars_and_report_persistence(extractor_exe, resource_dir)
         test_p15_recheck_address_alias_base_and_protected_dirs(extractor_exe, resource_dir)
-        print("\n=== ALL 9 PHASE 1.5 DUAL-TRACK VERIFIER REGRESSION SUITES PASSED (0 failures) ===")
+        test_p15_27_scenario_support_boundary_and_controls(extractor_exe, resource_dir)
+        print("\n=== ALL 10 PHASE 1.5 DUAL-TRACK VERIFIER REGRESSION SUITES PASSED (0 failures) ===")
         return 0
     except Phase15TestFailure as exc:
         print(f"\n[PHASE 1.5 SUITE FAILED] {exc}", file=sys.stderr)
