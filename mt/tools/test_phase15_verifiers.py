@@ -2917,6 +2917,93 @@ def test_p15_27_scenario_support_boundary_and_controls(
     if sum(1 for _, bad, _, _ in scenarios_27 if not bad) != 9:
         fail("Expected exactly 9 good controls in 27-scenario matrix")
 
+    # Cases where LLVM ExprMutationAnalyzer genuinely reports a mutation on
+    # `local`, `rva`, `target`, `exe_base`, `p`, `ref`, or `<decomposition>`
+    # (exact 22/27 ground truth vs 5/27 with 0 relevant EMA mutations:
+    # `normal`, `read_ref`, `bind_copy`, `aggregate`, `displaced`).
+    ema_expect_relevant_hit: Set[str] = {
+        "read_ptr",
+        "direct",
+        "assign",
+        "alias",
+        "ptr",
+        "bind_ref",
+        "pm",
+        "return_ref",
+        "holder",
+        "lambda",
+        "helper",
+        "other",
+        "late",
+        "late_ref",
+        "early_rva",
+        "late_rva",
+        "target_ref",
+        "target_ptr",
+        "target_direct",
+        "target_lambda",
+        "branch",
+        "restored",
+    }
+    tracked_ema_symbols: Set[str] = {
+        "local",
+        "rva",
+        "target",
+        "target_addr",
+        "exe_base",
+    }
+
+    def _assert_authentic_ema_probes(
+        c_doc: Dict[str, Any],
+        d_doc: Dict[str, Any],
+        ctx_label: str,
+        expect_hit: Optional[bool] = None,
+    ) -> None:
+        probes = c_doc.get("llvm_probes")
+        obs = d_doc.get("llvm_probes_observational")
+        if (
+            not isinstance(probes, dict)
+            or probes.get("present") is not True
+            or probes.get("gating") is not False
+            or probes.get("mode") != "observational"
+        ):
+            fail(f"Suite 10 ({ctx_label}): missing or invalid raw llvm_probes section: {probes}")
+        if (
+            not isinstance(obs, dict)
+            or obs.get("present") is not True
+            or obs.get("gating") is not False
+            or obs.get("mode") != "observational"
+        ):
+            fail(f"Suite 10 ({ctx_label}): missing or invalid diff llvm_probes_observational section: {obs}")
+        analyzed_fns = int(probes.get("ema_analyzed_functions") or 0)
+        if analyzed_fns < 1 or obs.get("ema_analyzed_functions") != analyzed_fns:
+            fail(f"Suite 10 ({ctx_label}): expected ema_analyzed_functions >= 1, got probes={probes}, obs={obs}")
+        hints = probes.get("ema_mutation_hints")
+        if not isinstance(hints, list) or len(hints) != int(probes.get("ema_mutation_hint_count") or -1):
+            fail(f"Suite 10 ({ctx_label}): malformed ema_mutation_hints list/count in {probes}")
+        if obs.get("ema_mutation_hint_count") != len(hints):
+            fail(f"Suite 10 ({ctx_label}): diff hint count mismatch ({obs} vs {len(hints)})")
+        for h in hints:
+            if (
+                not isinstance(h, dict)
+                or int(h.get("mutation_line") or 0) <= 0
+                or not str(h.get("mutation_stmt_class") or "").strip()
+                or not str(h.get("symbol") or "").strip()
+            ):
+                fail(f"Suite 10 ({ctx_label}): invalid EMA hint entry: {h}")
+        if expect_hit is not None:
+            rel_hits = [h for h in hints if h.get("symbol") in tracked_ema_symbols]
+            if expect_hit and not rel_hits:
+                fail(
+                    f"Suite 10 ({ctx_label}): expected authentic EMA mutation hint on {sorted(tracked_ema_symbols)}, "
+                    f"got hints={hints}"
+                )
+            if not expect_hit and rel_hits:
+                fail(
+                    f"Suite 10 ({ctx_label}): expected 0 EMA mutation hints on {sorted(tracked_ema_symbols)}, "
+                    f"got rel_hits={rel_hits}"
+                )
+
     with tempfile.TemporaryDirectory(prefix="mts_p15_s27_") as tmp:
         tmp_p = Path(tmp)
         bad_blocked = 0
@@ -2941,11 +3028,12 @@ def test_p15_27_scenario_support_boundary_and_controls(
             )
             clang_doc = _read_clang_report(out_dir)
             _assert_clean_tu_parse(clang_doc, diff_doc, f"s27:{case_name}")
-
-            # Verify observational llvm_probes metadata is emitted and non-gating
-            probes = clang_doc.get("llvm_probes")
-            if not isinstance(probes, dict) or probes.get("gating") is not False or probes.get("mode") != "observational":
-                fail(f"Suite 10 (s27:{case_name}): missing or invalid non-gating llvm_probes section: {probes}")
+            _assert_authentic_ema_probes(
+                clang_doc,
+                diff_doc,
+                f"s27:{case_name}",
+                expect_hit=(case_name in ema_expect_relevant_hit),
+            )
 
             t_rec = diff_doc["hook_patch_reconciliation"]["per_target"]["macos_arm64_v462_9281"]
             if not is_bad:
@@ -2984,6 +3072,220 @@ def test_p15_27_scenario_support_boundary_and_controls(
         if bad_blocked != 18 or good_passed != 9:
             fail(f"Suite 10 27-scenario tally mismatch: bad_blocked={bad_blocked}/18, good_passed={good_passed}/9")
 
+        # --------------------------------------------------------------------
+        # 10.2 P1 Callee-Internal Local Reference Return & P2 Field-Sensitive
+        #      Member-Pointer Matrix on 3-Site PopMod Fixture
+        # --------------------------------------------------------------------
+        def _build_popmod_ext_src(body_stmts: str, extra_ns_decls: str = "") -> str:
+            ns_blk = f"{extra_ns_decls}\n" if extra_ns_decls else ""
+            return (
+                arm_sigs_hdr
+                + "constexpr uintptr_t kRvaDirectLookup = 0x00330000u;\n"
+                + "constexpr uintptr_t kRvaReader0      = 0x00330400u;\n"
+                + "constexpr uintptr_t kRvaReader1      = 0x00330800u;\n"
+                + "struct ReaderSpec { const char* name; uintptr_t rva; const uint8_t* sig; };\n"
+                + ns_blk
+                + "void init_mac_pm(const MacContext& ctx, void* fn, void** orig) {\n"
+                + "    auto try_hook = [&](const char* hname, uintptr_t rva, const uint8_t sig[12], void* detour, void** out_orig) {\n"
+                + f"{body_stmts}\n"
+                + "        return ctx.install_detour(hname, target, sig, detour, out_orig);\n"
+                + "    };\n"
+                + '    try_hook("MacPm_DirectLookup", kRvaDirectLookup, kArmSigA, fn, orig); // MARK:PM_DIRECT\n'
+                + "    const ReaderSpec kReaders[2] = {\n"
+                + '        {"MacPm_Reader0", kRvaReader0, kArmSigA},\n'
+                + '        {"MacPm_Reader1", kRvaReader1, kArmSigB},\n'
+                + "    };\n"
+                + "    for (const ReaderSpec& rs : kReaders) {\n"
+                + "        try_hook(rs.name, rs.rva, rs.sig, fn, orig); // MARK:PM_LOOP\n"
+                + "    }\n"
+                + "}\n}\n"
+            )
+
+        popmod_followup_cases: List[Tuple[str, bool, str, str]] = [
+            (
+                "pm3_return_local_ref_bad",
+                True,
+                "        auto local = ctx;\n"
+                "        auto field = [&]() -> U& {\n"
+                "            U& r = local.exe_base;\n"
+                "            return r;\n"
+                "        };\n"
+                "        field() += 4u; // MARK:PM3_MUT\n"
+                "        uintptr_t target = local.exe_base + rva;",
+                "",
+            ),
+            (
+                "pm3_return_chained_local_ref_bad",
+                True,
+                "        auto local = ctx;\n"
+                "        auto field = [&]() -> U& {\n"
+                "            U& r1 = local.exe_base;\n"
+                "            U& r2 = r1;\n"
+                "            return r2;\n"
+                "        };\n"
+                "        field() += 4u; // MARK:PM3_MUT\n"
+                "        uintptr_t target = local.exe_base + rva;",
+                "",
+            ),
+            (
+                "pm3_return_local_ptr_deref_bad",
+                True,
+                "        auto local = ctx;\n"
+                "        auto field = [&]() -> U& {\n"
+                "            U* p = nullptr;\n"
+                "            p = &local.exe_base;\n"
+                "            return *p;\n"
+                "        };\n"
+                "        field() += 4u; // MARK:PM3_MUT\n"
+                "        uintptr_t target = local.exe_base + rva;",
+                "",
+            ),
+            (
+                "pm3_return_local_bind_ref_bad",
+                True,
+                "        auto local = ctx;\n"
+                "        auto field = [&]() -> U& {\n"
+                "            auto& [b, i, p, o] = local;\n"
+                "            return b;\n"
+                "        };\n"
+                "        field() += 4u; // MARK:PM3_MUT\n"
+                "        uintptr_t target = local.exe_base + rva;",
+                "",
+            ),
+            (
+                "pm3_return_local_holder_bad",
+                True,
+                "        auto local = ctx;\n"
+                "        auto field = [&]() -> U& {\n"
+                "            struct H { U& x; };\n"
+                "            H h{local.exe_base};\n"
+                "            return h.x;\n"
+                "        };\n"
+                "        field() += 4u; // MARK:PM3_MUT\n"
+                "        uintptr_t target = local.exe_base + rva;",
+                "",
+            ),
+            (
+                "pm3_return_member_method_local_ref_bad",
+                True,
+                "        auto local = ctx;\n"
+                "        struct Getter {\n"
+                "            Ctx& c;\n"
+                "            U& get() const { U& r = c.exe_base; return r; }\n"
+                "        };\n"
+                "        Getter g{local};\n"
+                "        g.get() += 4u; // MARK:PM3_MUT\n"
+                "        uintptr_t target = local.exe_base + rva;",
+                "",
+            ),
+            (
+                "pm3_return_opaque_local_ref_bad",
+                True,
+                "        auto local = ctx;\n"
+                "        auto field = [&]() -> U& {\n"
+                "            U& r = ext_opaque_pick(local.exe_base, local.other);\n"
+                "            return r;\n"
+                "        };\n"
+                "        field() += 4u; // MARK:PM3_MUT\n"
+                "        uintptr_t target = local.exe_base + rva;",
+                "extern U& ext_opaque_pick(U&, U&);",
+            ),
+            (
+                "pm3_return_local_ref_other_good",
+                False,
+                "        auto local = ctx;\n"
+                "        auto field = [&]() -> U& {\n"
+                "            U& r = local.other;\n"
+                "            return r;\n"
+                "        };\n"
+                "        field() += 4u;\n"
+                "        uintptr_t target = local.exe_base + rva;",
+                "",
+            ),
+            (
+                "pm3_return_local_ref_readonly_good",
+                False,
+                "        auto local = ctx;\n"
+                "        auto field = [&]() -> U& {\n"
+                "            U& r = local.exe_base;\n"
+                "            return r;\n"
+                "        };\n"
+                "        const U& ro = field(); (void)ro;\n"
+                "        uintptr_t target = local.exe_base + rva;",
+                "",
+            ),
+            (
+                "pm3_memptr_other_field_good",
+                False,
+                "        auto local = ctx;\n"
+                "        auto pm = &Ctx::other;\n"
+                "        local.*pm += 4u;\n"
+                "        uintptr_t target = local.exe_base + rva;",
+                "",
+            ),
+            (
+                "pm3_memptr_reassigned_to_other_good",
+                False,
+                "        auto local = ctx;\n"
+                "        auto pm = &Ctx::exe_base;\n"
+                "        pm = &Ctx::other;\n"
+                "        local.*pm += 4u;\n"
+                "        uintptr_t target = local.exe_base + rva;",
+                "",
+            ),
+            (
+                "pm3_memptr_reassigned_to_base_bad",
+                True,
+                "        auto local = ctx;\n"
+                "        auto pm = &Ctx::other;\n"
+                "        pm = &Ctx::exe_base;\n"
+                "        local.*pm += 4u; // MARK:PM3_MUT\n"
+                "        uintptr_t target = local.exe_base + rva;",
+                "",
+            ),
+        ]
+
+        for pm3_name, pm3_bad, pm3_body, pm3_decls in popmod_followup_cases:
+            ws_pm3 = HermeticWorkspace(tmp_p / pm3_name, extractor_exe, resource_dir)
+            src_pm3 = _build_popmod_ext_src(pm3_body, pm3_decls)
+            f_pm3 = ws_pm3.write_source("macos/opt_mac_popmod.cpp", src_pm3)
+            hdr_pm3 = f_pm3.with_name("mac_hook_mock.h")
+            write_lf(
+                hdr_pm3,
+                hdr_pm3.read_text(encoding="utf-8").replace("    apply_patch;", "    apply_patch;\n    uintptr_t other;"),
+            )
+            ws_pm3.write_census_baseline()
+            cc_pm3 = ws_pm3.write_compile_commands([f_pm3], target_triple="arm64-apple-macosx14.0.0")
+            out_pm3 = tmp_p / f"out_{pm3_name}"
+            proc_pm3, diff_pm3 = ws_pm3.run_reconciler(
+                cc_pm3,
+                out_pm3,
+                platform="macos-arm64",
+                targets="macos_arm64_v462_9281",
+                min_site_floor=3,
+            )
+            clang_pm3 = _read_clang_report(out_pm3)
+            _assert_clean_tu_parse(clang_pm3, diff_pm3, pm3_name)
+            t_pm3 = diff_pm3["hook_patch_reconciliation"]["per_target"]["macos_arm64_v462_9281"]
+            if not pm3_bad:
+                if proc_pm3.returncode != 0 or diff_pm3.get("overall_status") != "passed" or t_pm3.get("clang_verified") != 3:
+                    fail(
+                        f"Suite 10.2 positive control '{pm3_name}' falsely rejected (rc={proc_pm3.returncode}):\n"
+                        f"{json.dumps(diff_pm3, indent=2)}"
+                    )
+            else:
+                if proc_pm3.returncode == 0 or diff_pm3.get("overall_status") != "failed" or t_pm3.get("clang_verified") != 0:
+                    fail(f"Suite 10.2 negative case '{pm3_name}' slipped through (t_rec={t_pm3})!")
+                ln_mut3 = find_marker_line(src_pm3, "MARK:PM3_MUT")
+                ln_dir3 = find_marker_line(src_pm3, "MARK:PM_DIRECT")
+                ln_lp3 = find_marker_line(src_pm3, "MARK:PM_LOOP")
+                for s_nm, c_ln in (
+                    ("MacPm_DirectLookup", ln_dir3),
+                    ("MacPm_Reader0", ln_lp3),
+                    ("MacPm_Reader1", ln_lp3),
+                ):
+                    _assert_clang_site_rejected(clang_pm3, diff_pm3, s_nm, [ln_mut3, c_ln])
+
         # Paired Windows `MtContext` + `HookSpec` production-replica matrix for the 4 newly closed idioms & extensions
         s6_layout_only_cpp = (
             '#include "mts_sdk/array_view.h"\n'
@@ -3007,6 +3309,7 @@ def test_p15_27_scenario_support_boundary_and_controls(
                 "struct WinMtContext {\n"
                 "    uintptr_t exe_base;\n"
                 "    uint32_t  physical_cores;\n"
+                "    uint32_t  logical_processors;\n"
                 "    uint64_t  vcache_ccd_mask;\n"
                 "};\n"
                 "struct DistMatrixHookSpec {\n"
@@ -3033,7 +3336,7 @@ def test_p15_27_scenario_support_boundary_and_controls(
                 False,
                 "    const auto& spec = kDmSpecs[0];\n"
                 "    auto local = ctx;\n"
-                "    auto [b, pc, vm] = local;\n"
+                "    auto [b, pc, lp_cnt, vm] = local;\n"
                 "    b += 4u;\n"
                 "    const uintptr_t target_addr = local.exe_base + spec.rva;\n"
                 "    mts_install_detour(spec.name, target_addr, fn, orig, spec.expected_sig, spec.sig_len); // MARK:WIN_CALL",
@@ -3044,7 +3347,7 @@ def test_p15_27_scenario_support_boundary_and_controls(
                 True,
                 "    const auto& spec = kDmSpecs[0];\n"
                 "    auto local = ctx;\n"
-                "    auto& [b, pc, vm] = local;\n"
+                "    auto& [b, pc, lp_cnt, vm] = local;\n"
                 "    b += 4u; // MARK:WIN_MUT\n"
                 "    const uintptr_t target_addr = local.exe_base + spec.rva;\n"
                 "    mts_install_detour(spec.name, target_addr, fn, orig, spec.expected_sig, spec.sig_len); // MARK:WIN_CALL",
@@ -3059,6 +3362,49 @@ def test_p15_27_scenario_support_boundary_and_controls(
                 "    const uintptr_t target_addr = local.exe_base + spec.rva;\n"
                 "    mts_install_detour(spec.name, target_addr, fn, orig, spec.expected_sig, spec.sig_len); // MARK:WIN_CALL",
                 "",
+            ),
+            (
+                "win_pm_logical_processors_good",
+                False,
+                "    const auto& spec = kDmSpecs[0];\n"
+                "    auto local = ctx;\n"
+                "    auto pm = &WinMtContext::logical_processors;\n"
+                "    local.*pm += 4u;\n"
+                "    const uintptr_t target_addr = local.exe_base + spec.rva;\n"
+                "    mts_install_detour(spec.name, target_addr, fn, orig, spec.expected_sig, spec.sig_len); // MARK:WIN_CALL",
+                "",
+            ),
+            (
+                "win_pm_arrow_logical_processors_good",
+                False,
+                "    const auto& spec = kDmSpecs[0];\n"
+                "    auto local = ctx;\n"
+                "    auto* lp = &local;\n"
+                "    auto pm = &WinMtContext::logical_processors;\n"
+                "    lp->*pm += 4u;\n"
+                "    const uintptr_t target_addr = local.exe_base + spec.rva;\n"
+                "    mts_install_detour(spec.name, target_addr, fn, orig, spec.expected_sig, spec.sig_len); // MARK:WIN_CALL",
+                "",
+            ),
+            (
+                "win_pm_ext_u32_good",
+                False,
+                "    const auto& spec = kDmSpecs[0];\n"
+                "    auto local = ctx;\n"
+                "    local.*(ext_u32_pm()) += 4u;\n"
+                "    const uintptr_t target_addr = local.exe_base + spec.rva;\n"
+                "    mts_install_detour(spec.name, target_addr, fn, orig, spec.expected_sig, spec.sig_len); // MARK:WIN_CALL",
+                "extern uint32_t WinMtContext::* ext_u32_pm();",
+            ),
+            (
+                "win_pm_ext_uptr_bad",
+                True,
+                "    const auto& spec = kDmSpecs[0];\n"
+                "    auto local = ctx;\n"
+                "    local.*(ext_uptr_pm()) += 4u; // MARK:WIN_MUT\n"
+                "    const uintptr_t target_addr = local.exe_base + spec.rva;\n"
+                "    mts_install_detour(spec.name, target_addr, fn, orig, spec.expected_sig, spec.sig_len); // MARK:WIN_CALL",
+                "extern uintptr_t WinMtContext::* ext_uptr_pm();",
             ),
             (
                 "win_pm_dot_bad",
@@ -3104,6 +3450,33 @@ def test_p15_27_scenario_support_boundary_and_controls(
                 "    const uintptr_t target_addr = local.exe_base + spec.rva;\n"
                 "    mts_install_detour(spec.name, target_addr, fn, orig, spec.expected_sig, spec.sig_len); // MARK:WIN_CALL",
                 "",
+            ),
+            (
+                "win_return_local_ref_lambda_bad",
+                True,
+                "    const auto& spec = kDmSpecs[0];\n"
+                "    auto local = ctx;\n"
+                "    auto field = [&]() -> uintptr_t& {\n"
+                "        uintptr_t& r = local.exe_base;\n"
+                "        return r;\n"
+                "    };\n"
+                "    field() += 4u; // MARK:WIN_MUT\n"
+                "    const uintptr_t target_addr = local.exe_base + spec.rva;\n"
+                "    mts_install_detour(spec.name, target_addr, fn, orig, spec.expected_sig, spec.sig_len); // MARK:WIN_CALL",
+                "",
+            ),
+            (
+                "win_return_const_cast_helper_local_ref_bad",
+                True,
+                "    const auto& spec = kDmSpecs[0];\n"
+                "    auto local = ctx;\n"
+                "    sneaky_base_ref(local) += 4u; // MARK:WIN_MUT\n"
+                "    const uintptr_t target_addr = local.exe_base + spec.rva;\n"
+                "    mts_install_detour(spec.name, target_addr, fn, orig, spec.expected_sig, spec.sig_len); // MARK:WIN_CALL",
+                "static inline uintptr_t& sneaky_base_ref(const WinMtContext& c) {\n"
+                "    uintptr_t& r = const_cast<uintptr_t&>(c.exe_base);\n"
+                "    return r;\n"
+                "}",
             ),
             (
                 "win_return_ref_helper_bad",
@@ -3202,8 +3575,97 @@ def test_p15_27_scenario_support_boundary_and_controls(
                     [ln_w_mut, ln_w_call],
                 )
 
+        # --------------------------------------------------------------------
+        # 10.4 Negative EMA Tamper Verification: Stripping or Emptying Raw EMA
+        #      Output MUST Not Be Masked by Default Fields and MUST Be Caught
+        # --------------------------------------------------------------------
+        shim_py = tmp_p / "ema_strip_shim.py"
+        write_lf(
+            shim_py,
+            "import json, os, subprocess, sys\n"
+            f"real_ext = {str(extractor_exe)!r}\n"
+            "args = sys.argv[1:]\n"
+            "rc = subprocess.call([real_ext, *args])\n"
+            "if '--json-out' in args:\n"
+            "    idx = args.index('--json-out')\n"
+            "    if idx + 1 < len(args) and os.path.isfile(args[idx + 1]):\n"
+            "        p = args[idx + 1]\n"
+            "        doc = json.loads(open(p, 'r', encoding='utf-8').read())\n"
+            "        mode = os.environ.get('MTS_TEST_STRIP_EMA_MODE', 'delete')\n"
+            "        if mode == 'delete':\n"
+            "            doc.pop('llvm_probes', None)\n"
+            "        elif mode == 'empty':\n"
+            "            if isinstance(doc.get('llvm_probes'), dict):\n"
+            "                doc['llvm_probes']['ema_mutation_hints'] = []\n"
+            "                doc['llvm_probes']['ema_mutation_hint_count'] = 0\n"
+            "        open(p, 'w', encoding='utf-8', newline='\\n').write(json.dumps(doc, indent=2) + '\\n')\n"
+            "sys.exit(rc)\n",
+        )
+        if os.name == "nt":
+            shim_Launcher = tmp_p / "ema_strip_shim.cmd"
+            shim_Launcher.write_bytes(
+                f'@"{sys.executable}" -B "{shim_py}" %*\r\n'.encode("utf-8")
+            )
+        else:
+            shim_Launcher = tmp_p / "ema_strip_shim.sh"
+            write_lf(shim_Launcher, f'#!/bin/sh\nexec "{sys.executable}" -B "{shim_py}" "$@"\n')
+            shim_Launcher.chmod(0o755)
+
+        ws_ema_neg = HermeticWorkspace(tmp_p / "ws_ema_strip", shim_Launcher, resource_dir)
+        f_ema_s6 = ws_ema_neg.write_source("opt_s6_render.cpp", s6_layout_only_cpp)
+        f_ema_dm = ws_ema_neg.write_source(
+            "opt_distmatrix.cpp",
+            _build_win_dm_variant(
+                "    const auto& spec = kDmSpecs[0];\n"
+                "    auto local = ctx;\n"
+                "    local.logical_processors += 2u;\n"
+                "    const uintptr_t target_addr = local.exe_base + spec.rva;\n"
+                "    mts_install_detour(spec.name, target_addr, fn, orig, spec.expected_sig, spec.sig_len);"
+            ),
+        )
+        ws_ema_neg.write_census_baseline()
+        cc_ema_neg = ws_ema_neg.write_compile_commands([f_ema_s6, f_ema_dm])
+
+        prev_strip_mode = os.environ.get("MTS_TEST_STRIP_EMA_MODE")
+        try:
+            # Mode 1: Raw `llvm_probes` deleted -> reconciler MUST NOT synthesize fake observational defaults
+            os.environ["MTS_TEST_STRIP_EMA_MODE"] = "delete"
+            out_del = tmp_p / "out_ema_deleted"
+            _, diff_del = ws_ema_neg.run_reconciler(cc_ema_neg, out_del, min_site_floor=1)
+            clang_del = _read_clang_report(out_del)
+            if clang_del.get("llvm_probes") is not None or diff_del.get("llvm_probes_observational") is not None:
+                fail(
+                    f"Suite 10.4: reconcile_verifiers.py synthesized fake llvm_probes when raw EMA output was deleted: "
+                    f"clang={clang_del.get('llvm_probes')}, diff={diff_del.get('llvm_probes_observational')}"
+                )
+            caught_del = False
+            try:
+                _assert_authentic_ema_probes(clang_del, diff_del, "ema_deleted_neg", expect_hit=True)
+            except Phase15TestFailure:
+                caught_del = True
+            if not caught_del:
+                fail("Suite 10.4: _assert_authentic_ema_probes failed to reject missing raw EMA output!")
+
+            # Mode 2: Raw `ema_mutation_hints` emptied -> authentic hint assertion MUST reject missing mutation record
+            os.environ["MTS_TEST_STRIP_EMA_MODE"] = "empty"
+            out_emp = tmp_p / "out_ema_emptied"
+            _, diff_emp = ws_ema_neg.run_reconciler(cc_ema_neg, out_emp, min_site_floor=1)
+            clang_emp = _read_clang_report(out_emp)
+            caught_emp = False
+            try:
+                _assert_authentic_ema_probes(clang_emp, diff_emp, "ema_emptied_neg", expect_hit=True)
+            except Phase15TestFailure:
+                caught_emp = True
+            if not caught_emp:
+                fail("Suite 10.4: _assert_authentic_ema_probes failed to reject emptied raw EMA mutation hints!")
+        finally:
+            if prev_strip_mode is None:
+                os.environ.pop("MTS_TEST_STRIP_EMA_MODE", None)
+            else:
+                os.environ["MTS_TEST_STRIP_EMA_MODE"] = prev_strip_mode
+
     print(
-        "  [PASS] Full 27-scenario matrix (18/18 bad blocked, 9/9 good passed), 13 paired Win64 MtContext/HookSpec variants, and observational EMA probe verified."
+        "  [PASS] Full 27-scenario matrix (18/18 bad, 9/9 good, 27/27 authentic EMA), 12 PopMod local-ref/memptr cases, 19 Win64 variants, and negative EMA-strip checks verified."
     )
 
 

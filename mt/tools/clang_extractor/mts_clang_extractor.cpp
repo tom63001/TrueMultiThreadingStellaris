@@ -1585,6 +1585,25 @@ struct PointsToSet {
   }
 };
 
+struct MemberPtrSet {
+  bool Unknown = false;
+  std::set<const clang::FieldDecl *> Fields;
+
+  void addField(const clang::FieldDecl *FD) {
+    if (FD)
+      Fields.insert(FD->getCanonicalDecl());
+  }
+
+  void mergeFrom(const MemberPtrSet &O) {
+    Unknown = Unknown || O.Unknown;
+    Fields.insert(O.Fields.begin(), O.Fields.end());
+  }
+
+  bool operator==(const MemberPtrSet &O) const {
+    return Unknown == O.Unknown && Fields == O.Fields;
+  }
+};
+
 struct BlockDataflowState {
   bool Initialized = false;
   std::map<const clang::VarDecl *, RowBindingState> RowVars;
@@ -1596,6 +1615,7 @@ struct BlockDataflowState {
   std::set<const clang::VarDecl *> MutatedVars;
   std::map<const clang::VarDecl *, PointsToSet> RefTargets;
   std::map<const clang::VarDecl *, PointsToSet> PtrTargets;
+  std::map<const clang::VarDecl *, MemberPtrSet> MemPtrTargets;
   std::map<FieldTarget, PointsToSet> FieldRefTargets;
   std::map<FieldTarget, PointsToSet> FieldPtrTargets;
   std::set<FieldTarget> AddressTakenTargets;
@@ -1628,7 +1648,7 @@ struct BlockDataflowState {
            PtrVars == O.PtrVars && PtrAliasVars == O.PtrAliasVars &&
            InitializedLocalVars == O.InitializedLocalVars &&
            MutatedVars == O.MutatedVars && RefTargets == O.RefTargets &&
-           PtrTargets == O.PtrTargets &&
+           PtrTargets == O.PtrTargets && MemPtrTargets == O.MemPtrTargets &&
            FieldRefTargets == O.FieldRefTargets &&
            FieldPtrTargets == O.FieldPtrTargets &&
            AddressTakenTargets == O.AddressTakenTargets &&
@@ -1750,6 +1770,15 @@ BlockDataflowState joinDataflowStates(const BlockDataflowState &A,
       Out.PtrTargets[VD] = BPts;
     } else {
       It->second.mergeFrom(BPts);
+    }
+  }
+
+  for (const auto &[VD, BMp] : B.MemPtrTargets) {
+    auto It = Out.MemPtrTargets.find(VD);
+    if (It == Out.MemPtrTargets.end()) {
+      Out.MemPtrTargets[VD] = BMp;
+    } else {
+      It->second.mergeFrom(BMp);
     }
   }
 
@@ -1996,6 +2025,7 @@ PrimitiveSinkMatch classifyPrimitiveSinkCall(const clang::CallExpr *CE) {
 
 struct ParamBindingEnv {
   std::map<const clang::VarDecl *, const clang::Expr *> ArgExprs;
+  const clang::Expr *ImplicitThisObj = nullptr;
   const BlockDataflowState *CallerState = nullptr;
   const std::map<const clang::VarDecl *, LoopCoverageInfo> *CallerForLoops =
       nullptr;
@@ -2031,10 +2061,13 @@ public:
            std::map<const clang::VarDecl *, RangeForCoverageInfo>>
       FnRangeLoops;
   std::set<const clang::FunctionDecl *> HelperFunctionsWithSinks;
-  std::map<const clang::FunctionDecl *, std::unique_ptr<clang::CFG>> CachedCfgs;
+  mutable std::map<const clang::FunctionDecl *, std::unique_ptr<clang::CFG>>
+      CachedCfgs;
   std::map<const clang::FunctionDecl *, BlockDataflowState>
       CachedCalleeSummaries;
   llvm::SmallPtrSet<const clang::FunctionDecl *, 8> ActiveInlineSimFns;
+  mutable llvm::SmallPtrSet<const clang::FunctionDecl *, 8>
+      ActiveReturnResolveFns;
 
   TuSemanticAnalyzer(clang::ASTContext &Ctx, llvm::StringRef TargetId,
                      llvm::StringRef ModuleName, llvm::StringRef Role,
@@ -3208,11 +3241,304 @@ public:
     return std::nullopt;
   }
 
+  const MemberPtrSet *
+  lookupMemPtrTargets(const clang::VarDecl *Canon,
+                      const BlockDataflowState &State,
+                      const ParamBindingEnv *Env = nullptr) const {
+    if (!Canon)
+      return nullptr;
+    Canon = Canon->getCanonicalDecl();
+    auto It = State.MemPtrTargets.find(Canon);
+    if (It != State.MemPtrTargets.end())
+      return &It->second;
+    if (!llvm::isa<clang::ParmVarDecl>(Canon)) {
+      for (const ParamBindingEnv *CurEnv = Env; CurEnv;
+           CurEnv = CurEnv->ParentEnv) {
+        if (CurEnv->CallerState) {
+          auto CIt = CurEnv->CallerState->MemPtrTargets.find(Canon);
+          if (CIt != CurEnv->CallerState->MemPtrTargets.end())
+            return &CIt->second;
+        }
+      }
+      if (const auto *OuterFD = llvm::dyn_cast_or_null<clang::FunctionDecl>(
+              Canon->getDeclContext())) {
+        auto ExIt = FnExitStates.find(OuterFD);
+        if (ExIt != FnExitStates.end()) {
+          auto OIt = ExIt->second.MemPtrTargets.find(Canon);
+          if (OIt != ExIt->second.MemPtrTargets.end())
+            return &OIt->second;
+        }
+      }
+    }
+    return nullptr;
+  }
+
+  MemberPtrSet evalMemberPointerFields(
+      const clang::Expr *RhsE, const BlockDataflowState &State, int Depth = 0,
+      const ParamBindingEnv *Env = nullptr) const {
+    MemberPtrSet Out;
+    if (!RhsE || Depth > 8) {
+      Out.Unknown = true;
+      return Out;
+    }
+    const clang::Expr *S = stripAllCasts(RhsE);
+    if (!S) {
+      Out.Unknown = true;
+      return Out;
+    }
+    if (isNullOrZeroPtrExpr(S, Ctx))
+      return Out;
+
+    if (const auto *UO = llvm::dyn_cast<clang::UnaryOperator>(S)) {
+      if (UO->getOpcode() == clang::UO_AddrOf) {
+        const clang::Expr *Sub = stripParensAndImplicit(UO->getSubExpr());
+        if (const auto *DRE = llvm::dyn_cast_or_null<clang::DeclRefExpr>(Sub)) {
+          if (const auto *FD = llvm::dyn_cast<clang::FieldDecl>(DRE->getDecl())) {
+            Out.addField(FD);
+            return Out;
+          }
+        }
+      }
+    }
+
+    if (const auto *DRE = llvm::dyn_cast<clang::DeclRefExpr>(S)) {
+      if (const auto *BD = llvm::dyn_cast<clang::BindingDecl>(DRE->getDecl())) {
+        if (const clang::Expr *BE = BD->getBinding())
+          return evalMemberPointerFields(BE, State, Depth + 1, Env);
+      }
+      if (const auto *VD = llvm::dyn_cast<clang::VarDecl>(DRE->getDecl())) {
+        const clang::VarDecl *Canon = VD->getCanonicalDecl();
+        if (VD->getType()->isReferenceType()) {
+          PointsToSet RefPts = resolveLValueTargets(S, State, Depth + 1, Env);
+          if (RefPts.Unknown || RefPts.FieldTargets.empty()) {
+            Out.Unknown = true;
+            return Out;
+          }
+          for (const FieldTarget &FT : RefPts.FieldTargets) {
+            if (FT.Field != nullptr) {
+              Out.Unknown = true;
+              continue;
+            }
+            if (const MemberPtrSet *MFound =
+                    lookupMemPtrTargets(FT.BaseVar, State, Env)) {
+              Out.mergeFrom(*MFound);
+            } else if (!State.MutatedVars.count(FT.BaseVar) &&
+                       FT.BaseVar->getAnyInitializer()) {
+              Out.mergeFrom(evalMemberPointerFields(
+                  FT.BaseVar->getAnyInitializer(), State, Depth + 1, Env));
+            } else {
+              Out.Unknown = true;
+            }
+          }
+          return Out;
+        }
+        if (const MemberPtrSet *Found = lookupMemPtrTargets(Canon, State, Env))
+          return *Found;
+        if (VD->isInitCapture() && VD->getInit())
+          return evalMemberPointerFields(VD->getInit(), State, Depth + 1, Env);
+        if (const auto *PVD = llvm::dyn_cast<clang::ParmVarDecl>(VD)) {
+          if (Env && Env->CallerState && !State.MutatedVars.count(Canon)) {
+            auto PIt = Env->ArgExprs.find(PVD->getCanonicalDecl());
+            if (PIt != Env->ArgExprs.end()) {
+              return evalMemberPointerFields(PIt->second, *Env->CallerState,
+                                             Depth + 1, Env->ParentEnv);
+            }
+          }
+        }
+        if (!State.MutatedVars.count(Canon) && VD->getAnyInitializer()) {
+          return evalMemberPointerFields(VD->getAnyInitializer(), State,
+                                         Depth + 1, Env);
+        }
+        Out.Unknown = true;
+        return Out;
+      }
+    }
+
+    if (const auto *BO = llvm::dyn_cast<clang::BinaryOperator>(S)) {
+      if (BO->getOpcode() == clang::BO_Assign)
+        return evalMemberPointerFields(BO->getRHS(), State, Depth + 1, Env);
+    }
+
+    if (const auto *CO = llvm::dyn_cast<clang::ConditionalOperator>(S)) {
+      MemberPtrSet TSet =
+          evalMemberPointerFields(CO->getTrueExpr(), State, Depth + 1, Env);
+      MemberPtrSet FSet =
+          evalMemberPointerFields(CO->getFalseExpr(), State, Depth + 1, Env);
+      Out.mergeFrom(TSet);
+      Out.mergeFrom(FSet);
+      return Out;
+    }
+
+    if (const auto *CE = llvm::dyn_cast<clang::CallExpr>(S)) {
+      const clang::FunctionDecl *DirectCallee = CE->getDirectCallee();
+      if (DirectCallee && DirectCallee->doesThisDeclarationHaveABody() &&
+          isUserSourceLoc(DirectCallee->getLocation()) &&
+          !isSdkHeaderLoc(DirectCallee->getLocation())) {
+        const clang::FunctionDecl *DefFD = DirectCallee->getDefinition()
+                                               ? DirectCallee->getDefinition()
+                                               : DirectCallee;
+        if (DefFD && DefFD->getBody() &&
+            DefFD->getReturnType()->isMemberDataPointerType()) {
+          const bool IsOpCall = llvm::isa<clang::CXXOperatorCallExpr>(CE) &&
+                                llvm::isa<clang::CXXMethodDecl>(DefFD);
+          const unsigned ArgShift = IsOpCall ? 1u : 0u;
+          ParamBindingEnv CallEnv;
+          for (unsigned P = 0;
+               P < DefFD->getNumParams() && (P + ArgShift) < CE->getNumArgs();
+               ++P) {
+            CallEnv.ArgExprs[DefFD->getParamDecl(P)->getCanonicalDecl()] =
+                CE->getArg(P + ArgShift);
+          }
+          CallEnv.CallerState = &State;
+          CallEnv.ParentEnv = Env;
+
+          class PmReturnCollector
+              : public clang::RecursiveASTVisitor<PmReturnCollector> {
+          public:
+            std::vector<const clang::Expr *> RetExprs;
+            bool TraverseLambdaExpr(clang::LambdaExpr *) { return true; }
+            bool VisitReturnStmt(clang::ReturnStmt *RS) {
+              if (RS && RS->getRetValue())
+                RetExprs.push_back(RS->getRetValue());
+              return true;
+            }
+          };
+          PmReturnCollector RC;
+          RC.TraverseStmt(DefFD->getBody());
+          if (!RC.RetExprs.empty()) {
+            for (const clang::Expr *RE : RC.RetExprs) {
+              Out.mergeFrom(
+                  evalMemberPointerFields(RE, State, Depth + 1, &CallEnv));
+            }
+            return Out;
+          }
+        }
+      }
+    }
+
+    Out.Unknown = true;
+    return Out;
+  }
+
+  void stepAliasOnlyStmt(const clang::Stmt *S, BlockDataflowState &Cur,
+                         int Depth, const ParamBindingEnv *CallEnv) const {
+    if (!S)
+      return;
+    if (const auto *DS = llvm::dyn_cast<clang::DeclStmt>(S)) {
+      for (const clang::Decl *D : DS->decls()) {
+        const auto *VD = llvm::dyn_cast<clang::VarDecl>(D);
+        if (!VD)
+          continue;
+        const clang::VarDecl *Canon = VD->getCanonicalDecl();
+        const clang::Expr *Init = VD->getInit();
+        if (!Init)
+          continue;
+        Cur.InitializedLocalVars.insert(Canon);
+        const clang::Expr *CleanInit = stripParensAndImplicit(Init);
+        if (const auto *CXXC =
+                llvm::dyn_cast<clang::CXXConstructExpr>(CleanInit)) {
+          if (CXXC->getNumArgs() == 1)
+            CleanInit = stripParensAndImplicit(CXXC->getArg(0));
+        }
+        if (VD->getType()->isReferenceType()) {
+          Cur.RefTargets[Canon] =
+              resolveLValueTargets(CleanInit, Cur, Depth + 1, CallEnv);
+          continue;
+        }
+        if (VD->getType()->isPointerType()) {
+          Cur.PtrTargets[Canon] =
+              evalPointerTargets(Init, Cur, Depth + 1, CallEnv);
+          continue;
+        }
+        if (VD->getType()->isMemberDataPointerType()) {
+          Cur.MemPtrTargets[Canon] =
+              evalMemberPointerFields(Init, Cur, Depth + 1, CallEnv);
+          continue;
+        }
+        if (const clang::RecordDecl *VarRD =
+                VD->getType()->getAsRecordDecl()) {
+          recordAggregateMemberAliases(Canon, VarRD, Init, Cur, Depth + 1,
+                                       CallEnv);
+        }
+      }
+      return;
+    }
+
+    if (const auto *BO = llvm::dyn_cast<clang::BinaryOperator>(S)) {
+      if (!BO->isAssignmentOp())
+        return;
+      const clang::Expr *LHS = stripParensAndImplicit(BO->getLHS());
+      if (const auto *ME = llvm::dyn_cast<clang::MemberExpr>(LHS)) {
+        if (const auto *FD =
+                llvm::dyn_cast<clang::FieldDecl>(ME->getMemberDecl())) {
+          if (!FD->getType()->isReferenceType() &&
+              FD->getType()->isPointerType()) {
+            PointsToSet BasePts =
+                ME->isArrow()
+                    ? evalPointerTargets(ME->getBase(), Cur, Depth + 1, CallEnv)
+                    : resolveLValueTargets(ME->getBase(), Cur, Depth + 1,
+                                           CallEnv);
+            if (BO->getOpcode() == clang::BO_Assign && !BasePts.Unknown &&
+                BasePts.Targets.size() == 1) {
+              Cur.FieldPtrTargets[FieldTarget{*BasePts.Targets.begin(),
+                                              FD->getCanonicalDecl()}] =
+                  evalPointerTargets(BO->getRHS(), Cur, Depth + 1, CallEnv);
+            } else {
+              for (const clang::VarDecl *ObjV : BasePts.Targets) {
+                Cur.FieldPtrTargets[FieldTarget{ObjV, FD->getCanonicalDecl()}]
+                    .Unknown = true;
+              }
+            }
+          }
+        }
+        return;
+      }
+      if (const auto *DRE = llvm::dyn_cast<clang::DeclRefExpr>(LHS)) {
+        if (const auto *VD = llvm::dyn_cast<clang::VarDecl>(DRE->getDecl())) {
+          const clang::VarDecl *Canon = VD->getCanonicalDecl();
+          if (VD->getType()->isPointerType()) {
+            Cur.MutatedVars.insert(Canon);
+            if (BO->getOpcode() == clang::BO_Assign) {
+              Cur.PtrTargets[Canon] =
+                  evalPointerTargets(BO->getRHS(), Cur, Depth + 1, CallEnv);
+            } else {
+              Cur.PtrTargets[Canon].Unknown = true;
+            }
+          } else if (VD->getType()->isMemberDataPointerType()) {
+            Cur.MutatedVars.insert(Canon);
+            if (BO->getOpcode() == clang::BO_Assign) {
+              Cur.MemPtrTargets[Canon] = evalMemberPointerFields(
+                  BO->getRHS(), Cur, Depth + 1, CallEnv);
+            } else {
+              Cur.MemPtrTargets[Canon].Unknown = true;
+            }
+          }
+        }
+      }
+      return;
+    }
+
+    if (const auto *UO = llvm::dyn_cast<clang::UnaryOperator>(S)) {
+      if (UO->isIncrementDecrementOp()) {
+        const clang::Expr *Sub = stripParensAndImplicit(UO->getSubExpr());
+        if (const auto *DRE = llvm::dyn_cast<clang::DeclRefExpr>(Sub)) {
+          if (const auto *VD = llvm::dyn_cast<clang::VarDecl>(DRE->getDecl())) {
+            if (VD->getType()->isPointerType()) {
+              const clang::VarDecl *Canon = VD->getCanonicalDecl();
+              Cur.MutatedVars.insert(Canon);
+              Cur.PtrTargets[Canon].Unknown = true;
+            }
+          }
+        }
+      }
+    }
+  }
+
   std::optional<PointsToSet>
   resolveCallReturnedTargets(const clang::CallExpr *CE, bool ExpectRefReturn,
                              const BlockDataflowState &State, int Depth,
                              const ParamBindingEnv *Env) const {
-    if (!CE || Depth > 8)
+    if (!CE)
       return std::nullopt;
     const clang::FunctionDecl *DirectCallee = CE->getDirectCallee();
     if (!DirectCallee || !DirectCallee->doesThisDeclarationHaveABody() ||
@@ -3230,42 +3556,156 @@ public:
     if (!ExpectRefReturn && !DefFD->getReturnType()->isPointerType())
       return std::nullopt;
 
+    if (Depth > 8 || ActiveReturnResolveFns.contains(DefFD) ||
+        ActiveReturnResolveFns.size() >= 4) {
+      PointsToSet FailClosed;
+      FailClosed.Unknown = true;
+      return FailClosed;
+    }
+
     const bool IsOpCall = llvm::isa<clang::CXXOperatorCallExpr>(CE) &&
                           llvm::isa<clang::CXXMethodDecl>(DefFD);
     const unsigned ArgShift = IsOpCall ? 1u : 0u;
 
     ParamBindingEnv CallEnv;
-    for (unsigned P = 0;
-         P < DefFD->getNumParams() && (P + ArgShift) < CE->getNumArgs(); ++P) {
-      CallEnv.ArgExprs[DefFD->getParamDecl(P)->getCanonicalDecl()] =
-          CE->getArg(P + ArgShift);
+    if (const auto *MCE = llvm::dyn_cast<clang::CXXMemberCallExpr>(CE)) {
+      CallEnv.ImplicitThisObj = MCE->getImplicitObjectArgument();
+    } else if (IsOpCall && CE->getNumArgs() >= 1) {
+      CallEnv.ImplicitThisObj = CE->getArg(0);
     }
     CallEnv.CallerState = &State;
     CallEnv.ParentEnv = Env;
 
-    class ReturnCollector : public clang::RecursiveASTVisitor<ReturnCollector> {
-    public:
-      std::vector<const clang::Expr *> RetExprs;
-      bool TraverseLambdaExpr(clang::LambdaExpr *) { return true; }
-      bool VisitReturnStmt(clang::ReturnStmt *RS) {
-        if (RS && RS->getRetValue())
-          RetExprs.push_back(RS->getRetValue());
-        return true;
+    ActiveReturnResolveFns.insert(DefFD);
+    BlockDataflowState SeedEntry = State;
+    SeedEntry.Initialized = true;
+
+    for (unsigned P = 0;
+         P < DefFD->getNumParams() && (P + ArgShift) < CE->getNumArgs(); ++P) {
+      const clang::ParmVarDecl *PVD = DefFD->getParamDecl(P);
+      const clang::VarDecl *PCanon = PVD->getCanonicalDecl();
+      const clang::Expr *ArgE = CE->getArg(P + ArgShift);
+      CallEnv.ArgExprs[PCanon] = ArgE;
+      if (PVD->getType()->isReferenceType()) {
+        SeedEntry.RefTargets[PCanon] =
+            resolveLValueTargets(ArgE, State, Depth + 1, Env);
+      } else if (PVD->getType()->isPointerType()) {
+        SeedEntry.PtrTargets[PCanon] =
+            evalPointerTargets(ArgE, State, Depth + 1, Env);
+      } else if (PVD->getType()->isMemberDataPointerType()) {
+        SeedEntry.MemPtrTargets[PCanon] =
+            evalMemberPointerFields(ArgE, State, Depth + 1, Env);
+      } else if (const clang::RecordDecl *PRD =
+                     PVD->getType()->getAsRecordDecl()) {
+        recordAggregateMemberAliases(PCanon, PRD, ArgE, SeedEntry, Depth + 1,
+                                     Env);
       }
-    };
-    ReturnCollector RC;
-    RC.TraverseStmt(DefFD->getBody());
-    if (RC.RetExprs.empty())
-      return std::nullopt;
+    }
+
+    const clang::CFG *Cfg = getFunctionCfg(DefFD);
+    if (!Cfg) {
+      ActiveReturnResolveFns.erase(DefFD);
+      PointsToSet FailClosed;
+      FailClosed.Unknown = true;
+      return FailClosed;
+    }
+
+    std::vector<BlockDataflowState> InStates(Cfg->getNumBlockIDs());
+    std::vector<BlockDataflowState> OutStates(Cfg->getNumBlockIDs());
+    const unsigned EntryID = Cfg->getEntry().getBlockID();
+    InStates[EntryID] = SeedEntry;
+
+    std::deque<const clang::CFGBlock *> Worklist;
+    std::vector<bool> InQueue(Cfg->getNumBlockIDs(), false);
+    Worklist.push_back(&Cfg->getEntry());
+    InQueue[EntryID] = true;
+
+    int Iterations = 0;
+    const int MaxIterations =
+        static_cast<int>(Cfg->getNumBlockIDs()) * 16 + 64;
+    while (!Worklist.empty() && Iterations++ < MaxIterations) {
+      const clang::CFGBlock *Block = Worklist.front();
+      Worklist.pop_front();
+      unsigned BID = Block->getBlockID();
+      InQueue[BID] = false;
+
+      BlockDataflowState JoinedIn;
+      if (Block == &Cfg->getEntry()) {
+        JoinedIn = SeedEntry;
+      } else {
+        for (auto PIt = Block->pred_begin(); PIt != Block->pred_end(); ++PIt) {
+          const clang::CFGBlock *Pred = *PIt;
+          if (Pred && OutStates[Pred->getBlockID()].Initialized)
+            JoinedIn = joinDataflowStates(JoinedIn, OutStates[Pred->getBlockID()]);
+        }
+        if (!JoinedIn.Initialized)
+          continue;
+      }
+      InStates[BID] = JoinedIn;
+
+      BlockDataflowState Cur = JoinedIn;
+      for (const clang::CFGElement &Elem : *Block) {
+        if (auto CS = Elem.getAs<clang::CFGStmt>())
+          stepAliasOnlyStmt(CS->getStmt(), Cur, Depth, &CallEnv);
+      }
+
+      if (!(Cur == OutStates[BID])) {
+        OutStates[BID] = Cur;
+        for (auto SIt = Block->succ_begin(); SIt != Block->succ_end(); ++SIt) {
+          const clang::CFGBlock *Succ = *SIt;
+          if (Succ && !InQueue[Succ->getBlockID()]) {
+            Worklist.push_back(Succ);
+            InQueue[Succ->getBlockID()] = true;
+          }
+        }
+      }
+    }
 
     PointsToSet Merged;
-    for (const clang::Expr *RE : RC.RetExprs) {
-      PointsToSet Sub =
-          ExpectRefReturn
-              ? resolveLValueTargets(RE, State, Depth + 1, &CallEnv)
-              : evalPointerTargets(RE, State, Depth + 1, &CallEnv);
-      Merged.mergeFrom(Sub);
+    bool SawReturn = false;
+    for (const clang::CFGBlock *Block : *Cfg) {
+      if (!Block || !InStates[Block->getBlockID()].Initialized)
+        continue;
+      BlockDataflowState Cur = InStates[Block->getBlockID()];
+      for (const clang::CFGElement &Elem : *Block) {
+        auto CS = Elem.getAs<clang::CFGStmt>();
+        if (!CS)
+          continue;
+        const clang::Stmt *St = CS->getStmt();
+        stepAliasOnlyStmt(St, Cur, Depth, &CallEnv);
+        const auto *RS = llvm::dyn_cast_or_null<clang::ReturnStmt>(St);
+        if (!RS || !RS->getRetValue())
+          continue;
+        SawReturn = true;
+        PointsToSet Sub =
+            ExpectRefReturn
+                ? resolveLValueTargets(RS->getRetValue(), Cur, Depth + 1,
+                                       &CallEnv)
+                : evalPointerTargets(RS->getRetValue(), Cur, Depth + 1,
+                                     &CallEnv);
+        if (Sub.Unknown)
+          Merged.Unknown = true;
+        if (ExpectRefReturn && Sub.FieldTargets.empty())
+          Merged.Unknown = true;
+        for (const FieldTarget &FT : Sub.FieldTargets) {
+          // Never allow a callee stack-local variable or by-value parameter
+          // of DefFD to escape as a clean non-Unknown target in the caller!
+          if (!FT.BaseVar ||
+              (FT.BaseVar->getDeclContext() == DefFD &&
+               FT.BaseVar->isLocalVarDeclOrParm())) {
+            Merged.Unknown = true;
+          } else if (FT.Field) {
+            Merged.addFieldVar(FT.BaseVar, FT.Field);
+          } else {
+            Merged.addWholeVar(FT.BaseVar);
+          }
+        }
+      }
     }
+
+    ActiveReturnResolveFns.erase(DefFD);
+    if (!SawReturn || (ExpectRefReturn && Merged.FieldTargets.empty()))
+      Merged.Unknown = true;
     return Merged;
   }
 
@@ -3327,16 +3767,27 @@ public:
           if (VD->isInitCapture() && VD->getInit())
             return resolveLValueTargets(VD->getInit(), State, Depth + 1, Env);
           if (const auto *PVD = llvm::dyn_cast<clang::ParmVarDecl>(VD)) {
+            const bool IsHookSpecParam =
+                classifyHookStruct(
+                    PVD->getType().getNonReferenceType()->getAsRecordDecl())
+                    .has_value();
             if (Env && Env->CallerState && !State.MutatedVars.count(Canon) &&
-                !classifyHookStruct(
-                     PVD->getType().getNonReferenceType()->getAsRecordDecl())
-                     .has_value()) {
+                !IsHookSpecParam) {
               auto PIt = Env->ArgExprs.find(PVD->getCanonicalDecl());
               if (PIt != Env->ArgExprs.end()) {
                 return resolveLValueTargets(PIt->second, *Env->CallerState,
                                             Depth + 1, Env->ParentEnv);
               }
             }
+            if (Env && !IsHookSpecParam) {
+              Out.Unknown = true;
+              return Out;
+            }
+          } else {
+            if (VD->getInit())
+              return resolveLValueTargets(VD->getInit(), State, Depth + 1, Env);
+            Out.Unknown = true;
+            return Out;
           }
         }
         Out.addWholeVar(Canon);
@@ -3440,9 +3891,40 @@ public:
             (BO->getOpcode() == clang::BO_PtrMemI)
                 ? evalPointerTargets(BO->getLHS(), State, Depth + 1, Env)
                 : resolveLValueTargets(BO->getLHS(), State, Depth + 1, Env);
+        MemberPtrSet MP =
+            evalMemberPointerFields(BO->getRHS(), State, Depth + 1, Env);
         Out.Unknown = BasePts.Unknown;
-        for (const clang::VarDecl *ObjV : BasePts.Targets)
-          Out.addWholeVar(ObjV);
+        if (!MP.Unknown && !MP.Fields.empty()) {
+          for (const clang::VarDecl *ObjV : BasePts.Targets) {
+            for (const clang::FieldDecl *FD : MP.Fields)
+              Out.addFieldVar(ObjV, FD);
+          }
+          return Out;
+        }
+        const auto *MPT =
+            BO->getRHS()->getType()->getAs<clang::MemberPointerType>();
+        clang::QualType WantedFieldTy =
+            MPT ? MPT->getPointeeType().getCanonicalType().getUnqualifiedType()
+                : clang::QualType();
+        for (const clang::VarDecl *ObjV : BasePts.Targets) {
+          bool MatchedCompatible = false;
+          if (!WantedFieldTy.isNull()) {
+            if (const clang::RecordDecl *ObjRD =
+                    ObjV->getType().getNonReferenceType()->getAsRecordDecl()) {
+              if (const clang::RecordDecl *DefRD = ObjRD->getDefinition()) {
+                for (const clang::FieldDecl *FD : DefRD->fields()) {
+                  if (FD->getType().getCanonicalType().getUnqualifiedType() ==
+                      WantedFieldTy) {
+                    Out.addFieldVar(ObjV, FD);
+                    MatchedCompatible = true;
+                  }
+                }
+              }
+            }
+          }
+          if (!MatchedCompatible)
+            Out.addWholeVar(ObjV);
+        }
         return Out;
       }
     }
@@ -3477,6 +3959,24 @@ public:
     }
     if (isNullOrZeroPtrExpr(S, Ctx))
       return Out;
+
+    if (llvm::isa<clang::CXXThisExpr>(S)) {
+      for (const ParamBindingEnv *CurEnv = Env; CurEnv;
+           CurEnv = CurEnv->ParentEnv) {
+        if (CurEnv->ImplicitThisObj && CurEnv->CallerState) {
+          if (CurEnv->ImplicitThisObj->getType()->isPointerType()) {
+            return evalPointerTargets(CurEnv->ImplicitThisObj,
+                                      *CurEnv->CallerState, Depth + 1,
+                                      CurEnv->ParentEnv);
+          }
+          return resolveLValueTargets(CurEnv->ImplicitThisObj,
+                                      *CurEnv->CallerState, Depth + 1,
+                                      CurEnv->ParentEnv);
+        }
+      }
+      Out.Unknown = true;
+      return Out;
+    }
 
     if (const auto *UO = llvm::dyn_cast<clang::UnaryOperator>(S)) {
       if (UO->getOpcode() == clang::UO_AddrOf)
@@ -3626,8 +4126,9 @@ public:
   void recordAggregateMemberAliases(const clang::VarDecl *ObjCanon,
                                     const clang::RecordDecl *RD,
                                     const clang::Expr *InitExpr,
-                                    BlockDataflowState &State) const {
-    if (!ObjCanon || !RD || !InitExpr)
+                                    BlockDataflowState &State, int Depth = 0,
+                                    const ParamBindingEnv *Env = nullptr) const {
+    if (!ObjCanon || !RD || !InitExpr || Depth > 8)
       return;
     ObjCanon = ObjCanon->getCanonicalDecl();
     RD = RD->getDefinition();
@@ -3648,14 +4149,16 @@ public:
           continue;
         const clang::FieldDecl *FCanon = FD->getCanonicalDecl();
         if (FD->getType()->isReferenceType()) {
-          PointsToSet FPts = resolveLValueTargets(Inits[Idx], State);
+          PointsToSet FPts =
+              resolveLValueTargets(Inits[Idx], State, Depth + 1, Env);
           State.FieldRefTargets[FieldTarget{ObjCanon, FCanon}] = FPts;
           if (!FD->getType().getNonReferenceType().isConstQualified()) {
             State.AddressTakenTargets.insert(FPts.FieldTargets.begin(),
                                              FPts.FieldTargets.end());
           }
         } else if (FD->getType()->isPointerType()) {
-          PointsToSet PPts = evalPointerTargets(Inits[Idx], State);
+          PointsToSet PPts =
+              evalPointerTargets(Inits[Idx], State, Depth + 1, Env);
           State.FieldPtrTargets[FieldTarget{ObjCanon, FCanon}] = PPts;
           if (!FD->getType()->getPointeeType().isConstQualified()) {
             State.AddressTakenTargets.insert(PPts.FieldTargets.begin(),
@@ -3685,22 +4188,24 @@ public:
       if (!CD)
         return;
       if (CD->isCopyOrMoveConstructor() && CXXC->getNumArgs() >= 1) {
-        PointsToSet SrcPts = resolveLValueTargets(CXXC->getArg(0), State);
+        PointsToSet SrcPts =
+            resolveLValueTargets(CXXC->getArg(0), State, Depth + 1, Env);
         if (!SrcPts.Unknown && SrcPts.Targets.size() == 1) {
           const clang::VarDecl *SrcCanon = *SrcPts.Targets.begin();
           for (const clang::FieldDecl *FD : RD->fields()) {
             const clang::FieldDecl *FCanon = FD->getCanonicalDecl();
             FieldTarget SrcFT{SrcCanon, FCanon};
             FieldTarget DstFT{ObjCanon, FCanon};
-            auto RIt = State.FieldRefTargets.find(SrcFT);
-            if (RIt != State.FieldRefTargets.end())
-              State.FieldRefTargets[DstFT] = RIt->second;
-            auto PIt = State.FieldPtrTargets.find(SrcFT);
-            if (PIt != State.FieldPtrTargets.end())
-              State.FieldPtrTargets[DstFT] = PIt->second;
+            if (const PointsToSet *FR =
+                    lookupFieldRefTargets(SrcFT, State, Env))
+              State.FieldRefTargets[DstFT] = *FR;
+            if (const PointsToSet *FP =
+                    lookupFieldPtrTargets(SrcFT, State, Env))
+              State.FieldPtrTargets[DstFT] = *FP;
           }
         } else {
-          recordAggregateMemberAliases(ObjCanon, RD, CXXC->getArg(0), State);
+          recordAggregateMemberAliases(ObjCanon, RD, CXXC->getArg(0), State,
+                                       Depth + 1, Env);
         }
         return;
       }
@@ -3724,7 +4229,7 @@ public:
           if (FD->getType()->isReferenceType()) {
             PointsToSet FPts;
             if (MappedArg)
-              FPts = resolveLValueTargets(MappedArg, State);
+              FPts = resolveLValueTargets(MappedArg, State, Depth + 1, Env);
             else
               FPts.Unknown = true;
             State.FieldRefTargets[FieldTarget{ObjCanon, FCanon}] = FPts;
@@ -3733,7 +4238,8 @@ public:
                                                FPts.FieldTargets.end());
             }
           } else if (FD->getType()->isPointerType() && MappedArg) {
-            PointsToSet PPts = evalPointerTargets(MappedArg, State);
+            PointsToSet PPts =
+                evalPointerTargets(MappedArg, State, Depth + 1, Env);
             State.FieldPtrTargets[FieldTarget{ObjCanon, FCanon}] = PPts;
             if (!FD->getType()->getPointeeType().isConstQualified()) {
               State.AddressTakenTargets.insert(PPts.FieldTargets.begin(),
@@ -3763,17 +4269,25 @@ public:
               continue;
             const auto *CVD =
                 llvm::dyn_cast_or_null<clang::VarDecl>(Cap.getCapturedVar());
-            if (!CVD || CVD->getType().getNonReferenceType().isConstQualified())
+            if (!CVD)
               continue;
             const clang::VarDecl *CCanon = CVD->getCanonicalDecl();
             if (CVD->getType()->isReferenceType()) {
               if (const PointsToSet *RP = Self.lookupRefTargets(CCanon, St)) {
-                St.AddressTakenTargets.insert(RP->FieldTargets.begin(),
-                                              RP->FieldTargets.end());
-              } else {
+                for (const FieldTarget &FT : RP->FieldTargets) {
+                  if (FT.BaseVar &&
+                      !FT.BaseVar->getType()
+                           .getNonReferenceType()
+                           .isConstQualified()) {
+                    St.AddressTakenTargets.insert(FT);
+                  }
+                }
+              } else if (!CVD->getType()
+                              .getNonReferenceType()
+                              .isConstQualified()) {
                 St.AddressTakenTargets.insert(FieldTarget{CCanon, nullptr});
               }
-            } else {
+            } else if (!CVD->getType().isConstQualified()) {
               St.AddressTakenTargets.insert(FieldTarget{CCanon, nullptr});
             }
           }
@@ -3851,6 +4365,38 @@ public:
                                           Pts.FieldTargets.end());
           }
         }
+        return true;
+      }
+      bool VisitCallExpr(clang::CallExpr *CE) {
+        if (!CE)
+          return true;
+        const bool ReturnsMutableAlias =
+            (CE->isGLValue() && !CE->getType().isConstQualified()) ||
+            (CE->getType()->isPointerType() &&
+             !CE->getType()->getPointeeType().isConstQualified());
+        if (!ReturnsMutableAlias)
+          return true;
+        auto recordArgObj = [&](const clang::Expr *Arg) {
+          if (!Arg)
+            return;
+          PointsToSet Pts = Arg->getType()->isPointerType()
+                                ? Self.evalPointerTargets(Arg, St)
+                                : (Arg->isGLValue()
+                                       ? Self.resolveLValueTargets(Arg, St)
+                                       : PointsToSet{});
+          for (const FieldTarget &FT : Pts.FieldTargets) {
+            if (FT.BaseVar &&
+                !FT.BaseVar->getType()
+                     .getNonReferenceType()
+                     .isConstQualified()) {
+              St.AddressTakenTargets.insert(FT);
+            }
+          }
+        };
+        if (const auto *MCE = llvm::dyn_cast<clang::CXXMemberCallExpr>(CE))
+          recordArgObj(MCE->getImplicitObjectArgument());
+        for (unsigned I = 0; I < CE->getNumArgs(); ++I)
+          recordArgObj(CE->getArg(I));
         return true;
       }
     };
@@ -3986,12 +4532,15 @@ public:
     auto RIt = State.RowVars.find(V);
     if (RIt != State.RowVars.end() &&
         (RIt->second.TableDecl || RIt->second.FromParamDecl)) {
-      State.MutatedVars.insert(V);
       if (!IsExternalUnknownEscape && IsUnambiguousSingleTarget && AssignOp &&
           ForLoops) {
+        RowBindingState Before = RIt->second;
         applyRowFieldMutation(RIt->second, FD, *AssignOp, AssignRHS, State,
                               *ForLoops, Line);
+        if (!(RIt->second == Before))
+          State.MutatedVars.insert(V);
       } else {
+        State.MutatedVars.insert(V);
         RIt->second.State = RowBindingState::UnknownMutatedOrEscaped;
         RIt->second.LastMutationLine = Line;
         RIt->second.EscapeReason = Reason.str();
@@ -5188,8 +5737,10 @@ public:
           }
         }
 
-        // 4. Reference & Pointer Alias Tracking + Offset Provenance
-        //    (`uintptr_t& ref = target;`, `MacAiHookSpec& r = copy;`, `uintptr_t* p = &target;`)
+        // 4. Reference & Pointer & Member-Pointer Alias Tracking + Offset Provenance
+        //    (`uintptr_t& ref = target;`, `MacAiHookSpec& r = copy;`, `uintptr_t* p = &target;`, `auto pm = &Ctx::exe_base;`)
+        scanAddressTakenInExpr(Init, State);
+
         if (VD->getType()->isReferenceType()) {
           PointsToSet RefPts = resolveLValueTargets(CleanInit, State);
           State.RefTargets[Canon] = RefPts;
@@ -5230,7 +5781,10 @@ public:
           continue;
         }
 
-        scanAddressTakenInExpr(Init, State);
+        if (VD->getType()->isMemberDataPointerType()) {
+          State.MemPtrTargets[Canon] = evalMemberPointerFields(Init, State);
+          continue;
+        }
 
         // 4b. Propagate or validate module-base provenance & reference/pointer member aliases across struct copies / aggregate initializers
         if (const clang::RecordDecl *VarRD =
@@ -5415,6 +5969,20 @@ public:
                 if (State.PtrVars.count(Canon))
                   State.PtrVars[Canon].Ambiguous = true;
                 State.PtrAliasVars.erase(Canon);
+              }
+              return;
+            }
+
+            if (VD->getType()->isMemberDataPointerType()) {
+              const bool WasParam = llvm::isa<clang::ParmVarDecl>(VD);
+              if (WasParam || State.InitializedLocalVars.count(Canon))
+                State.MutatedVars.insert(Canon);
+              State.InitializedLocalVars.insert(Canon);
+              if (BO->getOpcode() == clang::BO_Assign) {
+                State.MemPtrTargets[Canon] =
+                    evalMemberPointerFields(BO->getRHS(), State);
+              } else {
+                State.MemPtrTargets[Canon].Unknown = true;
               }
               return;
             }
@@ -5718,7 +6286,6 @@ public:
       const BlockDataflowState &State,
       const std::map<const clang::VarDecl *, LoopCoverageInfo> &ForLoops,
       int Line) {
-    RB.LastMutationLine = Line;
     if (RB.State == RowBindingState::UnknownMutatedOrEscaped)
       return;
 
@@ -5733,33 +6300,47 @@ public:
         RolePtr = &*ParamRoleStorage;
     }
     if (!RolePtr) {
+      RB.LastMutationLine = Line;
       RB.State = RowBindingState::UnknownMutatedOrEscaped;
       RB.EscapeReason = "mutated unknown struct row variable";
       return;
     }
     const auto &Role = *RolePtr;
+    const clang::FieldDecl *FCanon = FD ? FD->getCanonicalDecl() : nullptr;
+    auto sameRoleField = [&](const clang::FieldDecl *RF) {
+      return RF && FCanon && RF->getCanonicalDecl() == FCanon;
+    };
+    if (!sameRoleField(Role.NameField) && !sameRoleField(Role.RvaField) &&
+        !sameRoleField(Role.ExpectedSigField) &&
+        !sameRoleField(Role.PatchField) && !sameRoleField(Role.LenField)) {
+      (void)State;
+      (void)ForLoops;
+      return;
+    }
+
+    RB.LastMutationLine = Line;
     RB.State = RowBindingState::ModifiedCopy;
 
     if (Op != clang::BO_Assign || !RHS) {
-      if (FD == Role.RvaField) {
+      if (sameRoleField(Role.RvaField)) {
         RB.HasRvaOverride = true;
         RB.RvaOverride = std::nullopt;
-      } else if (FD == Role.LenField) {
+      } else if (sameRoleField(Role.LenField)) {
         RB.HasLenOverride = true;
         RB.LenOverride = std::nullopt;
-      } else if (FD == Role.ExpectedSigField) {
+      } else if (sameRoleField(Role.ExpectedSigField)) {
         RB.HasSigOverride = true;
         RB.SigOverride.State = SigValueState::KnownWrongOrNull;
         RB.SigOverride.MutationLine = Line;
         RB.SigOverride.Reason = "compound/increment mutation on expected_sig";
-      } else if (FD == Role.PatchField) {
+      } else if (sameRoleField(Role.PatchField)) {
         RB.HasPatchOverride = true;
         RB.PatchOverride.State = SigValueState::KnownWrongOrNull;
         RB.PatchOverride.MutationLine = Line;
         RB.PatchOverride.Reason = "compound/increment mutation on patch_bytes";
       } else {
         RB.State = RowBindingState::UnknownMutatedOrEscaped;
-        RB.EscapeReason = "compound assignment on table row field";
+        RB.EscapeReason = "compound assignment on table row name field";
       }
       return;
     }
@@ -5830,7 +6411,7 @@ public:
     return nullptr;
   }
 
-  const clang::CFG *getFunctionCfg(const clang::FunctionDecl *FD) {
+  const clang::CFG *getFunctionCfg(const clang::FunctionDecl *FD) const {
     if (!FD || !FD->getBody())
       return nullptr;
     auto It = CachedCfgs.find(FD);
