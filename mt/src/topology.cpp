@@ -57,6 +57,348 @@ struct CoreRecord {
     uint64_t mask  = 0;
 };
 
+static bool brand_contains_x3d_ci(const char (&brand)[64]) noexcept {
+    for (size_t i = 0; i + 2u < 64u && brand[i] != '\0'; ++i) {
+        const char c0 = brand[i];
+        const char c1 = brand[i + 1u];
+        const char c2 = brand[i + 2u];
+        if (c1 == '\0') {
+            break;
+        }
+        if ((c0 == 'x' || c0 == 'X') && c1 == '3' && (c2 == 'd' || c2 == 'D')) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static inline uint64_t splitmix64_next(uint64_t* state) noexcept {
+    uint64_t z = (*state += 0x9E3779B97F4A7C15ULL);
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+    return z ^ (z >> 31);
+}
+
+#pragma pack(push, 1)
+struct RawSmbiosDataHeader {
+    uint8_t  used_20_calling_method;
+    uint8_t  smbios_major_version;
+    uint8_t  smbios_minor_version;
+    uint8_t  dmi_revision;
+    uint32_t length;
+};
+
+struct SmbiosRecordHeader {
+    uint8_t  type;
+    uint8_t  length;
+    uint16_t handle;
+};
+
+struct SmbiosType7CacheRecord {
+    SmbiosRecordHeader hdr;
+    uint8_t            socket_designation;
+    uint16_t           cache_configuration;
+    uint16_t           maximum_cache_size;
+    uint16_t           installed_size;
+    uint16_t           supported_sram_type;
+    uint16_t           current_sram_type;
+    uint8_t            cache_speed;
+    uint8_t            error_correction_type;
+    uint8_t            system_cache_type;
+    uint8_t            associativity;
+    uint32_t           maximum_cache_size_2;
+    uint32_t           installed_cache_size_2;
+};
+#pragma pack(pop)
+
+static_assert(sizeof(RawSmbiosDataHeader) == 8u, "DMTF RawSMBIOSData header must be 8 bytes");
+static_assert(sizeof(SmbiosType7CacheRecord) == 27u, "DMTF SMBIOS 3.1+ Type 7 formatted record must be 27 bytes");
+
+// Parse total enabled L3 cache size (in bytes) from raw Windows 'RSMB' SMBIOS firmware buffer
+// (DMTF DSP0134 Type 7 Cache Information: Cache Configuration level bits[2:0] == 2 -> L3,
+// enabled bit[7] == 1; prefers 32-bit Installed Cache Size 2 when formatted_len >= sizeof(SmbiosType7CacheRecord)).
+static uint64_t parse_smbios_installed_l3_bytes_raw(const uint8_t* raw, size_t raw_len) noexcept {
+    if (!raw || raw_len < sizeof(RawSmbiosDataHeader) + sizeof(SmbiosRecordHeader)) {
+        return 0ULL;
+    }
+    RawSmbiosDataHeader rsmb_hdr{};
+    std::memcpy(&rsmb_hdr, raw, sizeof(rsmb_hdr));
+    size_t table_end = sizeof(RawSmbiosDataHeader) + static_cast<size_t>(rsmb_hdr.length);
+    if (table_end > raw_len || table_end <= sizeof(RawSmbiosDataHeader)) {
+        table_end = raw_len;
+    }
+
+    uint64_t total_l3_bytes = 0ULL;
+    size_t pos = sizeof(RawSmbiosDataHeader);
+    while (pos + sizeof(SmbiosRecordHeader) <= table_end) {
+        SmbiosRecordHeader rec_hdr{};
+        std::memcpy(&rec_hdr, &raw[pos], sizeof(rec_hdr));
+        const uint8_t type = rec_hdr.type;
+        const uint8_t flen = rec_hdr.length;
+        if (flen < sizeof(SmbiosRecordHeader) || pos + static_cast<size_t>(flen) > table_end) {
+            break;
+        }
+        if (type == 127u) { // End-of-Table
+            break;
+        }
+        constexpr size_t kMinType7V21Bytes = 11u; // through installed_size
+        if (type == 7u && flen >= kMinType7V21Bytes) {
+            SmbiosType7CacheRecord t7{};
+            const size_t copy_bytes =
+                (static_cast<size_t>(flen) < sizeof(t7)) ? static_cast<size_t>(flen) : sizeof(t7);
+            std::memcpy(&t7, &raw[pos], copy_bytes);
+            const uint16_t cache_cfg  = t7.cache_configuration;
+            const bool     is_l3      = ((cache_cfg & 0x0007u) == 2u);
+            const bool     is_enabled = ((cache_cfg & 0x0080u) != 0u);
+            if (is_l3 && is_enabled) {
+                uint64_t entry_bytes = 0ULL;
+                if (flen >= sizeof(SmbiosType7CacheRecord) && t7.installed_cache_size_2 != 0u) {
+                    const uint32_t inst32 = t7.installed_cache_size_2;
+                    const uint64_t gran   = ((inst32 & 0x80000000u) != 0u) ? 65536ULL : 1024ULL;
+                    entry_bytes = static_cast<uint64_t>(inst32 & 0x7FFFFFFFu) * gran;
+                }
+                if (entry_bytes == 0ULL) {
+                    const uint16_t inst16 = t7.installed_size;
+                    if (inst16 != 0u && inst16 != 0xFFFFu) {
+                        const uint64_t gran = ((inst16 & 0x8000u) != 0u) ? 65536ULL : 1024ULL;
+                        entry_bytes = static_cast<uint64_t>(inst16 & 0x7FFFu) * gran;
+                    }
+                }
+                total_l3_bytes += entry_bytes;
+            }
+        }
+
+        // Advance past double-NUL-terminated unformatted string section
+        size_t str_end = pos + static_cast<size_t>(flen);
+        bool found_term = false;
+        while (str_end + 1u < table_end) {
+            if (raw[str_end] == 0u && raw[str_end + 1u] == 0u) {
+                found_term = true;
+                break;
+            }
+            ++str_end;
+        }
+        if (!found_term) {
+            break;
+        }
+        pos = str_end + 2u;
+    }
+    return total_l3_bytes;
+}
+
+static uint64_t parse_smbios_installed_l3_bytes() noexcept {
+    constexpr DWORD kRsmbSignature = 0x52534D42u; // 'RSMB'
+    const UINT req_bytes = GetSystemFirmwareTable(kRsmbSignature, 0u, nullptr, 0u);
+    if (req_bytes < 12u || req_bytes > (1024u * 1024u)) {
+        return 0ULL;
+    }
+    auto* fw_buf = static_cast<uint8_t*>(
+        VirtualAlloc(nullptr, req_bytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+    if (!fw_buf) {
+        return 0ULL;
+    }
+    uint64_t total_l3 = 0ULL;
+    const UINT got_bytes = GetSystemFirmwareTable(kRsmbSignature, 0u, fw_buf, req_bytes);
+    if (got_bytes >= 12u && got_bytes <= req_bytes) {
+        total_l3 = parse_smbios_installed_l3_bytes_raw(fw_buf, static_cast<size_t>(got_bytes));
+    }
+    VirtualFree(fw_buf, 0, MEM_RELEASE);
+    return total_l3;
+}
+
+static void recompute_ccd_masks_from_l3_groups(CpuTopologyInfo* info) noexcept {
+    if (!info || info->l3_group_count == 0u) {
+        return;
+    }
+    const uint64_t first_sz = info->l3_groups[0].l3_size_bytes;
+    uint32_t best_idx = 0u;
+    uint64_t best_sz  = first_sz;
+    bool asym = false;
+    for (uint32_t i = 1u; i < info->l3_group_count; ++i) {
+        if (info->l3_groups[i].l3_size_bytes != first_sz) {
+            asym = true;
+        }
+        if (info->l3_groups[i].l3_size_bytes > best_sz) {
+            best_sz  = info->l3_groups[i].l3_size_bytes;
+            best_idx = i;
+        }
+    }
+    info->is_asymmetric_vcache = asym;
+    if (info->l3_groups[best_idx].physical_cores > 0u) {
+        info->cores_per_ccd = info->l3_groups[best_idx].physical_cores;
+    } else {
+        info->cores_per_ccd = info->l3_groups[0].physical_cores;
+    }
+    info->vcache_ccd_mask = info->l3_groups[best_idx].logical_mask;
+    info->other_ccd_mask  = 0ULL;
+    for (uint32_t i = 0u; i < info->l3_group_count; ++i) {
+        if (i != best_idx) {
+            info->other_ccd_mask |= info->l3_groups[i].logical_mask;
+        }
+    }
+}
+
+// Run single-VirtualAlloc Sattolo single-cycle 64B cache-line pointer-chase probe across each
+// L3 group's lowest allowed LP. Unconditionally restores thread affinity and frees memory.
+static void measure_vcache_l3_groups_pointer_chase_ns(
+    const CpuTopologyInfo& info,
+    uint64_t               probe_bytes,
+    double                 out_per_group_min_ns[kMaxL3Groups]) noexcept
+{
+    for (uint32_t i = 0u; i < kMaxL3Groups; ++i) {
+        out_per_group_min_ns[i] = 0.0;
+    }
+    if (probe_bytes < 128ULL || (probe_bytes & 63ULL) != 0ULL ||
+        info.l3_group_count < 2u || info.l3_group_count > kMaxL3Groups)
+    {
+        return;
+    }
+
+    LARGE_INTEGER qpc_freq{};
+    if (!QueryPerformanceFrequency(&qpc_freq) || qpc_freq.QuadPart <= 0) {
+        return;
+    }
+    const double ticks_to_ns = 1.0e9 / static_cast<double>(qpc_freq.QuadPart);
+
+    const uint64_t lines64 = probe_bytes / 64ULL;
+    if (lines64 < 2ULL || lines64 > 0x04000000ULL) {
+        return;
+    }
+    const uint32_t lines = static_cast<uint32_t>(lines64);
+    const size_t perm_bytes  = static_cast<size_t>(lines) * sizeof(uint32_t);
+    const size_t alloc_bytes = static_cast<size_t>(probe_bytes) + perm_bytes;
+
+    auto* raw_block = static_cast<uint8_t*>(
+        VirtualAlloc(nullptr, alloc_bytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+    if (!raw_block) {
+        return;
+    }
+
+    auto* ring = reinterpret_cast<uint32_t*>(raw_block);
+    auto* perm = reinterpret_cast<uint32_t*>(raw_block + static_cast<size_t>(probe_bytes));
+
+    // Deterministic splitmix64 Sattolo single-cycle permutation:
+    // j is drawn strictly from [0, i - 1], guaranteeing i -> perm[i] is one cycle of length `lines`.
+    for (uint32_t i = 0u; i < lines; ++i) {
+        perm[i] = i;
+    }
+    uint64_t rng_state = 0x5354454C4C415249ULL;
+    for (uint32_t i = lines - 1u; i > 0u; --i) {
+        const uint32_t j = static_cast<uint32_t>(
+            splitmix64_next(&rng_state) % static_cast<uint64_t>(i));
+        const uint32_t tmp = perm[i];
+        perm[i] = perm[j];
+        perm[j] = tmp;
+    }
+    // Stream linearly across probe_bytes storing pre-scaled 64B-strided uint32_t indices (* 16u).
+    for (uint32_t i = 0u; i < lines; ++i) {
+        ring[static_cast<size_t>(i) * 16u] = perm[i] * 16u;
+    }
+
+    const HANDLE h_thread = GetCurrentThread();
+    GROUP_AFFINITY orig_ga{};
+    if (!GetThreadGroupAffinity(h_thread, &orig_ga)) {
+        VirtualFree(raw_block, 0, MEM_RELEASE);
+        return;
+    }
+
+    DWORD_PTR proc_mask = 0;
+    DWORD_PTR sys_mask  = 0;
+    const bool have_proc_mask =
+        (GetProcessAffinityMask(GetCurrentProcess(), &proc_mask, &sys_mask) != FALSE);
+
+    const uint32_t warmup_steps = lines + (lines / 4u);
+    const uint32_t half_lines   = lines / 2u;
+    const uint32_t slice_steps  = (half_lines > 262144u) ? half_lines : 262144u;
+    volatile uint32_t chase_sink = 0u;
+
+    for (uint32_t g = 0u; g < info.l3_group_count; ++g) {
+        const L3GroupInfo& lg = info.l3_groups[g];
+        uint64_t allowed = lg.logical_mask;
+        if (lg.processor_group == 0u && have_proc_mask) {
+            allowed &= static_cast<uint64_t>(proc_mask);
+        }
+        if (allowed == 0ULL) {
+            out_per_group_min_ns[g] = 0.0;
+            break;
+        }
+
+        const uint64_t lowest_lp_bit = allowed & (0ULL - allowed);
+        GROUP_AFFINITY target_ga{};
+        target_ga.Group = lg.processor_group;
+        target_ga.Mask  = static_cast<KAFFINITY>(lowest_lp_bit);
+        if (!SetThreadGroupAffinity(h_thread, &target_ga, nullptr)) {
+            out_per_group_min_ns[g] = 0.0;
+            break;
+        }
+        SwitchToThread();
+
+        PROCESSOR_NUMBER cur_pn{};
+        GetCurrentProcessorNumberEx(&cur_pn);
+        uint64_t cur_bit = (cur_pn.Number < 64u) ? (1ULL << cur_pn.Number) : 0ULL;
+        if (cur_pn.Group != lg.processor_group || (cur_bit & lg.logical_mask) == 0ULL) {
+            Sleep(0);
+            GetCurrentProcessorNumberEx(&cur_pn);
+            cur_bit = (cur_pn.Number < 64u) ? (1ULL << cur_pn.Number) : 0ULL;
+            if (cur_pn.Group != lg.processor_group || (cur_bit & lg.logical_mask) == 0ULL) {
+                out_per_group_min_ns[g] = 0.0;
+                break;
+            }
+        }
+
+        uint32_t cur = ((g & 15u) < lines) ? ((g & 15u) * 16u) : 0u;
+        uint32_t wrem = warmup_steps;
+        while (wrem >= 8u) {
+            cur = ring[cur]; cur = ring[cur]; cur = ring[cur]; cur = ring[cur];
+            cur = ring[cur]; cur = ring[cur]; cur = ring[cur]; cur = ring[cur];
+            wrem -= 8u;
+        }
+        while (wrem > 0u) {
+            cur = ring[cur];
+            --wrem;
+        }
+        chase_sink = cur;
+
+        double best_ns = 0.0;
+        for (uint32_t sl = 0u; sl < 3u; ++sl) {
+            LARGE_INTEGER t0{}, t1{};
+            QueryPerformanceCounter(&t0);
+            uint32_t srem = slice_steps;
+            while (srem >= 8u) {
+                cur = ring[cur]; cur = ring[cur]; cur = ring[cur]; cur = ring[cur];
+                cur = ring[cur]; cur = ring[cur]; cur = ring[cur]; cur = ring[cur];
+                srem -= 8u;
+            }
+            while (srem > 0u) {
+                cur = ring[cur];
+                --srem;
+            }
+            chase_sink = cur;
+            QueryPerformanceCounter(&t1);
+
+            const int64_t dt = t1.QuadPart - t0.QuadPart;
+            if (dt > 0) {
+                const double ns_per_load =
+                    (static_cast<double>(dt) * ticks_to_ns) / static_cast<double>(slice_steps);
+                if (best_ns <= 0.0 || ns_per_load < best_ns) {
+                    best_ns = ns_per_load;
+                }
+            }
+        }
+        out_per_group_min_ns[g] = best_ns;
+    }
+
+    (void)chase_sink;
+    SetThreadGroupAffinity(h_thread, &orig_ga, nullptr);
+    VirtualFree(raw_block, 0, MEM_RELEASE);
+}
+
+// DllMain-safe lock-free static topology cache:
+//   0 = uninitialized, 1 = computing, 2 = ready
+volatile LONG          g_topo_cache_state = 0;
+CpuTopologyInfo        g_cached_topo      = {};
+VCacheLatencyProbeDiag g_cached_diag      = {};
+
 } // namespace
 
 void classify_hybrid_efficiency_tiers(
@@ -331,7 +673,147 @@ SchedulerTopologyPlan compute_scheduler_topology_plan(
     return plan;
 }
 
-CpuTopologyInfo query_cpu_topology() {
+uint64_t compute_vcache_probe_working_set_bytes(const CpuTopologyInfo& info) noexcept {
+    if (!info.is_amd_cpu || info.is_hybrid_pe ||
+        info.l3_group_count < 2u || info.l3_group_count > kMaxL3Groups ||
+        info.is_asymmetric_vcache)
+    {
+        return 0ULL;
+    }
+
+    const uint64_t reported_l3 = info.l3_groups[0].l3_size_bytes;
+    if (reported_l3 == 0ULL) {
+        return 0ULL;
+    }
+    for (uint32_t i = 1u; i < info.l3_group_count; ++i) {
+        if (info.l3_groups[i].l3_size_bytes != reported_l3) {
+            return 0ULL;
+        }
+    }
+
+    constexpr uint64_t kMiB    = 1024ULL * 1024ULL;
+    constexpr uint64_t k16MiB  = 16ULL * kMiB;
+    constexpr uint64_t k24MiB  = 24ULL * kMiB;
+    constexpr uint64_t k64MiB  = 64ULL * kMiB;
+    constexpr uint64_t k128MiB = 128ULL * kMiB;
+
+    uint64_t probe_bytes = 0ULL;
+    if (reported_l3 >= k64MiB) {
+        probe_bytes = reported_l3 / 2ULL;
+    } else if (reported_l3 >= k16MiB && brand_contains_x3d_ci(info.cpu_brand)) {
+        probe_bytes = reported_l3 + (reported_l3 / 4ULL);
+    } else {
+        return 0ULL;
+    }
+
+    if (probe_bytes < k24MiB) {
+        probe_bytes = k24MiB;
+    } else if (probe_bytes > k128MiB) {
+        probe_bytes = k128MiB;
+    }
+    probe_bytes &= ~63ULL;
+    return probe_bytes;
+}
+
+bool reconcile_amd_dual_ccd_vcache_by_latency(
+    CpuTopologyInfo* io_info,
+    const double*    per_group_min_ns,
+    uint64_t         smbios_total_l3_bytes) noexcept
+{
+    if (!io_info || !per_group_min_ns ||
+        !io_info->is_amd_cpu || io_info->is_hybrid_pe ||
+        io_info->l3_group_count < 2u || io_info->l3_group_count > kMaxL3Groups ||
+        io_info->is_asymmetric_vcache)
+    {
+        return false;
+    }
+
+    const uint32_t n           = io_info->l3_group_count;
+    const uint64_t reported_l3 = io_info->l3_groups[0].l3_size_bytes;
+    if (reported_l3 == 0ULL) {
+        return false;
+    }
+    for (uint32_t i = 1u; i < n; ++i) {
+        if (io_info->l3_groups[i].l3_size_bytes != reported_l3) {
+            return false;
+        }
+    }
+
+    double   min_ns   = per_group_min_ns[0];
+    double   max_ns   = per_group_min_ns[0];
+    uint32_t fast_idx = 0u;
+    uint32_t slow_idx = 0u;
+    for (uint32_t i = 0u; i < n; ++i) {
+        const double v = per_group_min_ns[i];
+        if (!(v > 0.0) || !(v < 1.0e7)) {
+            return false;
+        }
+        if (v < min_ns) {
+            min_ns   = v;
+            fast_idx = i;
+        }
+        if (v > max_ns) {
+            max_ns   = v;
+            slow_idx = i;
+        }
+    }
+    (void)fast_idx;
+    (void)slow_idx;
+
+    if (!(min_ns > 0.0 && min_ns < 45.0 && (max_ns / min_ns) >= 1.85)) {
+        return false;
+    }
+
+    constexpr uint64_t kMiB    = 1024ULL * 1024ULL;
+    constexpr uint64_t k16MiB  = 16ULL * kMiB;
+    constexpr uint64_t k64MiB  = 64ULL * kMiB;
+    constexpr uint64_t k256MiB = 256ULL * kMiB;
+
+    uint64_t vcache_bytes = 0ULL;
+    uint64_t base_bytes   = 0ULL;
+    bool     have_smbios  = false;
+    if (n == 2u && smbios_total_l3_bytes > reported_l3) {
+        const uint64_t other_bytes = smbios_total_l3_bytes - reported_l3;
+        if (other_bytes >= k16MiB && other_bytes <= k256MiB && other_bytes != reported_l3) {
+            vcache_bytes = (std::max)(reported_l3, other_bytes);
+            base_bytes   = (std::min)(reported_l3, other_bytes);
+            have_smbios  = true;
+        }
+    }
+    if (!have_smbios) {
+        if (reported_l3 >= k64MiB) {
+            vcache_bytes = reported_l3;
+            base_bytes   = reported_l3 / 3ULL;
+        } else {
+            base_bytes   = reported_l3;
+            vcache_bytes = reported_l3 * 3ULL;
+        }
+    }
+    if (vcache_bytes == 0ULL || base_bytes == 0ULL || vcache_bytes == base_bytes) {
+        return false;
+    }
+
+    const double vcache_cutoff_ns = min_ns * 1.45;
+    for (uint32_t i = 0u; i < n; ++i) {
+        io_info->l3_groups[i].l3_size_bytes =
+            (per_group_min_ns[i] <= vcache_cutoff_ns) ? vcache_bytes : base_bytes;
+    }
+
+    recompute_ccd_masks_from_l3_groups(io_info);
+    return io_info->is_asymmetric_vcache;
+}
+
+CpuTopologyInfo query_cpu_topology_uncached(VCacheLatencyProbeDiag* out_diag) {
+    const DWORD saved_gle = GetLastError();
+
+    LARGE_INTEGER qpc_freq{}, q_start{};
+    const bool have_qpc =
+        (QueryPerformanceFrequency(&qpc_freq) != FALSE) && (qpc_freq.QuadPart > 0);
+    if (have_qpc) {
+        QueryPerformanceCounter(&q_start);
+    }
+
+    VCacheLatencyProbeDiag diag{};
     CpuTopologyInfo info{};
     query_cpu_vendor(info.cpu_vendor, &info.is_amd_cpu);
     query_cpu_brand(info.cpu_brand);
@@ -434,26 +916,7 @@ CpuTopologyInfo query_cpu_topology() {
     }
 
     if (info.l3_group_count > 0) {
-        info.cores_per_ccd = info.l3_groups[0].physical_cores;
-        uint64_t first_sz  = info.l3_groups[0].l3_size_bytes;
-        uint32_t best_idx  = 0;
-        uint64_t best_sz   = first_sz;
-        for (uint32_t i = 1; i < info.l3_group_count; ++i) {
-            if (info.l3_groups[i].l3_size_bytes != first_sz) {
-                info.is_asymmetric_vcache = true;
-            }
-            if (info.l3_groups[i].l3_size_bytes > best_sz) {
-                best_sz  = info.l3_groups[i].l3_size_bytes;
-                best_idx = i;
-            }
-        }
-        info.vcache_ccd_mask = info.l3_groups[best_idx].logical_mask;
-        info.other_ccd_mask  = 0;
-        for (uint32_t i = 0; i < info.l3_group_count; ++i) {
-            if (i != best_idx) {
-                info.other_ccd_mask |= info.l3_groups[i].logical_mask;
-            }
-        }
+        recompute_ccd_masks_from_l3_groups(&info);
     } else {
         info.cores_per_ccd = info.physical_cores;
         if (info.logical_processors > 0 && info.logical_processors < 64) {
@@ -464,7 +927,66 @@ CpuTopologyInfo query_cpu_topology() {
         info.other_ccd_mask = 0;
     }
 
+    // 3. Disambiguate Windows 11 Hyper-V / VBS uniform cloned dual-CCD L3 reporting on AMD X3D
+    //    via adaptive Sattolo 64B cache-line pointer-chase latency measurement.
+    const uint64_t probe_bytes = compute_vcache_probe_working_set_bytes(info);
+    if (probe_bytes > 0ULL) {
+        LARGE_INTEGER p0{}, p1{};
+        if (have_qpc) {
+            QueryPerformanceCounter(&p0);
+        }
+        diag.probe_attempted         = true;
+        diag.probe_working_set_bytes = probe_bytes;
+        measure_vcache_l3_groups_pointer_chase_ns(info, probe_bytes, diag.per_group_min_ns);
+        diag.smbios_total_l3_bytes = parse_smbios_installed_l3_bytes();
+        diag.reconciled_asymmetric = reconcile_amd_dual_ccd_vcache_by_latency(
+            &info, diag.per_group_min_ns, diag.smbios_total_l3_bytes);
+        if (have_qpc) {
+            QueryPerformanceCounter(&p1);
+            diag.probe_elapsed_ms =
+                static_cast<double>(p1.QuadPart - p0.QuadPart) * 1000.0 /
+                static_cast<double>(qpc_freq.QuadPart);
+        }
+    }
+
+    if (have_qpc) {
+        LARGE_INTEGER q_end{};
+        QueryPerformanceCounter(&q_end);
+        diag.total_query_ms =
+            static_cast<double>(q_end.QuadPart - q_start.QuadPart) * 1000.0 /
+            static_cast<double>(qpc_freq.QuadPart);
+    }
+    if (out_diag) {
+        *out_diag = diag;
+    }
+
+    SetLastError(saved_gle);
     return info;
+}
+
+CpuTopologyInfo query_cpu_topology() {
+    const LONG st = g_topo_cache_state;
+    _ReadWriteBarrier();
+    if (st == 2L) {
+        return g_cached_topo;
+    }
+    if (InterlockedCompareExchange(&g_topo_cache_state, 1L, 0L) == 0L) {
+        VCacheLatencyProbeDiag diag{};
+        g_cached_topo = query_cpu_topology_uncached(&diag);
+        g_cached_diag = diag;
+        InterlockedExchange(&g_topo_cache_state, 2L);
+        return g_cached_topo;
+    }
+    while (g_topo_cache_state != 2L) {
+        _mm_pause();
+    }
+    _ReadWriteBarrier();
+    return g_cached_topo;
+}
+
+const VCacheLatencyProbeDiag& get_cached_vcache_probe_diag() noexcept {
+    (void)query_cpu_topology();
+    return g_cached_diag;
 }
 
 // Verified RVAs for Stellaris v4.6.2 (9281):

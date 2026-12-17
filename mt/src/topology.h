@@ -108,8 +108,37 @@ struct StellarisPoolInfo {
     int32_t  parallelfor_participants = 0;
 };
 
-// Query host CPU topology via GetLogicalProcessorInformationEx + CPUID.
+// Compute adaptive 64B-strided pointer-chase working-set size (in bytes) for dual-CCD AMD
+// 3D V-Cache physical latency disambiguation when Windows/Hyper-V reports uniform L3 sizes
+// across CCDs. Returns 0ULL (0 ms overhead) unless uniform multi-CCD AMD probing is needed.
+uint64_t compute_vcache_probe_working_set_bytes(const CpuTopologyInfo& info) noexcept;
+
+// Reconcile uniform-reported AMD multi-CCD L3 groups using empirical per-group cache-line
+// pointer-chase latency (ns/load) and optional SMBIOS Type 7 installed L3 byte total.
+// Latency alone determines whether asymmetric 3D V-Cache is present and which CCD(s) carry it.
+bool reconcile_amd_dual_ccd_vcache_by_latency(
+    CpuTopologyInfo* io_info,
+    const double*    per_group_min_ns,
+    uint64_t         smbios_total_l3_bytes = 0ULL) noexcept;
+
+struct VCacheLatencyProbeDiag {
+    uint64_t probe_working_set_bytes        = 0;
+    uint64_t smbios_total_l3_bytes          = 0;
+    double   per_group_min_ns[kMaxL3Groups] = {};
+    double   probe_elapsed_ms               = 0.0;
+    double   total_query_ms                 = 0.0;
+    bool     probe_attempted                = false;
+    bool     reconciled_asymmetric          = false;
+};
+
+// Uncached topology discovery + adaptive Sattolo 64B pointer-chase 3D V-Cache probe.
+CpuTopologyInfo query_cpu_topology_uncached(VCacheLatencyProbeDiag* out_diag = nullptr);
+
+// Query host CPU topology via GetLogicalProcessorInformationEx + CPUID (process-wide cached).
 CpuTopologyInfo query_cpu_topology();
+
+// Diagnostics captured during the one-time process-wide query_cpu_topology() initialization.
+const VCacheLatencyProbeDiag& get_cached_vcache_probe_diag() noexcept;
 
 // Read live CPdxTaskPool worker counts from stellaris.exe memory (safe if pool not yet initialized).
 StellarisPoolInfo query_stellaris_pool(uintptr_t exe_base);
