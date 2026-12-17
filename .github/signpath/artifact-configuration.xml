@@ -12,9 +12,7 @@
                         xsi:schemaLocation="http://signpath.io/artifact-configuration/v1 https://app.signpath.io/Web/artifact-configuration/v1.xsd">
   <zip-file>
     <pe-file path="version.dll">
-      <authenticode-sign hash-algorithm="sha256"
-                         description="TrueMultiThreadingStellaris (stellaris_mt) Runtime Optimizer"
-                         description-url="https://github.com/tom63001/TrueMultiThreadingStellaris" />
+      <authenticode-sign hash-algorithm="sha256" />
     </pe-file>
     <file path="stellaris_mt.ini" />
     <file path="stellaris_mt.ini.example" />

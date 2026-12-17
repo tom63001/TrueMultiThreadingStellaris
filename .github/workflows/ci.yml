@@ -608,3 +608,149 @@ jobs:
             ${{ runner.temp }}/security_reports_out/build-record-macos-arm64.json
           if-no-files-found: error
           retention-days: 30
+  signpath-test-signing:
+    name: SignPath Foundation Test-Signing & PE64 Byte-Equivalence Gate
+    needs: [ windows-x64, defender-scan-win64, supply-chain-security ]
+    if: github.event_name != 'pull_request' && vars.SIGNPATH_ORGANIZATION_ID != '' && vars.SIGNPATH_TEST_POLICY_SLUG != ''
+    runs-on: windows-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      actions: read
+
+    steps:
+      - name: Checkout repository (read-only)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download verified Windows x64 candidate artifact from current workflow run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: stellaris-mt-candidate-win64
+          path: ${{ runner.temp }}/sp_test_cand_win64
+
+      - name: Quarantine-extract Windows candidate & stage 7 flat files for SignPath test-signing
+        shell: pwsh
+        env:
+          SIGNPATH_TOKEN_CONFIGURED: ${{ secrets.SIGNPATH_API_TOKEN != '' && 'true' || 'false' }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:SIGNPATH_TOKEN_CONFIGURED -ne 'true') {
+            throw "SIGNPATH_ORGANIZATION_ID and SIGNPATH_TEST_POLICY_SLUG are set, but secrets.SIGNPATH_API_TOKEN is empty!"
+          }
+
+          $candDir   = Join-Path $env:RUNNER_TEMP "sp_test_cand_win64"
+          $extDir    = Join-Path $env:RUNNER_TEMP "sp_test_extract_win64"
+          $uploadDir = Join-Path $env:RUNNER_TEMP "sp_test_unsigned_win64"
+          $signedDir = Join-Path $env:RUNNER_TEMP "sp_test_signed_win64"
+          foreach ($d in @($extDir, $uploadDir, $signedDir)) {
+            if (Test-Path -LiteralPath $d) { Remove-Item -Recurse -Force -LiteralPath $d }
+            New-Item -ItemType Directory -Force -Path $d | Out-Null
+          }
+
+          python .github\Scripts\extract_and_verify_candidate.py `
+            --platform win64 `
+            --candidate-dir $candDir `
+            --extract-dir $extDir `
+            --expected-commit-sha $env:GITHUB_SHA
+          if ($LASTEXITCODE -ne 0) { throw "Windows candidate quarantine extraction failed!" }
+
+          foreach ($fname in @(
+            "version.dll",
+            "stellaris_mt.ini",
+            "stellaris_mt.ini.example",
+            "INSTALL.md",
+            "LICENSE",
+            "THIRD_PARTY_NOTICES.md",
+            "SHA256SUMS.txt"
+          )) {
+            $src = Join-Path $extDir $fname
+            if (-not (Test-Path -LiteralPath $src -PathType Leaf)) {
+              throw "Missing extracted bundle file before SignPath test-signing upload: $fname"
+            }
+            Copy-Item -LiteralPath $src -Destination (Join-Path $uploadDir $fname) -Force
+          }
+
+      - name: Upload unsigned Windows bundle for SignPath test-signing
+        id: upload_sp_test_unsigned
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signpath-test-unsigned-win64-${{ github.run_id }}
+          path: ${{ runner.temp }}/sp_test_unsigned_win64/*
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Submit Authenticode test-signing request to SignPath Foundation
+        id: sp_test_submit
+        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'TrueMultiThreadingStellaris' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_TEST_POLICY_SLUG }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG || 'initial' }}
+          github-artifact-id: ${{ steps.upload_sp_test_unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 900
+          output-artifact-directory: ${{ runner.temp }}/sp_test_signed_win64
+
+      - name: Verify PE64 Authenticode byte-equivalence, test certificate & PE64 proxy contract
+        shell: pwsh
+        env:
+          SIGNING_REQ_ID: ${{ steps.sp_test_submit.outputs.signing-request-id }}
+          POLICY_SLUG: ${{ vars.SIGNPATH_TEST_POLICY_SLUG }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $extDir        = Join-Path $env:RUNNER_TEMP "sp_test_extract_win64"
+          $signedDir     = Join-Path $env:RUNNER_TEMP "sp_test_signed_win64"
+          $origDllPath   = Join-Path $extDir "version.dll"
+          $signedDllPath = Join-Path $signedDir "version.dll"
+          $equivJsonPath = Join-Path $env:RUNNER_TEMP "sp_test_authenticode_equivalence.json"
+
+          if (-not (Test-Path -LiteralPath $signedDllPath -PathType Leaf)) {
+            throw "SignPath test-signing output directory is missing signed version.dll: $signedDllPath"
+          }
+
+          python -m pip install --quiet --require-hashes --no-deps -r .github\requirements-ci.txt
+          if ($LASTEXITCODE -ne 0) { throw "Failed to install hash-locked CI Python dependencies!" }
+
+          python .github\Scripts\verify_authenticode_equivalence.py `
+            --unsigned $origDllPath `
+            --signed $signedDllPath `
+            --json-out $equivJsonPath
+          if ($LASTEXITCODE -ne 0) {
+            throw "CRITICAL: Test-signed version.dll failed PE64 Authenticode byte-equivalence verification!"
+          }
+
+          $sig = Get-AuthenticodeSignature -LiteralPath $signedDllPath
+          if ($null -eq $sig -or $null -eq $sig.SignerCertificate) {
+            throw "Test-signed version.dll is missing SignerCertificate!"
+          }
+          if (@(
+            [System.Management.Automation.SignatureStatus]::NotSigned,
+            [System.Management.Automation.SignatureStatus]::HashMismatch,
+            [System.Management.Automation.SignatureStatus]::Incompatible
+          ) -contains $sig.Status) {
+            throw "Test-signed version.dll has invalid Authenticode digest/format: Status=$($sig.Status) ($($sig.StatusMessage))"
+          }
+
+          python mt\verify_all.py --dll-only --dll $signedDllPath --selftest-negative
+          if ($LASTEXITCODE -ne 0) {
+            throw "PE64 forwarder/import/TLS contract verification failed on test-signed version.dll!"
+          }
+
+          $unsignedSha = (Get-FileHash -Algorithm SHA256 -LiteralPath $origDllPath).Hash.ToLowerInvariant()
+          $signedSha   = (Get-FileHash -Algorithm SHA256 -LiteralPath $signedDllPath).Hash.ToLowerInvariant()
+          $summaryMd = @(
+            "### SignPath Foundation Test-Signing Verification (``$($env:POLICY_SLUG)``)",
+            "- Signing Request ID: ``$($env:SIGNING_REQ_ID)``",
+            "- Signer Subject: ``$($sig.SignerCertificate.Subject)`` (Thumbprint: ``$($sig.SignerCertificate.Thumbprint)``)",
+            "- Unsigned ``version.dll`` SHA-256: ``$unsignedSha``",
+            "- Test-Signed ``version.dll`` SHA-256: ``$signedSha``",
+            "- PE64 Authenticode Byte-Equivalence & 17/17 Proxy Contract: **100.000% PASS**"
+          ) -join "`n"
+          Write-Host $summaryMd
+          if (-not [string]::IsNullOrWhiteSpace($env:GITHUB_STEP_SUMMARY)) {
+            Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value ($summaryMd + "`n") -Encoding UTF8
+          }
