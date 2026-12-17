@@ -1474,16 +1474,21 @@ struct RowBindingState {
 struct RvaBindingState {
   enum Kind {
     Unset,
+    PureModuleBase,
     ConstInt,
+    RowFieldRva,
+    ParamRva,
     BasePlusConstRva,
     BasePlusRowField,
     BasePlusParamRva,
+    DisplacedOrInvalidTarget,
     InvalidOrNull,
     UnknownDynamic
   } State = Unset;
 
   int64_t IntVal = 0;
   uint64_t RvaVal = 0;
+  bool FromParamOrLocal = false;
   const clang::VarDecl *RowVar = nullptr;
   RowBindingState CapturedRowState;
   const clang::FieldDecl *RowField = nullptr;
@@ -1494,7 +1499,8 @@ struct RvaBindingState {
 
   bool operator==(const RvaBindingState &O) const {
     return State == O.State && IntVal == O.IntVal && RvaVal == O.RvaVal &&
-           RowVar == O.RowVar && CapturedRowState == O.CapturedRowState &&
+           FromParamOrLocal == O.FromParamOrLocal && RowVar == O.RowVar &&
+           CapturedRowState == O.CapturedRowState &&
            RowField == O.RowField && ParamDecl == O.ParamDecl &&
            UnmutatedExpr == O.UnmutatedExpr && DefLine == O.DefLine;
   }
@@ -1518,6 +1524,15 @@ struct OffsetProvenance {
   }
 };
 
+struct PointsToSet {
+  bool Unknown = false;
+  std::set<const clang::VarDecl *> Targets;
+
+  bool operator==(const PointsToSet &O) const {
+    return Unknown == O.Unknown && Targets == O.Targets;
+  }
+};
+
 struct BlockDataflowState {
   bool Initialized = false;
   std::map<const clang::VarDecl *, RowBindingState> RowVars;
@@ -1525,11 +1540,22 @@ struct BlockDataflowState {
   std::map<const clang::VarDecl *, SigValueState> BufVars;
   std::map<const clang::VarDecl *, OffsetProvenance> PtrVars;
   std::map<const clang::VarDecl *, const clang::Expr *> PtrAliasVars;
+  std::set<const clang::VarDecl *> InitializedLocalVars;
+  std::set<const clang::VarDecl *> MutatedVars;
+  std::map<const clang::VarDecl *, PointsToSet> RefTargets;
+  std::map<const clang::VarDecl *, PointsToSet> PtrTargets;
+  std::set<const clang::VarDecl *> AddressTakenVars;
+  std::set<const clang::VarDecl *> PoisonedBaseObjs;
 
   bool operator==(const BlockDataflowState &O) const {
     return Initialized == O.Initialized && RowVars == O.RowVars &&
            RvaVars == O.RvaVars && BufVars == O.BufVars &&
-           PtrVars == O.PtrVars && PtrAliasVars == O.PtrAliasVars;
+           PtrVars == O.PtrVars && PtrAliasVars == O.PtrAliasVars &&
+           InitializedLocalVars == O.InitializedLocalVars &&
+           MutatedVars == O.MutatedVars && RefTargets == O.RefTargets &&
+           PtrTargets == O.PtrTargets &&
+           AddressTakenVars == O.AddressTakenVars &&
+           PoisonedBaseObjs == O.PoisonedBaseObjs;
   }
 };
 
@@ -1566,11 +1592,17 @@ BlockDataflowState joinDataflowStates(const BlockDataflowState &A,
     if (It == Out.RvaVars.end() || It->second.State == RvaBindingState::Unset) {
       Out.RvaVars[VD] = BRva;
     } else if (!(It->second == BRva) && BRva.State != RvaBindingState::Unset) {
-      RvaBindingState Merged;
-      Merged.State = RvaBindingState::UnknownDynamic;
-      Merged.DefLine = std::max(It->second.DefLine, BRva.DefLine);
-      Merged.Reason = "conflicting RVA/integer values across CFG branches";
-      It->second = std::move(Merged);
+      if (It->second.State == RvaBindingState::DisplacedOrInvalidTarget) {
+        // Keep existing DisplacedOrInvalidTarget diagnostic state
+      } else if (BRva.State == RvaBindingState::DisplacedOrInvalidTarget) {
+        It->second = BRva;
+      } else {
+        RvaBindingState Merged;
+        Merged.State = RvaBindingState::UnknownDynamic;
+        Merged.DefLine = std::max(It->second.DefLine, BRva.DefLine);
+        Merged.Reason = "conflicting RVA/integer values across CFG branches";
+        It->second = std::move(Merged);
+      }
     }
   }
 
@@ -1609,6 +1641,34 @@ BlockDataflowState joinDataflowStates(const BlockDataflowState &A,
       It = Out.PtrAliasVars.erase(It);
     } else {
       ++It;
+    }
+  }
+
+  Out.InitializedLocalVars.insert(B.InitializedLocalVars.begin(),
+                                  B.InitializedLocalVars.end());
+  Out.MutatedVars.insert(B.MutatedVars.begin(), B.MutatedVars.end());
+  Out.AddressTakenVars.insert(B.AddressTakenVars.begin(),
+                              B.AddressTakenVars.end());
+  Out.PoisonedBaseObjs.insert(B.PoisonedBaseObjs.begin(),
+                              B.PoisonedBaseObjs.end());
+
+  for (const auto &[VD, BRef] : B.RefTargets) {
+    auto It = Out.RefTargets.find(VD);
+    if (It == Out.RefTargets.end()) {
+      Out.RefTargets[VD] = BRef;
+    } else {
+      It->second.Unknown = It->second.Unknown || BRef.Unknown;
+      It->second.Targets.insert(BRef.Targets.begin(), BRef.Targets.end());
+    }
+  }
+
+  for (const auto &[VD, BPts] : B.PtrTargets) {
+    auto It = Out.PtrTargets.find(VD);
+    if (It == Out.PtrTargets.end()) {
+      Out.PtrTargets[VD] = BPts;
+    } else {
+      It->second.Unknown = It->second.Unknown || BPts.Unknown;
+      It->second.Targets.insert(BPts.Targets.begin(), BPts.Targets.end());
     }
   }
 
@@ -2676,6 +2736,7 @@ public:
 
   std::optional<RowBindingState>
   evalTableSubscriptRowBinding(const clang::Expr *E,
+                               const BlockDataflowState &State,
                                const std::map<const clang::VarDecl *, LoopCoverageInfo>
                                    &ForLoops,
                                const ParamBindingEnv *Env = nullptr) {
@@ -2715,22 +2776,46 @@ public:
       return RB;
     }
 
-    // Substitute helper parameter if IdxExpr is a ParmVarDecl
+    // Check local CFG mutation on IdxExpr parameter/reference BEFORE caller Env substitution!
     const std::map<const clang::VarDecl *, LoopCoverageInfo> *ActiveLoops =
         &ForLoops;
-    if (Env) {
-      if (const auto *DRE = llvm::dyn_cast<clang::DeclRefExpr>(IdxExpr)) {
-        if (const auto *PVD =
-                llvm::dyn_cast<clang::ParmVarDecl>(DRE->getDecl())) {
-          auto It = Env->ArgExprs.find(PVD->getCanonicalDecl());
-          if (It != Env->ArgExprs.end()) {
-            IdxExpr = stripParensAndImplicit(It->second);
-            if (Env->CallerForLoops)
-              ActiveLoops = Env->CallerForLoops;
+    const BlockDataflowState *ActiveIdxState = &State;
+    if (const auto *DRE = llvm::dyn_cast<clang::DeclRefExpr>(IdxExpr)) {
+      if (const auto *VD = llvm::dyn_cast<clang::VarDecl>(DRE->getDecl())) {
+        const clang::VarDecl *IdxCanon = VD->getCanonicalDecl();
+        if (VD->getType()->isReferenceType()) {
+          auto RefIt = State.RefTargets.find(IdxCanon);
+          if (RefIt != State.RefTargets.end()) {
+            if (RefIt->second.Unknown || RefIt->second.Targets.size() != 1) {
+              RB.State = RowBindingState::UnknownMutatedOrEscaped;
+              RB.LoopBoundUnproven = true;
+              RB.EscapeReason = "ambiguous reference alias for table index";
+              return RB;
+            }
+            IdxCanon = *RefIt->second.Targets.begin();
+          }
+        }
+        if (const auto *PVD = llvm::dyn_cast<clang::ParmVarDecl>(IdxCanon)) {
+          if (State.MutatedVars.count(IdxCanon)) {
+            RB.State = RowBindingState::ModifiedCopy;
+            RB.EscapeReason =
+                "table index parameter mutated before table row lookup";
+            return RB;
+          }
+          if (Env) {
+            auto It = Env->ArgExprs.find(PVD->getCanonicalDecl());
+            if (It != Env->ArgExprs.end()) {
+              IdxExpr = stripParensAndImplicit(It->second);
+              if (Env->CallerForLoops)
+                ActiveLoops = Env->CallerForLoops;
+              if (Env->CallerState)
+                ActiveIdxState = Env->CallerState;
+            }
           }
         }
       }
     }
+    (void)ActiveIdxState;
 
     if (auto ConstIdx = evalConstInt(IdxExpr, Ctx)) {
       if (*ConstIdx < 0 || *ConstIdx >= Tbl.Record.RowCount) {
@@ -2775,6 +2860,315 @@ public:
     RB.LoopBoundUnproven = true;
     RB.EscapeReason = "unproven runtime index into hook/patch table";
     return RB;
+  }
+
+  PointsToSet resolveLValueTargets(const clang::Expr *LV,
+                                   const BlockDataflowState &State,
+                                   int Depth = 0) const {
+    PointsToSet Out;
+    if (!LV || Depth > 8) {
+      Out.Unknown = true;
+      return Out;
+    }
+    const clang::Expr *S = stripAllCasts(LV);
+    if (!S) {
+      Out.Unknown = true;
+      return Out;
+    }
+
+    if (const auto *DRE = llvm::dyn_cast<clang::DeclRefExpr>(S)) {
+      if (const auto *VD = llvm::dyn_cast<clang::VarDecl>(DRE->getDecl())) {
+        const clang::VarDecl *Canon = VD->getCanonicalDecl();
+        if (VD->getType()->isReferenceType() && !State.RowVars.count(Canon)) {
+          auto It = State.RefTargets.find(Canon);
+          if (It != State.RefTargets.end())
+            return It->second;
+          if (!llvm::isa<clang::ParmVarDecl>(VD)) {
+            if (const auto *OuterFD =
+                    llvm::dyn_cast_or_null<clang::FunctionDecl>(
+                        VD->getDeclContext())) {
+              auto ExIt = FnExitStates.find(OuterFD);
+              if (ExIt != FnExitStates.end()) {
+                auto OIt = ExIt->second.RefTargets.find(Canon);
+                if (OIt != ExIt->second.RefTargets.end())
+                  return OIt->second;
+              }
+            }
+          }
+        }
+        Out.Targets.insert(Canon);
+        return Out;
+      }
+    }
+
+    if (const auto *UO = llvm::dyn_cast<clang::UnaryOperator>(S)) {
+      if (UO->getOpcode() == clang::UO_Deref)
+        return evalPointerTargets(UO->getSubExpr(), State, Depth + 1);
+      if (UO->getOpcode() == clang::UO_PreInc ||
+          UO->getOpcode() == clang::UO_PreDec)
+        return resolveLValueTargets(UO->getSubExpr(), State, Depth + 1);
+    }
+
+    if (const auto *ASE = llvm::dyn_cast<clang::ArraySubscriptExpr>(S)) {
+      if (const clang::VarDecl *ArrVD = unwrapByteArrayExprDecl(ASE->getBase())) {
+        if (ArrVD->getType()->isArrayType() || State.BufVars.count(ArrVD)) {
+          Out.Targets.insert(ArrVD);
+          return Out;
+        }
+      }
+      const clang::Expr *BaseS = stripAllCasts(ASE->getBase());
+      if (const auto *BaseDRE =
+              llvm::dyn_cast_or_null<clang::DeclRefExpr>(BaseS)) {
+        if (const auto *BaseVD =
+                llvm::dyn_cast<clang::VarDecl>(BaseDRE->getDecl())) {
+          if (BaseVD->getType()->isArrayType()) {
+            Out.Targets.insert(BaseVD->getCanonicalDecl());
+            return Out;
+          }
+        }
+      }
+      return evalPointerTargets(ASE->getBase(), State, Depth + 1);
+    }
+
+    if (const auto *OCE = llvm::dyn_cast<clang::CXXOperatorCallExpr>(S)) {
+      if ((OCE->getOperator() == clang::OO_Subscript ||
+           OCE->getOperator() == clang::OO_Star) &&
+          OCE->getNumArgs() >= 1) {
+        return resolveLValueTargets(OCE->getArg(0), State, Depth + 1);
+      }
+    }
+
+    if (const auto *ME = llvm::dyn_cast<clang::MemberExpr>(S)) {
+      if (ME->isArrow())
+        return evalPointerTargets(ME->getBase(), State, Depth + 1);
+      return resolveLValueTargets(ME->getBase(), State, Depth + 1);
+    }
+
+    if (const auto *BO = llvm::dyn_cast<clang::BinaryOperator>(S)) {
+      if (BO->isAssignmentOp())
+        return resolveLValueTargets(BO->getLHS(), State, Depth + 1);
+    }
+
+    if (const auto *CO = llvm::dyn_cast<clang::ConditionalOperator>(S)) {
+      PointsToSet TSet =
+          resolveLValueTargets(CO->getTrueExpr(), State, Depth + 1);
+      PointsToSet FSet =
+          resolveLValueTargets(CO->getFalseExpr(), State, Depth + 1);
+      Out.Unknown = TSet.Unknown || FSet.Unknown;
+      Out.Targets = std::move(TSet.Targets);
+      Out.Targets.insert(FSet.Targets.begin(), FSet.Targets.end());
+      return Out;
+    }
+
+    Out.Unknown = true;
+    return Out;
+  }
+
+  PointsToSet evalPointerTargets(const clang::Expr *PtrE,
+                                 const BlockDataflowState &State,
+                                 int Depth = 0) const {
+    PointsToSet Out;
+    if (!PtrE || Depth > 8) {
+      Out.Unknown = true;
+      return Out;
+    }
+    const clang::Expr *S = stripAllCasts(PtrE);
+    if (!S) {
+      Out.Unknown = true;
+      return Out;
+    }
+    if (isNullOrZeroPtrExpr(S, Ctx))
+      return Out;
+
+    if (const auto *UO = llvm::dyn_cast<clang::UnaryOperator>(S)) {
+      if (UO->getOpcode() == clang::UO_AddrOf)
+        return resolveLValueTargets(UO->getSubExpr(), State, Depth + 1);
+      if (UO->getOpcode() == clang::UO_PreInc ||
+          UO->getOpcode() == clang::UO_PostInc ||
+          UO->getOpcode() == clang::UO_PreDec ||
+          UO->getOpcode() == clang::UO_PostDec)
+        return evalPointerTargets(UO->getSubExpr(), State, Depth + 1);
+    }
+
+    if (const auto *DRE = llvm::dyn_cast<clang::DeclRefExpr>(S)) {
+      if (const auto *VD = llvm::dyn_cast<clang::VarDecl>(DRE->getDecl())) {
+        const clang::VarDecl *Canon = VD->getCanonicalDecl();
+        if (VD->getType()->isArrayType() || State.BufVars.count(Canon)) {
+          Out.Targets.insert(Canon);
+          return Out;
+        }
+        if (VD->getType()->isReferenceType()) {
+          PointsToSet RefPts = resolveLValueTargets(S, State, Depth + 1);
+          if (RefPts.Unknown) {
+            Out.Unknown = true;
+            return Out;
+          }
+          for (const clang::VarDecl *T : RefPts.Targets) {
+            auto PIt = State.PtrTargets.find(T);
+            if (PIt == State.PtrTargets.end()) {
+              Out.Unknown = true;
+            } else {
+              Out.Unknown = Out.Unknown || PIt->second.Unknown;
+              Out.Targets.insert(PIt->second.Targets.begin(),
+                                 PIt->second.Targets.end());
+            }
+          }
+          return Out;
+        }
+        auto It = State.PtrTargets.find(Canon);
+        if (It != State.PtrTargets.end())
+          return It->second;
+        Out.Unknown = true;
+        return Out;
+      }
+    }
+
+    if (const auto *BO = llvm::dyn_cast<clang::BinaryOperator>(S)) {
+      if (BO->getOpcode() == clang::BO_Add ||
+          BO->getOpcode() == clang::BO_Sub) {
+        if (BO->getLHS()->getType()->isPointerType() ||
+            BO->getLHS()->getType()->isArrayType())
+          return evalPointerTargets(BO->getLHS(), State, Depth + 1);
+        if (BO->getRHS()->getType()->isPointerType() ||
+            BO->getRHS()->getType()->isArrayType())
+          return evalPointerTargets(BO->getRHS(), State, Depth + 1);
+      }
+      if (BO->isAssignmentOp())
+        return evalPointerTargets(BO->getLHS(), State, Depth + 1);
+    }
+
+    if (llvm::isa<clang::CXXNewExpr>(S))
+      return Out;
+
+    if (const auto *MCE = llvm::dyn_cast<clang::CXXMemberCallExpr>(S)) {
+      if (const clang::CXXMethodDecl *MD = MCE->getMethodDecl()) {
+        if (MD->getName() == "data")
+          return resolveLValueTargets(MCE->getImplicitObjectArgument(), State,
+                                      Depth + 1);
+      }
+    }
+
+    if (const auto *CE = llvm::dyn_cast<clang::CallExpr>(S)) {
+      if (const clang::FunctionDecl *FD = CE->getDirectCallee()) {
+        std::string Low = toLowerAscii(FD->getName());
+        if (Low.find("alloc_near") != std::string::npos ||
+            Low == "virtualalloc" || Low == "malloc" || Low == "calloc" ||
+            Low == "realloc") {
+          return Out;
+        }
+      }
+    }
+
+    if (const auto *CO = llvm::dyn_cast<clang::ConditionalOperator>(S)) {
+      PointsToSet TSet =
+          evalPointerTargets(CO->getTrueExpr(), State, Depth + 1);
+      PointsToSet FSet =
+          evalPointerTargets(CO->getFalseExpr(), State, Depth + 1);
+      Out.Unknown = TSet.Unknown || FSet.Unknown;
+      Out.Targets = std::move(TSet.Targets);
+      Out.Targets.insert(FSet.Targets.begin(), FSet.Targets.end());
+      return Out;
+    }
+
+    Out.Unknown = true;
+    return Out;
+  }
+
+  void scanAddressTakenInExpr(const clang::Stmt *Root,
+                              BlockDataflowState &State) const {
+    if (!Root)
+      return;
+    class AddrScanner : public clang::RecursiveASTVisitor<AddrScanner> {
+    public:
+      const TuSemanticAnalyzer &Self;
+      BlockDataflowState &St;
+      AddrScanner(const TuSemanticAnalyzer &S, BlockDataflowState &St)
+          : Self(S), St(St) {}
+      bool TraverseLambdaExpr(clang::LambdaExpr *) { return true; }
+      bool VisitUnaryOperator(clang::UnaryOperator *UO) {
+        if (UO->getOpcode() == clang::UO_AddrOf) {
+          PointsToSet Pts = Self.resolveLValueTargets(UO->getSubExpr(), St);
+          for (const clang::VarDecl *V : Pts.Targets)
+            St.AddressTakenVars.insert(V);
+        }
+        return true;
+      }
+    };
+    AddrScanner AS(*this, State);
+    AS.TraverseStmt(const_cast<clang::Stmt *>(Root));
+  }
+
+  void ensureParamRowVarMaterialized(const clang::VarDecl *TargetCanon,
+                                     BlockDataflowState &State) const {
+    if (!TargetCanon || State.RowVars.count(TargetCanon))
+      return;
+    if (const auto *PVD = llvm::dyn_cast<clang::ParmVarDecl>(TargetCanon)) {
+      const clang::RecordDecl *PRD =
+          PVD->getType().getNonReferenceType()->getAsRecordDecl();
+      if (classifyHookStruct(PRD).has_value()) {
+        RowBindingState RB;
+        RB.FromParamDecl =
+            llvm::cast<clang::ParmVarDecl>(PVD->getCanonicalDecl());
+        const bool IsRef = PVD->getType()->isReferenceType();
+        RB.IsValueCopy = !IsRef;
+        RB.State = IsRef ? RowBindingState::ImmutableRef
+                         : RowBindingState::UnmodifiedCopy;
+        RB.IsOriginalRefOrUnmodified = true;
+        State.RowVars[TargetCanon] = std::move(RB);
+      }
+    }
+  }
+
+  void invalidateOrMutateVar(const clang::VarDecl *TargetCanon,
+                             BlockDataflowState &State, int Line,
+                             llvm::StringRef Reason,
+                             bool IsExternalUnknownEscape = false) {
+    if (!TargetCanon)
+      return;
+    TargetCanon = TargetCanon->getCanonicalDecl();
+    State.MutatedVars.insert(TargetCanon);
+
+    clang::QualType NonRefTy = TargetCanon->getType().getNonReferenceType();
+    if (NonRefTy->isIntegerType()) {
+      RvaBindingState Bad;
+      Bad.State = RvaBindingState::DisplacedOrInvalidTarget;
+      Bad.UnmutatedExpr = nullptr;
+      Bad.DefLine = Line;
+      Bad.Reason = Reason.str();
+      State.RvaVars[TargetCanon] = std::move(Bad);
+      State.PoisonedBaseObjs.insert(TargetCanon);
+    }
+
+    ensureParamRowVarMaterialized(TargetCanon, State);
+    auto RIt = State.RowVars.find(TargetCanon);
+    if (RIt != State.RowVars.end()) {
+      if (IsExternalUnknownEscape) {
+        RIt->second.State = RowBindingState::UnknownMutatedOrEscaped;
+      } else {
+        RIt->second.State = RowBindingState::ModifiedCopy;
+        RIt->second.HasRvaOverride = true;
+        RIt->second.RvaOverride = std::nullopt;
+      }
+      RIt->second.LastMutationLine = Line;
+      RIt->second.EscapeReason = Reason.str();
+    }
+
+    if (Tables.count(TargetCanon))
+      Tables[TargetCanon].IsTableMutated = true;
+
+    auto BIt = State.BufVars.find(TargetCanon);
+    if (BIt != State.BufVars.end() && !BIt->second.IsLocalScratch) {
+      BIt->second.State = SigValueState::UnknownDynamic;
+      BIt->second.MutationLine = Line;
+      BIt->second.Reason = Reason.str();
+    }
+
+    if (NonRefTy->isPointerType()) {
+      if (State.PtrVars.count(TargetCanon))
+        State.PtrVars[TargetCanon].Ambiguous = true;
+      State.PtrTargets[TargetCanon].Unknown = true;
+    }
+    State.PtrAliasVars.erase(TargetCanon);
   }
 
   static bool exprReferencesVarDecl(const clang::Expr *E,
@@ -2844,6 +3238,69 @@ public:
     return Base;
   }
 
+  RvaBindingState combineBaseAndRvaStates(const RvaBindingState &BaseSt,
+                                          const RvaBindingState &RvaSt,
+                                          int FallbackLine) const {
+    (void)BaseSt;
+    if (RvaSt.State == RvaBindingState::ConstInt) {
+      if (auto Norm = normalizeRvaInt(RvaSt.IntVal, IsMacTarget)) {
+        RvaBindingState Res = RvaSt;
+        Res.State = RvaBindingState::BasePlusConstRva;
+        Res.RvaVal = *Norm;
+        Res.DefLine = FallbackLine;
+        return Res;
+      }
+      RvaBindingState Bad;
+      Bad.State = RvaBindingState::DisplacedOrInvalidTarget;
+      Bad.DefLine = FallbackLine;
+      Bad.Reason =
+          "extra displacement or out-of-range offset added to module base";
+      return Bad;
+    }
+    if (RvaSt.State == RvaBindingState::RowFieldRva) {
+      RvaBindingState Res = RvaSt;
+      Res.State = RvaBindingState::BasePlusRowField;
+      return Res;
+    }
+    if (RvaSt.State == RvaBindingState::ParamRva) {
+      RvaBindingState Res = RvaSt;
+      Res.State = RvaBindingState::BasePlusParamRva;
+      return Res;
+    }
+    if (RvaSt.State == RvaBindingState::DisplacedOrInvalidTarget ||
+        RvaSt.State == RvaBindingState::InvalidOrNull) {
+      RvaBindingState Bad;
+      Bad.State = RvaBindingState::DisplacedOrInvalidTarget;
+      Bad.DefLine = RvaSt.DefLine ? RvaSt.DefLine : FallbackLine;
+      Bad.Reason = RvaSt.Reason.empty()
+                       ? "invalid or displaced RVA expression"
+                       : RvaSt.Reason;
+      return Bad;
+    }
+    if (RvaSt.State == RvaBindingState::PureModuleBase ||
+        RvaSt.State == RvaBindingState::BasePlusConstRva ||
+        RvaSt.State == RvaBindingState::BasePlusRowField ||
+        RvaSt.State == RvaBindingState::BasePlusParamRva) {
+      RvaBindingState Bad;
+      Bad.State = RvaBindingState::DisplacedOrInvalidTarget;
+      Bad.DefLine = FallbackLine;
+      Bad.Reason = "duplicate module base or extra displacement on target VA";
+      return Bad;
+    }
+    RvaBindingState Unk;
+    Unk.State = RvaBindingState::UnknownDynamic;
+    Unk.DefLine = RvaSt.DefLine ? RvaSt.DefLine : FallbackLine;
+    Unk.Reason = RvaSt.Reason.empty() ? "unresolvable dynamic RVA expression"
+                                      : RvaSt.Reason;
+    return Unk;
+  }
+
+  static bool isModuleBaseParamName(llvm::StringRef Name) {
+    std::string Low = toLowerAscii(Name);
+    return Low == "exe_base" || Low == "base" || Low == "b" ||
+           Low == "module_base" || Low == "image_base" || Low == "slide";
+  }
+
   RvaBindingState evalRvaStateExpr(
       const clang::Expr *E, const BlockDataflowState &State,
       const std::map<const clang::VarDecl *, LoopCoverageInfo> &ForLoops,
@@ -2868,30 +3325,44 @@ public:
     llvm::SmallPtrSetImpl<const clang::VarDecl *> &SeenVars =
         ActiveVars ? *ActiveVars : LocalActive;
 
-    // Check parameter substitution when evaluating inside a helper summary
-    if (Env) {
-      if (const auto *DRE = llvm::dyn_cast<clang::DeclRefExpr>(S)) {
-        if (const auto *PVD =
-                llvm::dyn_cast<clang::ParmVarDecl>(DRE->getDecl())) {
-          auto It = Env->ArgExprs.find(PVD->getCanonicalDecl());
-          if (It != Env->ArgExprs.end() && Env->CallerState) {
-            return evalRvaStateExpr(
-                It->second, *Env->CallerState,
-                Env->CallerForLoops ? *Env->CallerForLoops : ForLoops,
-                Env->ParentEnv);
+    // 1. Check variable/parameter/reference in local CFG State BEFORE caller Env substitution!
+    if (const auto *DRE = llvm::dyn_cast<clang::DeclRefExpr>(S)) {
+      if (const auto *OrigVD = llvm::dyn_cast<clang::VarDecl>(DRE->getDecl())) {
+        const clang::VarDecl *VD = OrigVD;
+        const clang::VarDecl *Canon = VD->getCanonicalDecl();
+
+        // Resolve local reference alias `uintptr_t& ref = target;`
+        if (VD->getType()->isReferenceType()) {
+          auto RefIt = State.RefTargets.find(Canon);
+          if (RefIt != State.RefTargets.end()) {
+            if (RefIt->second.Unknown || RefIt->second.Targets.size() != 1) {
+              for (const clang::VarDecl *T : RefIt->second.Targets) {
+                if (State.MutatedVars.count(T)) {
+                  Out.State = RvaBindingState::DisplacedOrInvalidTarget;
+                  Out.Reason =
+                      "target/RVA variable mutated through reference alias";
+                  return Out;
+                }
+              }
+              Out.State = RvaBindingState::UnknownDynamic;
+              Out.Reason = "ambiguous reference alias target";
+              return Out;
+            }
+            Canon = *RefIt->second.Targets.begin();
+            VD = Canon;
           }
         }
-      }
-    }
 
-    // Check local variable tracked in CFG
-    if (const auto *DRE = llvm::dyn_cast<clang::DeclRefExpr>(S)) {
-      if (const auto *VD = llvm::dyn_cast<clang::VarDecl>(DRE->getDecl())) {
-        const clang::VarDecl *Canon = VD->getCanonicalDecl();
+        // 1a. Check local CFG RvaVars & MutatedVars FIRST!
         auto It = State.RvaVars.find(Canon);
         if (It != State.RvaVars.end() &&
             It->second.State != RvaBindingState::Unset) {
           RvaBindingState Copy = It->second;
+          if (State.MutatedVars.count(Canon) ||
+              Copy.State == RvaBindingState::DisplacedOrInvalidTarget ||
+              Copy.State == RvaBindingState::InvalidOrNull) {
+            return Copy;
+          }
           // Re-evaluate unmutated helper-local expression (e.g.
           // `const uintptr_t target = ctx.exe_base + spec.rva;` or `b + rva`)
           // in its exact definition CFG state under the caller's `Env`!
@@ -2905,33 +3376,162 @@ public:
             SeenVars.erase(Canon);
             return ReEval;
           }
-          // Fallback if BasePlusParamRva without UnmutatedExpr
           if (Copy.State == RvaBindingState::BasePlusParamRva && Env &&
               Copy.ParamDecl) {
             auto PIt = Env->ArgExprs.find(Copy.ParamDecl->getCanonicalDecl());
+            if (PIt != Env->ArgExprs.end() && Env->CallerState) {
+              RvaBindingState BaseDummy;
+              BaseDummy.State = RvaBindingState::PureModuleBase;
+              RvaBindingState Sub = evalRvaStateExpr(
+                  PIt->second, *Env->CallerState,
+                  Env->CallerForLoops ? *Env->CallerForLoops : ForLoops,
+                  Env->ParentEnv);
+              return combineBaseAndRvaStates(BaseDummy, Sub, Copy.DefLine);
+            }
+          }
+          return Copy;
+        }
+
+        if (State.MutatedVars.count(Canon)) {
+          Out.State = RvaBindingState::DisplacedOrInvalidTarget;
+          Out.Reason =
+              "target/RVA variable or parameter mutated before install call";
+          return Out;
+        }
+
+        // 1b. Unmutated ParmVarDecl: substitute caller argument via Env, or classify entry parameter
+        if (const auto *PVD = llvm::dyn_cast<clang::ParmVarDecl>(VD)) {
+          if (Env) {
+            auto PIt = Env->ArgExprs.find(Canon);
             if (PIt != Env->ArgExprs.end() && Env->CallerState) {
               RvaBindingState Sub = evalRvaStateExpr(
                   PIt->second, *Env->CallerState,
                   Env->CallerForLoops ? *Env->CallerForLoops : ForLoops,
                   Env->ParentEnv);
-              if (Sub.State == RvaBindingState::ConstInt) {
-                if (auto Norm = normalizeRvaInt(Sub.IntVal, IsMacTarget)) {
-                  Sub.State = RvaBindingState::BasePlusConstRva;
-                  Sub.RvaVal = *Norm;
-                } else {
-                  Sub.State = RvaBindingState::InvalidOrNull;
-                  Sub.Reason = "out-of-range RVA passed to helper";
-                }
-              }
+              if (Sub.State == RvaBindingState::ConstInt)
+                Sub.FromParamOrLocal = true;
               return Sub;
             }
           }
-          return Copy;
+          if (!State.PoisonedBaseObjs.count(Canon) &&
+              isModuleBaseParamName(PVD->getName())) {
+            Out.State = RvaBindingState::PureModuleBase;
+            return Out;
+          }
+          Out.State = RvaBindingState::ParamRva;
+          Out.ParamDecl = Canon;
+          return Out;
+        }
+
+        // 1c. Lambda-captured local variable from enclosing function (`const uintptr_t b = ctx.exe_base;`)
+        if (VD->isLocalVarDecl()) {
+          for (const ParamBindingEnv *CurEnv = Env; CurEnv;
+               CurEnv = CurEnv->ParentEnv) {
+            if (!CurEnv->CallerState)
+              continue;
+            const BlockDataflowState &CSt = *CurEnv->CallerState;
+            auto CIt = CSt.RvaVars.find(Canon);
+            if (CIt != CSt.RvaVars.end() &&
+                CIt->second.State != RvaBindingState::Unset) {
+              RvaBindingState Copy = CIt->second;
+              if (CSt.MutatedVars.count(Canon) ||
+                  Copy.State == RvaBindingState::DisplacedOrInvalidTarget ||
+                  Copy.State == RvaBindingState::InvalidOrNull) {
+                return Copy;
+              }
+              if (CurEnv->ParentEnv && Copy.UnmutatedExpr &&
+                  !SeenVars.contains(Canon)) {
+                SeenVars.insert(Canon);
+                auto DefStIt = StmtStates.find(Copy.UnmutatedExpr);
+                const BlockDataflowState &DefState =
+                    (DefStIt != StmtStates.end()) ? DefStIt->second : CSt;
+                RvaBindingState ReEval = evalRvaStateExpr(
+                    Copy.UnmutatedExpr, DefState,
+                    CurEnv->CallerForLoops ? *CurEnv->CallerForLoops : ForLoops,
+                    CurEnv->ParentEnv, &SeenVars);
+                SeenVars.erase(Canon);
+                return ReEval;
+              }
+              return Copy;
+            }
+            if (CSt.MutatedVars.count(Canon)) {
+              Out.State = RvaBindingState::DisplacedOrInvalidTarget;
+              Out.Reason =
+                  "captured outer target/base variable mutated before call";
+              return Out;
+            }
+          }
+          if (const auto *OuterFD =
+                  llvm::dyn_cast_or_null<clang::FunctionDecl>(
+                      VD->getDeclContext())) {
+            auto ExIt = FnExitStates.find(OuterFD);
+            if (ExIt != FnExitStates.end()) {
+              auto CIt = ExIt->second.RvaVars.find(Canon);
+              if (CIt != ExIt->second.RvaVars.end() &&
+                  CIt->second.State != RvaBindingState::Unset) {
+                return CIt->second;
+              }
+            }
+          }
+        }
+
+        // 1d. Global/namespace-scope mutable module base (`g_exe_base`)
+        if (VD->hasGlobalStorage() && !VD->isLocalVarDecl() &&
+            !VD->isConstexpr() && !VD->getType().isConstQualified()) {
+          std::string VLow = toLowerAscii(VD->getName());
+          if (VLow == "exe_base" || VLow == "g_exe_base" ||
+              VLow.find("exe_base") != std::string::npos ||
+              VLow.find("module_base") != std::string::npos ||
+              VLow.find("image_base") != std::string::npos) {
+            if (State.PoisonedBaseObjs.count(Canon)) {
+              Out.State = RvaBindingState::DisplacedOrInvalidTarget;
+              Out.Reason = "global module base mutated to invalid offset";
+              return Out;
+            }
+            for (const ParamBindingEnv *CurEnv = Env; CurEnv;
+                 CurEnv = CurEnv->ParentEnv) {
+              if (CurEnv->CallerState &&
+                  CurEnv->CallerState->PoisonedBaseObjs.count(Canon)) {
+                Out.State = RvaBindingState::DisplacedOrInvalidTarget;
+                Out.Reason = "global module base mutated to invalid offset";
+                return Out;
+              }
+            }
+            Out.State = RvaBindingState::PureModuleBase;
+            return Out;
+          }
         }
       }
     }
 
-    // Unwrap `x.rva()` on FuncRva
+    // 2. Pointer dereference `*p` reading a tracked integer/target variable
+    if (const auto *UO = llvm::dyn_cast<clang::UnaryOperator>(S)) {
+      if (UO->getOpcode() == clang::UO_Deref) {
+        PointsToSet Pts = evalPointerTargets(UO->getSubExpr(), State);
+        if (!Pts.Unknown && Pts.Targets.size() == 1) {
+          const clang::VarDecl *T = *Pts.Targets.begin();
+          auto It = State.RvaVars.find(T);
+          if (It != State.RvaVars.end() &&
+              It->second.State != RvaBindingState::Unset) {
+            if (State.MutatedVars.count(T))
+              return It->second;
+            if (Env && It->second.UnmutatedExpr && !SeenVars.contains(T)) {
+              SeenVars.insert(T);
+              auto DefStIt = StmtStates.find(It->second.UnmutatedExpr);
+              const BlockDataflowState &DefState =
+                  (DefStIt != StmtStates.end()) ? DefStIt->second : State;
+              RvaBindingState ReEval = evalRvaStateExpr(
+                  It->second.UnmutatedExpr, DefState, ForLoops, Env, &SeenVars);
+              SeenVars.erase(T);
+              return ReEval;
+            }
+            return It->second;
+          }
+        }
+      }
+    }
+
+    // 3. Unwrap `x.rva()` on FuncRva
     const clang::Expr *UnwrappedRvaCall = S;
     if (const auto *MCE = llvm::dyn_cast<clang::CXXMemberCallExpr>(S)) {
       if (const clang::CXXMethodDecl *MD = MCE->getMethodDecl()) {
@@ -2941,17 +3541,68 @@ public:
       }
     }
 
-    // Check struct member `row.rva` or `kTable[idx].rva`
+    // 4. Struct member `ctx.exe_base`, `g_sched.exe_base`, `row.rva`, `p->rva`, or `kTable[idx].rva`
     if (const auto *ME = llvm::dyn_cast<clang::MemberExpr>(UnwrappedRvaCall)) {
       if (const auto *FD = llvm::dyn_cast<clang::FieldDecl>(ME->getMemberDecl())) {
+        std::string FieldLow = toLowerAscii(FD->getName());
+        if (FieldLow == "exe_base" || FieldLow == "module_base" ||
+            FieldLow == "image_base") {
+          PointsToSet BasePts =
+              ME->isArrow() ? evalPointerTargets(ME->getBase(), State)
+                            : resolveLValueTargets(ME->getBase(), State);
+          for (const clang::VarDecl *ObjCanon : BasePts.Targets) {
+            if (State.PoisonedBaseObjs.count(ObjCanon)) {
+              Out.State = RvaBindingState::DisplacedOrInvalidTarget;
+              Out.Reason = "module base field mutated to non-base value";
+              return Out;
+            }
+            for (const ParamBindingEnv *CurEnv = Env; CurEnv;
+                 CurEnv = CurEnv->ParentEnv) {
+              if (CurEnv->CallerState &&
+                  CurEnv->CallerState->PoisonedBaseObjs.count(ObjCanon)) {
+                Out.State = RvaBindingState::DisplacedOrInvalidTarget;
+                Out.Reason = "module base field mutated to non-base value";
+                return Out;
+              }
+            }
+          }
+          Out.State = RvaBindingState::PureModuleBase;
+          return Out;
+        }
+
         if (auto ResolvedRB =
                 resolveObjExprToRowBinding(ME->getBase(), State, ForLoops, Env)) {
-          Out.State = RvaBindingState::BasePlusRowField;
-          if (const auto *DRE =
-                  llvm::dyn_cast<clang::DeclRefExpr>(stripAllCasts(ME->getBase()))) {
-            if (const auto *VD = llvm::dyn_cast<clang::VarDecl>(DRE->getDecl()))
-              Out.RowVar = VD->getCanonicalDecl();
+          const HookStructRole *RolePtr = nullptr;
+          std::optional<HookStructRole> ParamRoleStorage;
+          if (ResolvedRB->TableDecl && Tables.count(ResolvedRB->TableDecl)) {
+            RolePtr = &Tables[ResolvedRB->TableDecl].StructRole;
+          } else if (ResolvedRB->FromParamDecl) {
+            ParamRoleStorage = classifyHookStruct(
+                ResolvedRB->FromParamDecl->getType()
+                    .getNonReferenceType()
+                    ->getAsRecordDecl());
+            if (ParamRoleStorage)
+              RolePtr = &*ParamRoleStorage;
           }
+          if (RolePtr && FD != RolePtr->RvaField) {
+            Out.State = RvaBindingState::DisplacedOrInvalidTarget;
+            Out.Reason = "target RVA accesses non-RVA struct field";
+            return Out;
+          }
+          if (ResolvedRB->HasRvaOverride && !ResolvedRB->RvaOverride) {
+            Out.State = RvaBindingState::DisplacedOrInvalidTarget;
+            if (ResolvedRB->LastMutationLine > 0)
+              Out.DefLine = ResolvedRB->LastMutationLine;
+            Out.Reason =
+                "struct row RVA field mutated to invalid/displaced value";
+            return Out;
+          }
+          Out.State = RvaBindingState::RowFieldRva;
+          PointsToSet BasePts =
+              ME->isArrow() ? evalPointerTargets(ME->getBase(), State)
+                            : resolveLValueTargets(ME->getBase(), State);
+          if (!BasePts.Unknown && BasePts.Targets.size() == 1)
+            Out.RowVar = *BasePts.Targets.begin();
           Out.CapturedRowState = std::move(*ResolvedRB);
           Out.RowField = FD;
           return Out;
@@ -2959,64 +3610,134 @@ public:
       }
     }
 
-    // Check `resolve_target_va(base, rva_part)` and `<base> + <rva_part>`
-    auto evalBasePlusRvaPair = [&](const clang::Expr *BaseSide,
-                                   const clang::Expr *RvaSide)
-        -> std::optional<RvaBindingState> {
-      if (isNullOrZeroPtrExpr(BaseSide, Ctx) ||
-          evalConstInt(BaseSide, Ctx).has_value())
-        return std::nullopt;
-      if (const auto *DRE =
-              llvm::dyn_cast<clang::DeclRefExpr>(stripAllCasts(RvaSide))) {
-        if (const auto *PVD =
-                llvm::dyn_cast<clang::ParmVarDecl>(DRE->getDecl())) {
-          if (!Env || !Env->ArgExprs.count(PVD->getCanonicalDecl())) {
-            RvaBindingState ParamSt;
-            ParamSt.State = RvaBindingState::BasePlusParamRva;
-            ParamSt.ParamDecl = PVD->getCanonicalDecl();
-            ParamSt.DefLine = Out.DefLine;
-            return ParamSt;
-          }
-        }
-      }
-      RvaBindingState Sub =
-          evalRvaStateExpr(RvaSide, State, ForLoops, Env, &SeenVars);
-      if (Sub.State == RvaBindingState::ConstInt) {
-        if (auto Norm = normalizeRvaInt(Sub.IntVal, IsMacTarget)) {
-          Sub.State = RvaBindingState::BasePlusConstRva;
-          Sub.RvaVal = *Norm;
-          return Sub;
-        }
-        Sub.State = RvaBindingState::InvalidOrNull;
-        Sub.Reason = "RVA constant out of valid executable section bounds";
-        return Sub;
-      }
-      if (Sub.State == RvaBindingState::BasePlusRowField ||
-          Sub.State == RvaBindingState::BasePlusParamRva ||
-          Sub.State == RvaBindingState::UnknownDynamic) {
-        return Sub;
-      }
-      return std::nullopt;
-    };
-
+    // 5. `resolve_target_va(base, rva_part)`
     if (const auto *CE = llvm::dyn_cast<clang::CallExpr>(S)) {
       if (const clang::FunctionDecl *Callee = CE->getDirectCallee()) {
         if (Callee->getName() == "resolve_target_va" && CE->getNumArgs() == 2) {
-          if (auto Pair = evalBasePlusRvaPair(CE->getArg(0), CE->getArg(1)))
-            return *Pair;
-          Out.State = RvaBindingState::InvalidOrNull;
-          Out.Reason = "invalid arguments to resolve_target_va";
+          RvaBindingState BaseSt =
+              evalRvaStateExpr(CE->getArg(0), State, ForLoops, Env, &SeenVars);
+          RvaBindingState RvaSt =
+              evalRvaStateExpr(CE->getArg(1), State, ForLoops, Env, &SeenVars);
+          if (BaseSt.State == RvaBindingState::PureModuleBase)
+            return combineBaseAndRvaStates(BaseSt, RvaSt, Out.DefLine);
+          if (BaseSt.State == RvaBindingState::UnknownDynamic &&
+              RvaSt.State != RvaBindingState::DisplacedOrInvalidTarget &&
+              RvaSt.State != RvaBindingState::InvalidOrNull) {
+            Out.State = RvaBindingState::UnknownDynamic;
+            Out.DefLine = BaseSt.DefLine ? BaseSt.DefLine : Out.DefLine;
+            Out.Reason = "unproven dynamic base passed to resolve_target_va";
+            return Out;
+          }
+          Out.State = RvaBindingState::DisplacedOrInvalidTarget;
+          if (BaseSt.State == RvaBindingState::DisplacedOrInvalidTarget &&
+              BaseSt.DefLine)
+            Out.DefLine = BaseSt.DefLine;
+          Out.Reason = BaseSt.Reason.empty()
+                           ? "non-base or displaced base passed to resolve_target_va"
+                           : BaseSt.Reason;
           return Out;
         }
       }
     }
 
+    // 6. Strict Module-Base Provenance & Arithmetic Verification (`+`, `-`, bitwise, etc.)
     if (const auto *BO = llvm::dyn_cast<clang::BinaryOperator>(S)) {
-      if (BO->getOpcode() == clang::BO_Add) {
-        if (auto P1 = evalBasePlusRvaPair(BO->getLHS(), BO->getRHS()))
-          return *P1;
-        if (auto P2 = evalBasePlusRvaPair(BO->getRHS(), BO->getLHS()))
-          return *P2;
+      const auto Op = BO->getOpcode();
+      if (Op == clang::BO_Add) {
+        RvaBindingState LSt =
+            evalRvaStateExpr(BO->getLHS(), State, ForLoops, Env, &SeenVars);
+        RvaBindingState RSt =
+            evalRvaStateExpr(BO->getRHS(), State, ForLoops, Env, &SeenVars);
+        if (LSt.State == RvaBindingState::PureModuleBase &&
+            RSt.State != RvaBindingState::PureModuleBase) {
+          return combineBaseAndRvaStates(LSt, RSt, Out.DefLine);
+        }
+        if (RSt.State == RvaBindingState::PureModuleBase &&
+            LSt.State != RvaBindingState::PureModuleBase) {
+          return combineBaseAndRvaStates(RSt, LSt, Out.DefLine);
+        }
+        if (LSt.State == RvaBindingState::ConstInt &&
+            RSt.State == RvaBindingState::ConstInt) {
+          if (!LSt.FromParamOrLocal && !RSt.FromParamOrLocal) {
+            if (auto CVal = evalConstInt(UnwrappedRvaCall, Ctx)) {
+              Out.State = RvaBindingState::ConstInt;
+              Out.IntVal = *CVal;
+              return Out;
+            }
+          }
+          Out.State = RvaBindingState::DisplacedOrInvalidTarget;
+          Out.Reason =
+              "extra arithmetic displacement on RVA parameter or local";
+          return Out;
+        }
+        auto isStructuredAddrTerm = [](RvaBindingState::Kind K) {
+          return K == RvaBindingState::DisplacedOrInvalidTarget ||
+                 K == RvaBindingState::InvalidOrNull ||
+                 K == RvaBindingState::PureModuleBase ||
+                 K == RvaBindingState::RowFieldRva ||
+                 K == RvaBindingState::ParamRva ||
+                 K == RvaBindingState::BasePlusConstRva ||
+                 K == RvaBindingState::BasePlusRowField ||
+                 K == RvaBindingState::BasePlusParamRva;
+        };
+        if (isStructuredAddrTerm(LSt.State) ||
+            isStructuredAddrTerm(RSt.State)) {
+          Out.State = RvaBindingState::DisplacedOrInvalidTarget;
+          if (LSt.State == RvaBindingState::DisplacedOrInvalidTarget &&
+              LSt.DefLine) {
+            Out.DefLine = LSt.DefLine;
+            Out.Reason = LSt.Reason;
+          } else if (RSt.State == RvaBindingState::DisplacedOrInvalidTarget &&
+                     RSt.DefLine) {
+            Out.DefLine = RSt.DefLine;
+            Out.Reason = RSt.Reason;
+          }
+          if (Out.Reason.empty())
+            Out.Reason =
+                "extra displacement added to target, module base, or RVA";
+          return Out;
+        }
+        Out.State = RvaBindingState::UnknownDynamic;
+        Out.Reason = "unresolvable dynamic target/RVA addition";
+        return Out;
+      }
+
+      if (Op == clang::BO_Sub || Op == clang::BO_Mul || Op == clang::BO_Div ||
+          Op == clang::BO_Rem || Op == clang::BO_Shl || Op == clang::BO_Shr ||
+          Op == clang::BO_And || Op == clang::BO_Xor || Op == clang::BO_Or) {
+        RvaBindingState LSt =
+            evalRvaStateExpr(BO->getLHS(), State, ForLoops, Env, &SeenVars);
+        RvaBindingState RSt =
+            evalRvaStateExpr(BO->getRHS(), State, ForLoops, Env, &SeenVars);
+        if (LSt.State == RvaBindingState::ConstInt &&
+            RSt.State == RvaBindingState::ConstInt && !LSt.FromParamOrLocal &&
+            !RSt.FromParamOrLocal) {
+          if (auto CVal = evalConstInt(UnwrappedRvaCall, Ctx)) {
+            Out.State = RvaBindingState::ConstInt;
+            Out.IntVal = *CVal;
+            return Out;
+          }
+        }
+        auto isAddrOrParamTerm = [](const RvaBindingState &St) {
+          return St.State == RvaBindingState::DisplacedOrInvalidTarget ||
+                 St.State == RvaBindingState::InvalidOrNull ||
+                 St.State == RvaBindingState::PureModuleBase ||
+                 St.State == RvaBindingState::RowFieldRva ||
+                 St.State == RvaBindingState::ParamRva ||
+                 St.State == RvaBindingState::BasePlusConstRva ||
+                 St.State == RvaBindingState::BasePlusRowField ||
+                 St.State == RvaBindingState::BasePlusParamRva ||
+                 (St.State == RvaBindingState::ConstInt && St.FromParamOrLocal);
+        };
+        if (isAddrOrParamTerm(LSt) || isAddrOrParamTerm(RSt)) {
+          Out.State = RvaBindingState::DisplacedOrInvalidTarget;
+          Out.Reason =
+              "subtraction or bitwise displacement on target, module base, or RVA";
+          return Out;
+        }
+        Out.State = RvaBindingState::UnknownDynamic;
+        Out.Reason = "unresolvable dynamic target/RVA arithmetic";
+        return Out;
       }
     }
 
@@ -3036,54 +3757,107 @@ public:
       const std::map<const clang::VarDecl *, LoopCoverageInfo> &ForLoops,
       const ParamBindingEnv *Env = nullptr) {
     const clang::Expr *S = stripAllCasts(ObjExpr);
+    if (const auto *CXXC = llvm::dyn_cast_or_null<clang::CXXConstructExpr>(S)) {
+      if (CXXC->getConstructor()->isCopyOrMoveConstructor() &&
+          CXXC->getNumArgs() >= 1) {
+        S = stripAllCasts(CXXC->getArg(0));
+      }
+    }
     if (!S)
       return std::nullopt;
-    if (auto SubRB = evalTableSubscriptRowBinding(S, ForLoops, Env))
+    if (auto SubRB = evalTableSubscriptRowBinding(S, State, ForLoops, Env))
       return SubRB;
-    if (const auto *DRE = llvm::dyn_cast<clang::DeclRefExpr>(S)) {
-      if (const auto *PVD =
-              llvm::dyn_cast<clang::ParmVarDecl>(DRE->getDecl())) {
-        if (Env) {
-          auto It = Env->ArgExprs.find(PVD->getCanonicalDecl());
-          if (It != Env->ArgExprs.end() && Env->CallerState) {
-            return resolveObjExprToRowBinding(
-                It->second, *Env->CallerState,
-                Env->CallerForLoops ? *Env->CallerForLoops : ForLoops,
-                Env->ParentEnv);
-          }
-        }
-      }
-      if (const auto *VD = llvm::dyn_cast<clang::VarDecl>(DRE->getDecl())) {
-        auto It = State.RowVars.find(VD->getCanonicalDecl());
+
+    PointsToSet BasePts = S->getType()->isPointerType()
+                              ? evalPointerTargets(S, State)
+                              : resolveLValueTargets(S, State);
+    if (BasePts.Unknown || BasePts.Targets.size() != 1) {
+      for (const clang::VarDecl *Cand : BasePts.Targets) {
+        auto It = State.RowVars.find(Cand);
         if (It != State.RowVars.end() &&
             It->second.State != RowBindingState::Unbound) {
-          RowBindingState EffRB = It->second;
-          if (!EffRB.TableDecl && EffRB.FromParamDecl && Env) {
-            auto PIt =
-                Env->ArgExprs.find(EffRB.FromParamDecl->getCanonicalDecl());
-            if (PIt != Env->ArgExprs.end() && Env->CallerState) {
-              if (auto CallerRB = resolveObjExprToRowBinding(
-                      PIt->second, *Env->CallerState,
-                      Env->CallerForLoops ? *Env->CallerForLoops : ForLoops,
-                      Env->ParentEnv)) {
-                return overlayRowBindingOverrides(EffRB, std::move(*CallerRB));
-              }
+          RowBindingState Esc = It->second;
+          Esc.State = RowBindingState::UnknownMutatedOrEscaped;
+          Esc.EscapeReason = "ambiguous pointer/reference alias to struct row";
+          return Esc;
+        }
+      }
+      return std::nullopt;
+    }
+
+    const clang::VarDecl *TargetCanon = *BasePts.Targets.begin();
+
+    // Check local CFG RowVars FIRST (precedes caller Env ParmVarDecl substitution!)
+    auto lookupInState =
+        [&](const BlockDataflowState &CheckSt,
+            const ParamBindingEnv *CheckEnv,
+            const std::map<const clang::VarDecl *, LoopCoverageInfo>
+                &CheckLoops) -> std::optional<RowBindingState> {
+      auto It = CheckSt.RowVars.find(TargetCanon);
+      if (It != CheckSt.RowVars.end() &&
+          It->second.State != RowBindingState::Unbound) {
+        RowBindingState EffRB = It->second;
+        if (!EffRB.TableDecl && EffRB.FromParamDecl && CheckEnv) {
+          auto PIt = CheckEnv->ArgExprs.find(
+              EffRB.FromParamDecl->getCanonicalDecl());
+          if (PIt != CheckEnv->ArgExprs.end() && CheckEnv->CallerState) {
+            if (auto CallerRB = resolveObjExprToRowBinding(
+                    PIt->second, *CheckEnv->CallerState,
+                    CheckEnv->CallerForLoops ? *CheckEnv->CallerForLoops
+                                             : CheckLoops,
+                    CheckEnv->ParentEnv)) {
+              return overlayRowBindingOverrides(EffRB, std::move(*CallerRB));
             }
           }
-          if (Env && EffRB.LoopBoundUnproven && EffRB.RawSubscriptExpr &&
-              EffRB.IsOriginalRefOrUnmodified && EffRB.LastMutationLine == 0) {
-            if (auto ReEval = evalTableSubscriptRowBinding(
-                    EffRB.RawSubscriptExpr, ForLoops, Env)) {
-              EffRB = *ReEval;
-              if (!VD->getType()->isReferenceType() &&
-                  EffRB.State == RowBindingState::ImmutableRef)
-                EffRB.State = RowBindingState::UnmodifiedCopy;
-            }
+        }
+        if (CheckEnv && EffRB.LoopBoundUnproven && EffRB.RawSubscriptExpr &&
+            EffRB.IsOriginalRefOrUnmodified && EffRB.LastMutationLine == 0) {
+          auto DefIt = StmtStates.find(EffRB.RawSubscriptExpr);
+          const BlockDataflowState &DefSt =
+              (DefIt != StmtStates.end()) ? DefIt->second : CheckSt;
+          if (auto ReEval = evalTableSubscriptRowBinding(
+                  EffRB.RawSubscriptExpr, DefSt, CheckLoops, CheckEnv)) {
+            EffRB = *ReEval;
+            if (!TargetCanon->getType()->isReferenceType() &&
+                EffRB.State == RowBindingState::ImmutableRef)
+              EffRB.State = RowBindingState::UnmodifiedCopy;
           }
-          return EffRB;
+        }
+        return EffRB;
+      }
+      return std::nullopt;
+    };
+
+    if (auto FoundLocal = lookupInState(State, Env, ForLoops))
+      return FoundLocal;
+
+    // Next check unmutated ParmVarDecl substitution via caller Env
+    if (const auto *PVD = llvm::dyn_cast<clang::ParmVarDecl>(TargetCanon)) {
+      if (Env && !State.MutatedVars.count(TargetCanon)) {
+        auto It = Env->ArgExprs.find(PVD->getCanonicalDecl());
+        if (It != Env->ArgExprs.end() && Env->CallerState) {
+          return resolveObjExprToRowBinding(
+              It->second, *Env->CallerState,
+              Env->CallerForLoops ? *Env->CallerForLoops : ForLoops,
+              Env->ParentEnv);
         }
       }
     }
+
+    // Check enclosing function CallerState if captured by lambda
+    if (TargetCanon->isLocalVarDecl() &&
+        !llvm::isa<clang::ParmVarDecl>(TargetCanon)) {
+      for (const ParamBindingEnv *CurEnv = Env; CurEnv;
+           CurEnv = CurEnv->ParentEnv) {
+        if (CurEnv->CallerState) {
+          if (auto FoundOuter = lookupInState(
+                  *CurEnv->CallerState, CurEnv->ParentEnv,
+                  CurEnv->CallerForLoops ? *CurEnv->CallerForLoops : ForLoops))
+            return FoundOuter;
+        }
+      }
+    }
+
     return std::nullopt;
   }
 
@@ -3120,6 +3894,7 @@ public:
         // 1. Check range-for loop variable initialization
         auto RngIt = RangeLoops.find(Canon);
         if (RngIt != RangeLoops.end()) {
+          State.InitializedLocalVars.insert(Canon);
           RowBindingState RB;
           RB.TableDecl = RngIt->second.TableDecl;
           const auto &Tbl = Tables[RB.TableDecl];
@@ -3144,6 +3919,7 @@ public:
         const clang::Expr *Init = VD->getInit();
         // 2. Check byte array local variable
         if (auto BInfo = extractByteArrayVar(VD, Ctx)) {
+          State.InitializedLocalVars.insert(Canon);
           SigValueState BS;
           BS.Capacity = BInfo->DeclaredDim;
           BS.IsLocalScratch = !BInfo->IsConst;
@@ -3164,17 +3940,19 @@ public:
 
         if (!Init)
           continue;
-        StmtStates[Init] = State;
+        State.InitializedLocalVars.insert(Canon);
+        recordStmtStateTree(Init, State);
 
         // 3. Check struct row variable (`const auto& s = kTable[i];`, `RefSpec s = kTable[i];`,
-        //    `const auto& s = spec_param;`, or `RefSpec s = other_local_row;`)
+        //    `const auto& s = spec_param;`, `RefSpec copy = spec;`, or `RefSpec& r = copy;`)
         const clang::Expr *CleanInit = stripParensAndImplicit(Init);
         if (const auto *CXXC =
                 llvm::dyn_cast<clang::CXXConstructExpr>(CleanInit)) {
           if (CXXC->getNumArgs() == 1)
             CleanInit = stripParensAndImplicit(CXXC->getArg(0));
         }
-        if (auto RBOpt = evalTableSubscriptRowBinding(CleanInit, ForLoops)) {
+        if (auto RBOpt =
+                evalTableSubscriptRowBinding(CleanInit, State, ForLoops)) {
           RowBindingState RB = *RBOpt;
           RB.RawSubscriptExpr = CleanInit;
           RB.IsValueCopy = !VD->getType()->isReferenceType();
@@ -3192,8 +3970,6 @@ public:
               RB.IsOriginalRefOrUnmodified = true;
             }
           } else if (RB.LoopBoundUnproven) {
-            // May depend on a helper parameter (e.g. `const auto& e = kTable[idx];`);
-            // preserve RawSubscriptExpr and whether VD was const-ref vs value copy!
             RB.IsOriginalRefOrUnmodified =
                 !VD->getType()->isReferenceType() ||
                 VD->getType().getNonReferenceType().isConstQualified();
@@ -3201,49 +3977,33 @@ public:
           State.RowVars[Canon] = std::move(RB);
           continue;
         }
-        if (const auto *InitDRE =
-                llvm::dyn_cast<clang::DeclRefExpr>(stripAllCasts(CleanInit))) {
-          if (const auto *SrcVD =
-                  llvm::dyn_cast<clang::VarDecl>(InitDRE->getDecl())) {
-            const clang::VarDecl *SrcCanon = SrcVD->getCanonicalDecl();
-            auto SrcRowIt = State.RowVars.find(SrcCanon);
-            if (SrcRowIt != State.RowVars.end() &&
-                SrcRowIt->second.State != RowBindingState::Unbound) {
-              RowBindingState RB = SrcRowIt->second;
-              const bool IsRef = VD->getType()->isReferenceType();
-              RB.IsValueCopy = RB.IsValueCopy || !IsRef;
-              if (IsRef &&
-                  !VD->getType().getNonReferenceType().isConstQualified()) {
-                RB.State = RowBindingState::UnknownMutatedOrEscaped;
-                RB.EscapeReason = "non-const reference alias to table row";
-                if (RB.TableDecl)
-                  Tables[RB.TableDecl].IsTableMutated = true;
-              } else if (!IsRef &&
-                         RB.State == RowBindingState::ImmutableRef) {
-                RB.State = RowBindingState::UnmodifiedCopy;
-              }
-              State.RowVars[Canon] = std::move(RB);
-              continue;
-            }
-            if (const auto *PVD = llvm::dyn_cast<clang::ParmVarDecl>(SrcVD)) {
+
+        // For non-reference value copies of a row variable/parameter/deref (`MacAiHookSpec copy = spec;` or `copy = *p;`)
+        if (!VD->getType()->isReferenceType() &&
+            !VD->getType()->isPointerType()) {
+          if (auto SrcRB =
+                  resolveObjExprToRowBinding(CleanInit, State, ForLoops)) {
+            RowBindingState RB = std::move(*SrcRB);
+            RB.IsValueCopy = true;
+            if (RB.State == RowBindingState::ImmutableRef)
+              RB.State = RowBindingState::UnmodifiedCopy;
+            State.RowVars[Canon] = std::move(RB);
+            continue;
+          }
+          PointsToSet InitPts = resolveLValueTargets(CleanInit, State);
+          if (!InitPts.Unknown && InitPts.Targets.size() == 1) {
+            const clang::VarDecl *SrcCanon = *InitPts.Targets.begin();
+            if (const auto *PVD =
+                    llvm::dyn_cast<clang::ParmVarDecl>(SrcCanon)) {
               const clang::RecordDecl *PRD =
                   PVD->getType().getNonReferenceType()->getAsRecordDecl();
               if (classifyHookStruct(PRD).has_value()) {
                 RowBindingState RB;
                 RB.FromParamDecl =
                     llvm::cast<clang::ParmVarDecl>(PVD->getCanonicalDecl());
-                const bool IsRef = VD->getType()->isReferenceType();
-                RB.IsValueCopy = !IsRef;
-                if (IsRef &&
-                    !VD->getType().getNonReferenceType().isConstQualified()) {
-                  RB.State = RowBindingState::UnknownMutatedOrEscaped;
-                  RB.EscapeReason =
-                      "non-const reference alias to struct parameter";
-                } else {
-                  RB.State = IsRef ? RowBindingState::ImmutableRef
-                                   : RowBindingState::UnmodifiedCopy;
-                  RB.IsOriginalRefOrUnmodified = true;
-                }
+                RB.IsValueCopy = true;
+                RB.State = RowBindingState::UnmodifiedCopy;
+                RB.IsOriginalRefOrUnmodified = true;
                 State.RowVars[Canon] = std::move(RB);
                 continue;
               }
@@ -3251,32 +4011,55 @@ public:
           }
         }
 
-        // 4. Check pointer/reference offset provenance (`auto* state_ptr = reinterpret_cast<...>(slot + off);`)
-        //    and unmutated pointer aliases (`const char* nm = hname;`, `const uint8_t* s = sig;`)
-        if (VD->getType()->isPointerType() ||
-            VD->getType()->isReferenceType()) {
-          const clang::Expr *PtrSrc = Init;
-          if (VD->getType()->isReferenceType()) {
-            const clang::Expr *Sub = stripParensAndImplicit(Init);
-            if (const auto *UO = llvm::dyn_cast<clang::UnaryOperator>(Sub)) {
-              if (UO->getOpcode() == clang::UO_Deref)
-                PtrSrc = UO->getSubExpr();
+        // 4. Reference & Pointer Alias Tracking + Offset Provenance
+        //    (`uintptr_t& ref = target;`, `MacAiHookSpec& r = copy;`, `uintptr_t* p = &target;`)
+        if (VD->getType()->isReferenceType()) {
+          PointsToSet RefPts = resolveLValueTargets(CleanInit, State);
+          State.RefTargets[Canon] = RefPts;
+          if (!VD->getType().getNonReferenceType().isConstQualified()) {
+            for (const clang::VarDecl *T : RefPts.Targets) {
+              if (Tables.count(T))
+                Tables[T].IsTableMutated = true;
             }
+          }
+          const clang::Expr *PtrSrc = Init;
+          const clang::Expr *Sub = stripParensAndImplicit(Init);
+          if (const auto *UO = llvm::dyn_cast<clang::UnaryOperator>(Sub)) {
+            if (UO->getOpcode() == clang::UO_Deref)
+              PtrSrc = UO->getSubExpr();
           }
           if (auto Prov = extractDirectOffsetProvenance(PtrSrc, State)) {
             Prov->ViaPointerVar = VD->getNameAsString();
             State.PtrVars[Canon] = std::move(*Prov);
           }
-          if (VD->getType()->isPointerType() &&
-              !exprReferencesVarDecl(Init, Canon)) {
-            State.PtrAliasVars[Canon] = Init;
-          }
           continue;
         }
 
-        // 5. Check integer / RVA variable (`const uintptr_t target = ctx.exe_base + spec.rva;`)
+        if (VD->getType()->isPointerType()) {
+          PointsToSet Pts = evalPointerTargets(Init, State);
+          State.PtrTargets[Canon] = Pts;
+          if (!VD->getType()->getPointeeType().isConstQualified()) {
+            for (const clang::VarDecl *T : Pts.Targets)
+              State.AddressTakenVars.insert(T);
+          }
+          if (auto Prov = extractDirectOffsetProvenance(Init, State)) {
+            Prov->ViaPointerVar = VD->getNameAsString();
+            State.PtrVars[Canon] = std::move(*Prov);
+          }
+          if (!exprReferencesVarDecl(Init, Canon))
+            State.PtrAliasVars[Canon] = Init;
+          continue;
+        }
+
+        scanAddressTakenInExpr(Init, State);
+
+        // 5. Check integer / RVA / base variable (`const uintptr_t target = ctx.exe_base + spec.rva;`)
         if (VD->getType()->isIntegerType()) {
           RvaBindingState RSt = evalRvaStateExpr(Init, State, ForLoops);
+          if (!VD->isConstexpr() && !VD->getType().isConstQualified() &&
+              RSt.State == RvaBindingState::ConstInt) {
+            RSt.FromParamOrLocal = true;
+          }
           if (!exprReferencesVarDecl(Init, Canon))
             RSt.UnmutatedExpr = Init;
           State.RvaVars[Canon] = std::move(RSt);
@@ -3285,85 +4068,79 @@ public:
       return;
     }
 
-    // Track mutations via BinaryOperator (`=`, `+=`, etc.)
+    // Track mutations via BinaryOperator (`=`, `+=`, etc.) including indirect ref/pointer writes!
     if (const auto *BO = llvm::dyn_cast<clang::BinaryOperator>(S)) {
       if (BO->isAssignmentOp()) {
         const clang::Expr *LHS = stripParensAndImplicit(BO->getLHS());
+        recordStmtStateTree(BO->getRHS(), State);
+        scanAddressTakenInExpr(BO->getRHS(), State);
 
-        // Case A: Field mutation on local struct copy `s.expected_sig = ...;`, `s.sig_len = 5;`
+        // Case A: Field mutation `s.field = ...`, `r.field = ...`, `p->field = ...`, `(*p).field = ...`
         if (const auto *ME = llvm::dyn_cast<clang::MemberExpr>(LHS)) {
           if (const auto *FD =
                   llvm::dyn_cast<clang::FieldDecl>(ME->getMemberDecl())) {
-            const clang::Expr *Base = stripAllCasts(ME->getBase());
-            if (const auto *DRE = llvm::dyn_cast<clang::DeclRefExpr>(Base)) {
-              if (const auto *VD =
-                      llvm::dyn_cast<clang::VarDecl>(DRE->getDecl())) {
-                const clang::VarDecl *Canon = VD->getCanonicalDecl();
-                auto It = State.RowVars.find(Canon);
-                if (It != State.RowVars.end() &&
-                    (It->second.TableDecl || It->second.FromParamDecl)) {
+            std::string FieldLow = toLowerAscii(FD->getName());
+            const bool IsBaseField = (FieldLow == "exe_base" ||
+                                      FieldLow == "module_base" ||
+                                      FieldLow == "image_base");
+            PointsToSet BasePts =
+                ME->isArrow() ? evalPointerTargets(ME->getBase(), State)
+                              : resolveLValueTargets(ME->getBase(), State);
+
+            if (IsBaseField) {
+              bool ValidPureBaseAssign = false;
+              if (BO->getOpcode() == clang::BO_Assign) {
+                RvaBindingState RhsSt =
+                    evalRvaStateExpr(BO->getRHS(), State, ForLoops);
+                ValidPureBaseAssign =
+                    (RhsSt.State == RvaBindingState::PureModuleBase);
+              }
+              for (const clang::VarDecl *ObjCanon : BasePts.Targets) {
+                if (ValidPureBaseAssign && !BasePts.Unknown &&
+                    BasePts.Targets.size() == 1)
+                  State.PoisonedBaseObjs.erase(ObjCanon);
+                else
+                  State.PoisonedBaseObjs.insert(ObjCanon);
+              }
+            }
+
+            if (!ME->isArrow()) {
+              if (auto TblSub = evalTableSubscriptRowBinding(
+                      ME->getBase(), State, ForLoops)) {
+                if (TblSub->TableDecl)
+                  Tables[TblSub->TableDecl].IsTableMutated = true;
+              }
+            }
+
+            for (const clang::VarDecl *ObjCanon : BasePts.Targets) {
+              if (Tables.count(ObjCanon))
+                Tables[ObjCanon].IsTableMutated = true;
+              ensureParamRowVarMaterialized(ObjCanon, State);
+              auto It = State.RowVars.find(ObjCanon);
+              if (It != State.RowVars.end() &&
+                  (It->second.TableDecl || It->second.FromParamDecl)) {
+                if (!BasePts.Unknown && BasePts.Targets.size() == 1) {
                   applyRowFieldMutation(It->second, FD, BO->getOpcode(),
                                         BO->getRHS(), State, ForLoops, Line);
-                }
-              }
-            } else if (auto TblSub =
-                           evalTableSubscriptRowBinding(Base, ForLoops)) {
-              if (TblSub->TableDecl)
-                Tables[TblSub->TableDecl].IsTableMutated = true;
-            }
-          }
-        }
-
-        // Case B: Direct variable reassignment (`target_addr = ...`, `target_addr += ...`, `ptr = ...`)
-        if (const auto *DRE = llvm::dyn_cast<clang::DeclRefExpr>(LHS)) {
-          if (const auto *VD = llvm::dyn_cast<clang::VarDecl>(DRE->getDecl())) {
-            const clang::VarDecl *Canon = VD->getCanonicalDecl();
-            if (State.RowVars.count(Canon)) {
-              State.RowVars[Canon].State =
-                  RowBindingState::UnknownMutatedOrEscaped;
-              State.RowVars[Canon].LastMutationLine = Line;
-              State.RowVars[Canon].EscapeReason = "struct row variable reassigned";
-            }
-            if (VD->getType()->isIntegerType()) {
-              if (BO->getOpcode() == clang::BO_Assign) {
-                StmtStates[BO->getRHS()] = State;
-                RvaBindingState NewSt =
-                    evalRvaStateExpr(BO->getRHS(), State, ForLoops);
-                NewSt.DefLine = Line;
-                if (!exprReferencesVarDecl(BO->getRHS(), Canon))
-                  NewSt.UnmutatedExpr = BO->getRHS();
-                State.RvaVars[Canon] = std::move(NewSt);
-              } else {
-                RvaBindingState Mut;
-                Mut.State = RvaBindingState::UnknownDynamic;
-                Mut.DefLine = Line;
-                Mut.Reason = "compound assignment mutated local RVA/length variable";
-                State.RvaVars[Canon] = std::move(Mut);
-              }
-            }
-            if (VD->getType()->isPointerType()) {
-              if (BO->getOpcode() == clang::BO_Assign) {
-                if (auto Prov =
-                        extractDirectOffsetProvenance(BO->getRHS(), State)) {
-                  Prov->ViaPointerVar = VD->getNameAsString();
-                  State.PtrVars[Canon] = std::move(*Prov);
                 } else {
-                  State.PtrVars.erase(Canon);
+                  It->second.State = RowBindingState::UnknownMutatedOrEscaped;
+                  It->second.LastMutationLine = Line;
+                  It->second.EscapeReason =
+                      "ambiguous alias mutation on struct row field";
                 }
-                if (!exprReferencesVarDecl(BO->getRHS(), Canon))
-                  State.PtrAliasVars[Canon] = BO->getRHS();
-                else
-                  State.PtrAliasVars.erase(Canon);
-              } else {
-                if (State.PtrVars.count(Canon))
-                  State.PtrVars[Canon].Ambiguous = true;
-                State.PtrAliasVars.erase(Canon);
               }
             }
+            if (BasePts.Unknown) {
+              for (const clang::VarDecl *AT : State.AddressTakenVars)
+                invalidateOrMutateVar(
+                    AT, State, Line,
+                    "variable may be mutated through unknown struct pointer");
+            }
           }
+          return;
         }
 
-        // Case C: Array element mutation `buf[i] = ...;`
+        // Case B: Array element mutation `buf[i] = ...;` on a known local byte buffer
         if (const auto *ASE = llvm::dyn_cast<clang::ArraySubscriptExpr>(LHS)) {
           if (const clang::VarDecl *ArrVD =
                   unwrapByteArrayExprDecl(ASE->getBase())) {
@@ -3372,34 +4149,212 @@ public:
               BIt->second.State = SigValueState::UnknownDynamic;
               BIt->second.MutationLine = Line;
               BIt->second.Reason = "local byte buffer mutated via element write";
+              return;
             }
           }
         }
-      }
-    }
 
-    // Track `++var` / `--var`
-    if (const auto *UO = llvm::dyn_cast<clang::UnaryOperator>(S)) {
-      if (UO->isIncrementDecrementOp()) {
-        if (const auto *DRE = llvm::dyn_cast<clang::DeclRefExpr>(
-                stripParensAndImplicit(UO->getSubExpr()))) {
+        // Case C: Direct variable assignment vs indirect reference / pointer / subscript write
+        if (const auto *DRE = llvm::dyn_cast<clang::DeclRefExpr>(LHS)) {
           if (const auto *VD = llvm::dyn_cast<clang::VarDecl>(DRE->getDecl())) {
             const clang::VarDecl *Canon = VD->getCanonicalDecl();
-            if (State.RvaVars.count(Canon)) {
-              State.RvaVars[Canon].State = RvaBindingState::UnknownDynamic;
-              State.RvaVars[Canon].UnmutatedExpr = nullptr;
-              State.RvaVars[Canon].DefLine = Line;
+
+            // Writing through a reference variable (`ref = ...`, `ref += ...`) mutates its referent(s)!
+            if (VD->getType()->isReferenceType()) {
+              PointsToSet RefPts = resolveLValueTargets(LHS, State);
+              for (const clang::VarDecl *T : RefPts.Targets) {
+                invalidateOrMutateVar(
+                    T, State, Line,
+                    "target/RVA variable or parameter mutated through reference alias");
+              }
+              if (RefPts.Unknown) {
+                for (const clang::VarDecl *AT : State.AddressTakenVars)
+                  invalidateOrMutateVar(
+                      AT, State, Line,
+                      "target/RVA variable may be mutated through unknown reference");
+              }
+              return;
             }
-            if (State.PtrVars.count(Canon))
-              State.PtrVars[Canon].Ambiguous = true;
-            State.PtrAliasVars.erase(Canon);
+
+            // Reseating/modifying a pointer variable (`p = &other;`, `p += 1;`)
+            if (VD->getType()->isPointerType()) {
+              const bool WasParam = llvm::isa<clang::ParmVarDecl>(VD);
+              if (WasParam || State.InitializedLocalVars.count(Canon))
+                State.MutatedVars.insert(Canon);
+              State.InitializedLocalVars.insert(Canon);
+
+              if (BO->getOpcode() == clang::BO_Assign) {
+                PointsToSet NewPts = evalPointerTargets(BO->getRHS(), State);
+                State.PtrTargets[Canon] = NewPts;
+                if (!VD->getType()->getPointeeType().isConstQualified()) {
+                  for (const clang::VarDecl *T : NewPts.Targets)
+                    State.AddressTakenVars.insert(T);
+                }
+                if (auto Prov =
+                        extractDirectOffsetProvenance(BO->getRHS(), State)) {
+                  Prov->ViaPointerVar = VD->getNameAsString();
+                  State.PtrVars[Canon] = std::move(*Prov);
+                } else {
+                  State.PtrVars.erase(Canon);
+                }
+                if (!WasParam && !exprReferencesVarDecl(BO->getRHS(), Canon))
+                  State.PtrAliasVars[Canon] = BO->getRHS();
+                else
+                  State.PtrAliasVars.erase(Canon);
+              } else {
+                if (State.PtrVars.count(Canon))
+                  State.PtrVars[Canon].Ambiguous = true;
+                State.PtrAliasVars.erase(Canon);
+              }
+              return;
+            }
+
+            // Integer / RVA / target variable or parameter (`rva += 4`, `rva = ...`, `target += 4`, `target = ...`)
+            if (VD->getType()->isIntegerType()) {
+              const bool IsParam = llvm::isa<clang::ParmVarDecl>(VD);
+              const bool AlreadyInit = State.InitializedLocalVars.count(Canon);
+              if (!IsParam && !AlreadyInit &&
+                  BO->getOpcode() == clang::BO_Assign) {
+                // First initialization of a local variable declared without an initializer
+                State.InitializedLocalVars.insert(Canon);
+                RvaBindingState NewSt =
+                    evalRvaStateExpr(BO->getRHS(), State, ForLoops);
+                NewSt.DefLine = Line;
+                if (NewSt.State == RvaBindingState::ConstInt)
+                  NewSt.FromParamOrLocal = true;
+                if (!exprReferencesVarDecl(BO->getRHS(), Canon))
+                  NewSt.UnmutatedExpr = BO->getRHS();
+                State.RvaVars[Canon] = std::move(NewSt);
+              } else {
+                invalidateOrMutateVar(
+                    Canon, State, Line,
+                    IsParam
+                        ? "target/RVA parameter mutated before address computation"
+                        : "target/RVA variable mutated before install call");
+              }
+              return;
+            }
+
+            // Other direct variable reassignment (e.g. struct row)
+            invalidateOrMutateVar(Canon, State, Line,
+                                  "variable reassigned before install call");
+            return;
           }
+        }
+
+        // Case D: Indirect pointer dereference / pointer subscript write (`*p = ...`, `*p += ...`, `p[i] = ...`)
+        PointsToSet LhsPts = resolveLValueTargets(LHS, State);
+        for (const clang::VarDecl *T : LhsPts.Targets) {
+          auto BIt = State.BufVars.find(T);
+          if (BIt != State.BufVars.end() && BIt->second.IsLocalScratch)
+            continue;
+          invalidateOrMutateVar(
+              T, State, Line,
+              "target/RVA variable mutated through pointer dereference");
+        }
+        if (LhsPts.Unknown) {
+          for (const clang::VarDecl *AT : State.AddressTakenVars)
+            invalidateOrMutateVar(
+                AT, State, Line,
+                "address-taken variable may be mutated through unknown pointer write");
         }
       }
     }
 
-    // Track non-const pointer/reference escapes in CallExpr (`external_mutate(&s)`, `memcpy(&s, ...)`)
+    // Track `++` / `--` on variables, references, `*p`, `p[i]`, `s.field`, `p->field`
+    if (const auto *UO = llvm::dyn_cast<clang::UnaryOperator>(S)) {
+      if (UO->isIncrementDecrementOp()) {
+        const clang::Expr *Sub = stripParensAndImplicit(UO->getSubExpr());
+        if (const auto *ME = llvm::dyn_cast<clang::MemberExpr>(Sub)) {
+          if (const auto *FD =
+                  llvm::dyn_cast<clang::FieldDecl>(ME->getMemberDecl())) {
+            std::string FieldLow = toLowerAscii(FD->getName());
+            const bool IsBaseField = (FieldLow == "exe_base" ||
+                                      FieldLow == "module_base" ||
+                                      FieldLow == "image_base");
+            PointsToSet BasePts =
+                ME->isArrow() ? evalPointerTargets(ME->getBase(), State)
+                              : resolveLValueTargets(ME->getBase(), State);
+            for (const clang::VarDecl *ObjCanon : BasePts.Targets) {
+              if (IsBaseField)
+                State.PoisonedBaseObjs.insert(ObjCanon);
+              if (Tables.count(ObjCanon))
+                Tables[ObjCanon].IsTableMutated = true;
+              ensureParamRowVarMaterialized(ObjCanon, State);
+              auto It = State.RowVars.find(ObjCanon);
+              if (It != State.RowVars.end()) {
+                applyRowFieldMutation(It->second, FD, clang::BO_AddAssign,
+                                      nullptr, State, ForLoops, Line);
+              }
+            }
+            if (BasePts.Unknown) {
+              for (const clang::VarDecl *AT : State.AddressTakenVars)
+                invalidateOrMutateVar(
+                    AT, State, Line,
+                    "variable may be incremented through unknown pointer");
+            }
+            return;
+          }
+        }
+
+        if (const auto *DRE = llvm::dyn_cast<clang::DeclRefExpr>(Sub)) {
+          if (const auto *VD = llvm::dyn_cast<clang::VarDecl>(DRE->getDecl())) {
+            if (VD->getType()->isPointerType()) {
+              const clang::VarDecl *Canon = VD->getCanonicalDecl();
+              State.MutatedVars.insert(Canon);
+              if (State.PtrVars.count(Canon))
+                State.PtrVars[Canon].Ambiguous = true;
+              State.PtrAliasVars.erase(Canon);
+              return;
+            }
+          }
+        }
+
+        PointsToSet SubPts = resolveLValueTargets(Sub, State);
+        for (const clang::VarDecl *T : SubPts.Targets) {
+          invalidateOrMutateVar(
+              T, State, Line,
+              "target/RVA variable or parameter incremented/decremented before install call");
+        }
+        if (SubPts.Unknown) {
+          for (const clang::VarDecl *AT : State.AddressTakenVars)
+            invalidateOrMutateVar(
+                AT, State, Line,
+                "address-taken variable may be incremented through unknown pointer");
+        }
+      }
+    }
+
+    // Track overloaded C++ assignment / mutation operators (`copy = other_spec;`, `r = other_spec;`, `*p = other_spec;`)
+    // and non-const pointer/reference escapes in CallExpr (`external_mutate(&s)`, `external_mutate(p)`, `memcpy(&s, ...)`)
     if (const auto *CE = llvm::dyn_cast<clang::CallExpr>(S)) {
+      if (const auto *OCE = llvm::dyn_cast<clang::CXXOperatorCallExpr>(CE)) {
+        const auto Op = OCE->getOperator();
+        if ((Op == clang::OO_Equal || Op == clang::OO_PlusEqual ||
+             Op == clang::OO_MinusEqual || Op == clang::OO_PipeEqual ||
+             Op == clang::OO_AmpEqual || Op == clang::OO_CaretEqual ||
+             Op == clang::OO_PlusPlus || Op == clang::OO_MinusMinus) &&
+            OCE->getNumArgs() >= 1) {
+          PointsToSet ObjPts = resolveLValueTargets(OCE->getArg(0), State);
+          for (const clang::VarDecl *T : ObjPts.Targets) {
+            invalidateOrMutateVar(
+                T, State, Line,
+                "struct/object mutated via overloaded assignment operator");
+          }
+          if (ObjPts.Unknown) {
+            for (const clang::VarDecl *AT : State.AddressTakenVars)
+              invalidateOrMutateVar(
+                  AT, State, Line,
+                  "address-taken variable may be mutated via overloaded operator");
+          }
+          return;
+        }
+      }
+
+      PrimitiveSinkMatch SinkM = classifyPrimitiveSinkCall(CE);
+      if (SinkM.IsSink && !SinkM.BadArity)
+        return;
+
       const clang::FunctionProtoType *FPT = getCalleeProtoType(CE);
       const bool IsOpCall = llvm::isa<clang::CXXOperatorCallExpr>(CE) &&
                             llvm::isa_and_nonnull<clang::CXXMethodDecl>(
@@ -3409,60 +4364,40 @@ public:
       for (unsigned I = ArgShift; I < CE->getNumArgs(); ++I) {
         const clang::Expr *Arg = CE->getArg(I);
         unsigned ParamIdx = I - ArgShift;
-        bool TakesNonConstPtrOrRef = true;
+        bool TakesNonConstPtr = false;
+        bool TakesNonConstRef = false;
         if (FPT && ParamIdx < FPT->getNumParams()) {
           clang::QualType PTy = FPT->getParamType(ParamIdx);
           if (const auto *PtrT = PTy->getAs<clang::PointerType>())
-            TakesNonConstPtrOrRef = !PtrT->getPointeeType().isConstQualified();
+            TakesNonConstPtr = !PtrT->getPointeeType().isConstQualified();
           else if (PTy->isReferenceType())
-            TakesNonConstPtrOrRef =
+            TakesNonConstRef =
                 !PTy.getNonReferenceType().isConstQualified();
-          else
-            TakesNonConstPtrOrRef = false;
+        } else {
+          // Variadic or unprototyped C argument: always passed by value; only
+          // non-const pointer arguments can mutate pointees!
+          clang::QualType ATy = Arg->getType().getCanonicalType();
+          if (const auto *PtrT = ATy->getAs<clang::PointerType>())
+            TakesNonConstPtr = !PtrT->getPointeeType().isConstQualified();
+          else if (const auto *ArrT =
+                       llvm::dyn_cast<clang::ArrayType>(ATy.getTypePtr()))
+            TakesNonConstPtr = !ArrT->getElementType().isConstQualified();
         }
-        if (!TakesNonConstPtrOrRef)
+
+        if (!TakesNonConstPtr && !TakesNonConstRef)
           continue;
 
-        const clang::Expr *CleanA = stripAllCasts(Arg);
-        const clang::VarDecl *EscVD = nullptr;
-        if (const auto *UO = llvm::dyn_cast_or_null<clang::UnaryOperator>(CleanA)) {
-          if (UO->getOpcode() == clang::UO_AddrOf) {
-            if (const auto *DRE = llvm::dyn_cast<clang::DeclRefExpr>(
-                    stripAllCasts(UO->getSubExpr()))) {
-              EscVD = llvm::dyn_cast<clang::VarDecl>(DRE->getDecl());
-            }
-          }
-        } else if (const auto *DRE =
-                       llvm::dyn_cast_or_null<clang::DeclRefExpr>(CleanA)) {
-          EscVD = llvm::dyn_cast<clang::VarDecl>(DRE->getDecl());
-        }
-        if (EscVD) {
-          const clang::VarDecl *Canon = EscVD->getCanonicalDecl();
-          auto RIt = State.RowVars.find(Canon);
-          if (RIt != State.RowVars.end()) {
-            RIt->second.State = RowBindingState::UnknownMutatedOrEscaped;
-            RIt->second.LastMutationLine = Line;
-            RIt->second.EscapeReason =
-                "table row copy escaped via non-const pointer/reference";
-          }
-          if (Tables.count(Canon))
-            Tables[Canon].IsTableMutated = true;
+        PointsToSet EscPts = TakesNonConstRef
+                                 ? resolveLValueTargets(Arg, State)
+                                 : evalPointerTargets(Arg, State);
+        for (const clang::VarDecl *Canon : EscPts.Targets) {
           auto BIt = State.BufVars.find(Canon);
-          if (BIt != State.BufVars.end() && !BIt->second.IsLocalScratch) {
-            BIt->second.State = SigValueState::UnknownDynamic;
-            BIt->second.MutationLine = Line;
-            BIt->second.Reason =
-                "byte buffer escaped via non-const pointer/reference";
-          }
-          auto RvaIt = State.RvaVars.find(Canon);
-          if (RvaIt != State.RvaVars.end()) {
-            RvaIt->second.State = RvaBindingState::UnknownDynamic;
-            RvaIt->second.UnmutatedExpr = nullptr;
-            RvaIt->second.DefLine = Line;
-            RvaIt->second.Reason =
-                "RVA/length variable escaped via non-const pointer/reference";
-          }
-          State.PtrAliasVars.erase(Canon);
+          if (BIt != State.BufVars.end() && BIt->second.IsLocalScratch)
+            continue;
+          invalidateOrMutateVar(
+              Canon, State, Line,
+              "variable or table row copy escaped via non-const pointer/reference",
+              /*IsExternalUnknownEscape=*/true);
         }
       }
     }
@@ -3477,11 +4412,6 @@ public:
     RB.LastMutationLine = Line;
     if (RB.State == RowBindingState::UnknownMutatedOrEscaped)
       return;
-    if (Op != clang::BO_Assign) {
-      RB.State = RowBindingState::UnknownMutatedOrEscaped;
-      RB.EscapeReason = "compound assignment on table row field";
-      return;
-    }
 
     std::optional<HookStructRole> ParamRoleStorage;
     const HookStructRole *RolePtr = nullptr;
@@ -3501,6 +4431,30 @@ public:
     const auto &Role = *RolePtr;
     RB.State = RowBindingState::ModifiedCopy;
 
+    if (Op != clang::BO_Assign || !RHS) {
+      if (FD == Role.RvaField) {
+        RB.HasRvaOverride = true;
+        RB.RvaOverride = std::nullopt;
+      } else if (FD == Role.LenField) {
+        RB.HasLenOverride = true;
+        RB.LenOverride = std::nullopt;
+      } else if (FD == Role.ExpectedSigField) {
+        RB.HasSigOverride = true;
+        RB.SigOverride.State = SigValueState::KnownWrongOrNull;
+        RB.SigOverride.MutationLine = Line;
+        RB.SigOverride.Reason = "compound/increment mutation on expected_sig";
+      } else if (FD == Role.PatchField) {
+        RB.HasPatchOverride = true;
+        RB.PatchOverride.State = SigValueState::KnownWrongOrNull;
+        RB.PatchOverride.MutationLine = Line;
+        RB.PatchOverride.Reason = "compound/increment mutation on patch_bytes";
+      } else {
+        RB.State = RowBindingState::UnknownMutatedOrEscaped;
+        RB.EscapeReason = "compound assignment on table row field";
+      }
+      return;
+    }
+
     if (FD == Role.NameField) {
       if (auto S = extractStringLiteral(RHS)) {
         RB.HasNameOverride = true;
@@ -3514,8 +4468,8 @@ public:
         RB.HasRvaOverride = true;
         RB.RvaOverride = normalizeRvaInt(*C, IsMacTarget);
       } else {
-        RB.State = RowBindingState::UnknownMutatedOrEscaped;
-        RB.EscapeReason = "table row RVA mutated to dynamic value";
+        RB.HasRvaOverride = true;
+        RB.RvaOverride = std::nullopt;
       }
     } else if (FD == Role.ExpectedSigField) {
       SigValueState SigSt = evalStaticSigExpr(RHS, Role.ExpectedSigFixedDim);
@@ -3543,8 +4497,8 @@ public:
         RB.HasLenOverride = true;
         RB.LenOverride = *L;
       } else {
-        RB.State = RowBindingState::UnknownMutatedOrEscaped;
-        RB.EscapeReason = "table row length mutated to non-constant value";
+        RB.HasLenOverride = true;
+        RB.LenOverride = std::nullopt;
       }
     } else {
       (void)State;
@@ -3658,8 +4612,7 @@ public:
         if (const auto *PVD = llvm::dyn_cast<clang::ParmVarDecl>(DRE->getDecl())) {
           if (PVD->getDeclContext() == Owner) {
             std::string Low = toLowerAscii(PVD->getName());
-            if (Low != "exe_base" && Low != "base" && Low != "module_base" &&
-                Low != "slide" && Low != "ctx") {
+            if (!isModuleBaseParamName(Low) && Low != "ctx") {
               Found = true;
             }
           }
@@ -3695,7 +4648,11 @@ public:
   const clang::Expr *substituteParamExpr(const clang::Expr *E,
                                          const ParamBindingEnv *Env,
                                          const BlockDataflowState *&OutState,
-                                         const ParamBindingEnv *&OutNextEnv) const {
+                                         const ParamBindingEnv *&OutNextEnv,
+                                         bool *OutWasMutated = nullptr) const {
+    (void)Env;
+    if (OutWasMutated)
+      *OutWasMutated = false;
     const clang::Expr *Cur = E;
     llvm::SmallPtrSet<const clang::VarDecl *, 8> SeenAliases;
     for (int Step = 0; Step < 6 && Cur; ++Step) {
@@ -3705,10 +4662,32 @@ public:
       const auto *DRE = llvm::dyn_cast<clang::DeclRefExpr>(S);
       if (!DRE)
         break;
-      const auto *VD = llvm::dyn_cast<clang::VarDecl>(DRE->getDecl());
-      if (!VD)
+      const auto *OrigVD = llvm::dyn_cast<clang::VarDecl>(DRE->getDecl());
+      if (!OrigVD)
         break;
+      const clang::VarDecl *VD = OrigVD;
       const clang::VarDecl *Canon = VD->getCanonicalDecl();
+
+      if (OutState && VD->getType()->isReferenceType()) {
+        auto RefIt = OutState->RefTargets.find(Canon);
+        if (RefIt != OutState->RefTargets.end()) {
+          if (RefIt->second.Unknown || RefIt->second.Targets.size() != 1) {
+            if (OutWasMutated)
+              *OutWasMutated = true;
+            break;
+          }
+          Canon = *RefIt->second.Targets.begin();
+          VD = Canon;
+        }
+      }
+
+      // Local CFG mutation MUST precede caller Env ParmVarDecl substitution!
+      if (OutState && OutState->MutatedVars.count(Canon)) {
+        if (OutWasMutated)
+          *OutWasMutated = true;
+        break;
+      }
+
       if (OutState) {
         auto AIt = OutState->PtrAliasVars.find(Canon);
         if (AIt != OutState->PtrAliasVars.end() && AIt->second &&
@@ -3749,19 +4728,28 @@ public:
       const ParamBindingEnv *Env, bool AllowDataOrAddr0 = false) {
     const BlockDataflowState *EffState = &State;
     const ParamBindingEnv *EffEnv = Env;
+    bool SubMutated = false;
     const clang::Expr *E =
-        substituteParamExpr(OrigE, Env, EffState, EffEnv);
+        substituteParamExpr(OrigE, Env, EffState, EffEnv, &SubMutated);
+    if (SubMutated)
+      return std::nullopt;
     // Also unwrap an unmutated integer local variable (`const size_t n = spec.sig_len;`)
     if (const auto *DRE =
             llvm::dyn_cast_or_null<clang::DeclRefExpr>(stripAllCasts(E))) {
       if (const auto *VD = llvm::dyn_cast<clang::VarDecl>(DRE->getDecl())) {
-        auto RIt = EffState->RvaVars.find(VD->getCanonicalDecl());
-        if (RIt != EffState->RvaVars.end() && RIt->second.UnmutatedExpr) {
-          const clang::Expr *Unm = RIt->second.UnmutatedExpr;
-          auto SIt = StmtStates.find(Unm);
-          if (SIt != StmtStates.end())
-            EffState = &SIt->second;
-          E = substituteParamExpr(Unm, EffEnv, EffState, EffEnv);
+        const clang::VarDecl *Canon = VD->getCanonicalDecl();
+        if (!EffState->MutatedVars.count(Canon)) {
+          auto RIt = EffState->RvaVars.find(Canon);
+          if (RIt != EffState->RvaVars.end() && RIt->second.UnmutatedExpr) {
+            const clang::Expr *Unm = RIt->second.UnmutatedExpr;
+            auto SIt = StmtStates.find(Unm);
+            if (SIt != StmtStates.end())
+              EffState = &SIt->second;
+            bool InnerMut = false;
+            E = substituteParamExpr(Unm, EffEnv, EffState, EffEnv, &InnerMut);
+            if (InnerMut)
+              return std::nullopt;
+          }
         }
       }
     }
@@ -3869,10 +4857,26 @@ public:
                                     const ParamBindingEnv *Env) {
     const BlockDataflowState *EffState = &State;
     const ParamBindingEnv *EffEnv = Env;
-    const clang::Expr *E = substituteParamExpr(OrigE, Env, EffState, EffEnv);
-    // Support 2-hop parameter substitution if needed
-    if (EffEnv)
-      E = substituteParamExpr(E, EffEnv, EffState, EffEnv);
+    bool Mut1 = false;
+    const clang::Expr *E =
+        substituteParamExpr(OrigE, Env, EffState, EffEnv, &Mut1);
+    if (Mut1) {
+      SigValueState Bad;
+      Bad.State = SigValueState::KnownWrongOrNull;
+      Bad.Reason = "signature pointer or parameter mutated before install call";
+      return Bad;
+    }
+    if (EffEnv) {
+      bool Mut2 = false;
+      E = substituteParamExpr(E, EffEnv, EffState, EffEnv, &Mut2);
+      if (Mut2) {
+        SigValueState Bad;
+        Bad.State = SigValueState::KnownWrongOrNull;
+        Bad.Reason =
+            "signature pointer or parameter mutated before install call";
+        return Bad;
+      }
+    }
 
     if (const clang::VarDecl *VD = unwrapByteArrayExprDecl(E)) {
       auto BIt = EffState->BufVars.find(VD);
@@ -3897,7 +4901,26 @@ public:
     }
     const BlockDataflowState *EffState = &State;
     const ParamBindingEnv *EffEnv = Env;
-    const clang::Expr *E = substituteParamExpr(OrigE, Env, EffState, EffEnv);
+    bool WasMutated = false;
+    const clang::Expr *E =
+        substituteParamExpr(OrigE, Env, EffState, EffEnv, &WasMutated);
+    if (WasMutated) {
+      OutErr = "signature/patch length variable or parameter mutated before call";
+      return std::nullopt;
+    }
+
+    // Check local CFG mutation BEFORE evalConstInt (e.g. if const_cast/ref mutated)!
+    const clang::Expr *S = stripAllCasts(E);
+    if (const auto *DRE = llvm::dyn_cast_or_null<clang::DeclRefExpr>(S)) {
+      if (const auto *VD = llvm::dyn_cast<clang::VarDecl>(DRE->getDecl())) {
+        const clang::VarDecl *Canon = VD->getCanonicalDecl();
+        if (EffState->MutatedVars.count(Canon)) {
+          OutErr =
+              "signature/patch length variable or parameter mutated before call";
+          return std::nullopt;
+        }
+      }
+    }
 
     std::string PtrHazard;
     if (auto V = evalLenExprStrict(E, &PtrHazard))
@@ -3908,11 +4931,18 @@ public:
     }
 
     // Check non-const or parameter-dependent local integer variable tracked in CFG
-    const clang::Expr *S = stripAllCasts(E);
     if (const auto *DRE = llvm::dyn_cast_or_null<clang::DeclRefExpr>(S)) {
       if (const auto *VD = llvm::dyn_cast<clang::VarDecl>(DRE->getDecl())) {
-        auto RIt = EffState->RvaVars.find(VD->getCanonicalDecl());
+        const clang::VarDecl *Canon = VD->getCanonicalDecl();
+        auto RIt = EffState->RvaVars.find(Canon);
         if (RIt != EffState->RvaVars.end()) {
+          if (RIt->second.State == RvaBindingState::DisplacedOrInvalidTarget ||
+              RIt->second.State == RvaBindingState::InvalidOrNull) {
+            OutErr = RIt->second.Reason.empty()
+                         ? "length variable mutated before install call"
+                         : RIt->second.Reason;
+            return std::nullopt;
+          }
           if (RIt->second.State == RvaBindingState::ConstInt)
             return RIt->second.IntVal;
           if (RIt->second.UnmutatedExpr && EffEnv) {
@@ -3939,17 +4969,13 @@ public:
   void evaluateSinkCall(const clang::FunctionDecl *SinkFn,
                         const clang::CallExpr *SinkCE,
                         const PrimitiveSinkMatch &Sink,
-                        const ParamBindingEnv *Env) {
+                        const ParamBindingEnv *Env,
+                        const std::pair<int, std::string> *CallerBaseError =
+                            nullptr) {
     clang::SourceLocation EffectiveCallLoc =
         (Env && Env->OuterCallLoc.isValid()) ? Env->OuterCallLoc
                                              : SinkCE->getBeginLoc();
     LocInfo CallLoc = getLocInfo(EffectiveCallLoc);
-    std::string TopFn = getEnclosingNamedFunction(
-        Env && Env->CallerState ? SinkFn->getParent() : SinkFn);
-    if (Env) {
-      // Attribute top-level function to outermost caller when available
-      // (tracked via CallLoc; refine below from SinkFn if non-helper).
-    }
 
     if (Sink.BadArity) {
       HookPatchSiteRecord Rec;
@@ -3989,198 +5015,229 @@ public:
     // Resolve NameArg through helper parameter if needed
     const BlockDataflowState *NameState = &SinkState;
     const ParamBindingEnv *NameNextEnv = Env;
+    bool NameMut1 = false;
+    bool NameMut2 = false;
     const clang::Expr *EffNameExpr =
-        substituteParamExpr(NameArg, Env, NameState, NameNextEnv);
-    if (NameNextEnv)
-      EffNameExpr =
-          substituteParamExpr(EffNameExpr, NameNextEnv, NameState, NameNextEnv);
+        substituteParamExpr(NameArg, Env, NameState, NameNextEnv, &NameMut1);
+    if (!NameMut1 && NameNextEnv)
+      EffNameExpr = substituteParamExpr(EffNameExpr, NameNextEnv, NameState,
+                                        NameNextEnv, &NameMut2);
+    const bool NameWasMutated = NameMut1 || NameMut2;
 
     // Case 1: Direct literal site name `"SiteName"`
-    if (auto LitName = extractStringLiteral(EffNameExpr)) {
-      // Skip `init_opt_allocator_for_test` `"test_*"` mock hooks
-      std::string EnclFn =
-          (Env && !Env->CallerFunctionName.empty())
-              ? Env->CallerFunctionName
-              : getEnclosingNamedFunction(SinkFn);
-      if (llvm::StringRef(*LitName).starts_with("test_") &&
-          llvm::StringRef(EnclFn).ends_with("_for_test")) {
-        return;
-      }
+    if (!NameWasMutated) {
+      if (auto LitName = extractStringLiteral(EffNameExpr)) {
+        // Skip `init_opt_allocator_for_test` `"test_*"` mock hooks
+        std::string EnclFn =
+            (Env && !Env->CallerFunctionName.empty())
+                ? Env->CallerFunctionName
+                : getEnclosingNamedFunction(SinkFn);
+        if (llvm::StringRef(*LitName).starts_with("test_") &&
+            llvm::StringRef(EnclFn).ends_with("_for_test")) {
+          return;
+        }
 
-      HookPatchSiteRecord Rec;
-      Rec.TargetId = TargetId;
-      Rec.Module = ModuleName;
-      Rec.File = CallLoc.File;
-      Rec.Line = CallLoc.Line;
-      Rec.Col = CallLoc.Col;
-      Rec.CallLine = CallLoc.Line;
-      Rec.DiagnosticLine = CallLoc.Line;
-      Rec.Function = EnclFn;
-      Rec.TopLevelFunction = EnclFn;
-      Rec.SiteName = *LitName;
-      Rec.Kind = Sink.Kind;
-      Rec.BindingMode = Env ? "helper_call" : "direct_call";
-      Rec.Status = "verified";
+        HookPatchSiteRecord Rec;
+        Rec.TargetId = TargetId;
+        Rec.Module = ModuleName;
+        Rec.File = CallLoc.File;
+        Rec.Line = CallLoc.Line;
+        Rec.Col = CallLoc.Col;
+        Rec.CallLine = CallLoc.Line;
+        Rec.DiagnosticLine = CallLoc.Line;
+        Rec.Function = EnclFn;
+        Rec.TopLevelFunction = EnclFn;
+        Rec.SiteName = *LitName;
+        Rec.Kind = Sink.Kind;
+        Rec.BindingMode = Env ? "helper_call" : "direct_call";
+        Rec.Status = "verified";
 
-      // 1a. Target RVA (`<base> + <rva>` or `resolve_target_va`)
-      RvaBindingState RvaSt =
-          evalRvaStateExpr(TargetArg, SinkState, ForLoops, Env);
-      if (RvaSt.State == RvaBindingState::BasePlusConstRva) {
-        Rec.Rva = RvaSt.RvaVal;
-      } else if (RvaSt.State == RvaBindingState::UnknownDynamic) {
-        Rec.Status = "needs_review";
-        Rec.DiagnosticLine = RvaSt.DefLine ? RvaSt.DefLine : CallLoc.Line;
-        Rec.Diagnostic =
-            llvm::formatv("{0}:{1}: {2} '{3}' target RVA cannot be statically proven ({4})",
-                          Rec.File, Rec.DiagnosticLine, Sink.Kind, Rec.SiteName,
-                          RvaSt.Reason)
-                .str();
-      } else {
-        Rec.Status = "failed";
-        Rec.DiagnosticLine =
-            getLocInfo(TargetArg->getBeginLoc()).Line;
-        if (Env)
-          Rec.DiagnosticLine = CallLoc.Line;
-        Rec.Diagnostic =
-            llvm::formatv("{0}:{1}: {2} '{3}' has invalid or missing '<base> + <rva>' target ({4})",
-                          Rec.File, Rec.DiagnosticLine, Sink.Kind, Rec.SiteName,
-                          RvaSt.Reason)
-                .str();
-      }
-
-      // 1b. Detour function non-null check
-      if (Sink.Kind == "detour" && DetourArg) {
-        const BlockDataflowState *DetSt = &SinkState;
-        const ParamBindingEnv *DetEnv = Env;
-        const clang::Expr *EffDet =
-            substituteParamExpr(DetourArg, Env, DetSt, DetEnv);
-        if (DetEnv)
-          EffDet = substituteParamExpr(EffDet, DetEnv, DetSt, DetEnv);
-        if (isNullOrZeroPtrExpr(EffDet, Ctx) && Rec.Status == "verified") {
+        if (CallerBaseError) {
           Rec.Status = "failed";
-          Rec.DiagnosticLine = getLocInfo(EffDet->getBeginLoc()).Line;
+          Rec.DiagnosticLine = CallerBaseError->first > 0
+                                   ? CallerBaseError->first
+                                   : CallLoc.Line;
           Rec.Diagnostic =
-              llvm::formatv("{0}:{1}: detour '{2}' passes null detour function",
-                            Rec.File, Rec.DiagnosticLine, Rec.SiteName)
+              llvm::formatv("{0}:{1}: {2} '{3}' called with invalid or displaced module base ({4})",
+                            Rec.File, Rec.DiagnosticLine, Sink.Kind,
+                            Rec.SiteName, CallerBaseError->second)
                   .str();
         }
-      }
 
-      // 1c. Expected signature bytes
-      SigValueState SigSt = evalSigArgInContext(SigArg, SinkState, Env);
-      if (SigSt.State == SigValueState::ValidConstBytes) {
-        Rec.ExpectedSigHex = bytesToHex(SigSt.Bytes);
-        Rec.ExpectedSigLen = static_cast<int64_t>(SigSt.Bytes.size());
-      } else if (SigSt.State == SigValueState::UnknownDynamic) {
-        if (Rec.Status == "verified") {
-          Rec.Status = "needs_review";
+        // 1a. Target RVA (`<base> + <rva>` or `resolve_target_va`)
+        RvaBindingState RvaSt =
+            evalRvaStateExpr(TargetArg, SinkState, ForLoops, Env);
+        if (RvaSt.State == RvaBindingState::BasePlusConstRva) {
+          if (Rec.Status == "verified")
+            Rec.Rva = RvaSt.RvaVal;
+        } else if (RvaSt.State == RvaBindingState::UnknownDynamic) {
+          if (Rec.Status == "verified") {
+            Rec.Status = "needs_review";
+            Rec.DiagnosticLine = RvaSt.DefLine ? RvaSt.DefLine : CallLoc.Line;
+            Rec.Diagnostic =
+                llvm::formatv("{0}:{1}: {2} '{3}' target RVA cannot be statically proven ({4})",
+                              Rec.File, Rec.DiagnosticLine, Sink.Kind,
+                              Rec.SiteName, RvaSt.Reason)
+                    .str();
+          }
+        } else if (Rec.Status != "failed") {
+          Rec.Status = "failed";
+          Rec.DiagnosticLine =
+              RvaSt.DefLine
+                  ? RvaSt.DefLine
+                  : (Env ? CallLoc.Line
+                         : getLocInfo(TargetArg->getBeginLoc()).Line);
+          Rec.Diagnostic =
+              llvm::formatv("{0}:{1}: {2} '{3}' has invalid or missing '<base> + <rva>' target ({4})",
+                            Rec.File, Rec.DiagnosticLine, Sink.Kind,
+                            Rec.SiteName,
+                            RvaSt.Reason.empty() ? "invalid target expression"
+                                                 : RvaSt.Reason)
+                  .str();
+        }
+
+        // 1b. Detour function non-null check
+        if (Sink.Kind == "detour" && DetourArg) {
+          const BlockDataflowState *DetSt = &SinkState;
+          const ParamBindingEnv *DetEnv = Env;
+          bool DetMut1 = false;
+          bool DetMut2 = false;
+          const clang::Expr *EffDet =
+              substituteParamExpr(DetourArg, Env, DetSt, DetEnv, &DetMut1);
+          if (!DetMut1 && DetEnv)
+            EffDet =
+                substituteParamExpr(EffDet, DetEnv, DetSt, DetEnv, &DetMut2);
+          if ((DetMut1 || DetMut2 || isNullOrZeroPtrExpr(EffDet, Ctx)) &&
+              Rec.Status == "verified") {
+            Rec.Status = "failed";
+            Rec.DiagnosticLine = getLocInfo(EffDet->getBeginLoc()).Line;
+            Rec.Diagnostic =
+                llvm::formatv("{0}:{1}: detour '{2}' passes null or mutated detour function",
+                              Rec.File, Rec.DiagnosticLine, Rec.SiteName)
+                    .str();
+          }
+        }
+
+        // 1c. Expected signature bytes
+        SigValueState SigSt = evalSigArgInContext(SigArg, SinkState, Env);
+        if (SigSt.State == SigValueState::ValidConstBytes) {
+          Rec.ExpectedSigHex = bytesToHex(SigSt.Bytes);
+          Rec.ExpectedSigLen = static_cast<int64_t>(SigSt.Bytes.size());
+        } else if (SigSt.State == SigValueState::UnknownDynamic) {
+          if (Rec.Status == "verified") {
+            Rec.Status = "needs_review";
+            Rec.DiagnosticLine =
+                SigSt.MutationLine ? SigSt.MutationLine : CallLoc.Line;
+            Rec.Diagnostic =
+                llvm::formatv("{0}:{1}: {2} '{3}' expected_sig is non-const or dynamically mutated ({4})",
+                              Rec.File, Rec.DiagnosticLine, Sink.Kind,
+                              Rec.SiteName, SigSt.Reason)
+                    .str();
+          }
+        } else if (Rec.Status == "verified") {
+          Rec.Status = "failed";
           Rec.DiagnosticLine =
               SigSt.MutationLine ? SigSt.MutationLine : CallLoc.Line;
           Rec.Diagnostic =
-              llvm::formatv("{0}:{1}: {2} '{3}' expected_sig is non-const or dynamically mutated ({4})",
+              llvm::formatv("{0}:{1}: {2} '{3}' invalid expected_sig ({4})",
                             Rec.File, Rec.DiagnosticLine, Sink.Kind,
                             Rec.SiteName, SigSt.Reason)
                   .str();
         }
-      } else if (Rec.Status == "verified") {
-        Rec.Status = "failed";
-        Rec.DiagnosticLine =
-            SigSt.MutationLine ? SigSt.MutationLine : CallLoc.Line;
-        Rec.Diagnostic =
-            llvm::formatv("{0}:{1}: {2} '{3}' invalid expected_sig ({4})",
-                          Rec.File, Rec.DiagnosticLine, Sink.Kind, Rec.SiteName,
-                          SigSt.Reason)
-                .str();
-      }
 
-      // 1d. Patch buffer (for patch calls)
-      bool AllowScratchOversize = false;
-      if (Sink.Kind == "patch" && PatchArg) {
-        const BlockDataflowState *PatStPtr = &SinkState;
-        const ParamBindingEnv *PatEnv = Env;
-        const clang::Expr *EffPat =
-            substituteParamExpr(PatchArg, Env, PatStPtr, PatEnv);
-        if (PatEnv)
-          EffPat = substituteParamExpr(EffPat, PatEnv, PatStPtr, PatEnv);
+        // 1d. Patch buffer (for patch calls)
+        bool AllowScratchOversize = false;
+        if (Sink.Kind == "patch" && PatchArg) {
+          const BlockDataflowState *PatStPtr = &SinkState;
+          const ParamBindingEnv *PatEnv = Env;
+          const clang::Expr *EffPat =
+              substituteParamExpr(PatchArg, Env, PatStPtr, PatEnv);
+          if (PatEnv)
+            EffPat = substituteParamExpr(EffPat, PatEnv, PatStPtr, PatEnv);
 
-        if (isNullOrZeroPtrExpr(EffPat, Ctx)) {
-          if (Rec.Status == "verified") {
-            Rec.Status = "failed";
+          if (isNullOrZeroPtrExpr(EffPat, Ctx)) {
+            if (Rec.Status == "verified") {
+              Rec.Status = "failed";
+              Rec.Diagnostic =
+                  llvm::formatv("{0}:{1}: patch '{2}' passes null patch_bytes",
+                                Rec.File, CallLoc.Line, Rec.SiteName)
+                      .str();
+            }
+          } else {
+            // Reject passing the same const array as both expected_bytes and patch_bytes
+            const clang::VarDecl *ExpVD = unwrapByteArrayExprDecl(
+                substituteParamExpr(SigArg, Env, PatStPtr, PatEnv));
+            const clang::VarDecl *PatVD = unwrapByteArrayExprDecl(EffPat);
+            if (ExpVD && PatVD && ExpVD == PatVD && Rec.Status == "verified") {
+              Rec.Status = "failed";
+              Rec.Diagnostic = llvm::formatv(
+                                   "{0}:{1}: patch '{2}' passes identical array for expected_bytes and patch_bytes",
+                                   Rec.File, CallLoc.Line, Rec.SiteName)
+                                   .str();
+            }
+            SigValueState PatSt = evalSigArgInContext(PatchArg, SinkState, Env);
+            if (PatSt.State == SigValueState::ValidConstBytes) {
+              Rec.PatchBufLen = static_cast<int64_t>(PatSt.Bytes.size());
+            } else if (PatSt.IsLocalScratch && PatSt.Capacity) {
+              Rec.PatchBufLen = *PatSt.Capacity;
+              AllowScratchOversize = true;
+            }
+          }
+        }
+
+        // 1e. Passed length check
+        if (Sink.IsMacStyle5ArgDetour) {
+          Rec.PassedLen = 12;
+        } else if (LenArg) {
+          std::string LenErr;
+          bool DynNeedsReview = false;
+          Rec.PassedLen = evalLenArgInContext(LenArg, SinkState, Env, LenErr,
+                                              DynNeedsReview);
+          if (!Rec.PassedLen && Rec.Status == "verified") {
+            Rec.Status = DynNeedsReview ? "needs_review" : "failed";
+            LocInfo LLoc = getLocInfo(LenArg->getBeginLoc());
+            Rec.DiagnosticLine = Env ? CallLoc.Line : LLoc.Line;
             Rec.Diagnostic =
-                llvm::formatv("{0}:{1}: patch '{2}' passes null patch_bytes",
-                              Rec.File, CallLoc.Line, Rec.SiteName)
+                llvm::formatv("{0}:{1}: {2} '{3}' {4}", Rec.File,
+                              Rec.DiagnosticLine, Sink.Kind, Rec.SiteName,
+                              LenErr)
                     .str();
           }
-        } else {
-          // Reject passing the same const array as both expected_bytes and patch_bytes
-          const clang::VarDecl *ExpVD = unwrapByteArrayExprDecl(
-              substituteParamExpr(SigArg, Env, PatStPtr, PatEnv));
-          const clang::VarDecl *PatVD = unwrapByteArrayExprDecl(EffPat);
-          if (ExpVD && PatVD && ExpVD == PatVD && Rec.Status == "verified") {
+        }
+
+        if (Rec.Status == "verified") {
+          std::string LenContractErr = checkPlatformLenContract(
+              Sink.Kind, Rec.PassedLen, Rec.ExpectedSigLen, Rec.PatchBufLen,
+              AllowScratchOversize);
+          if (!LenContractErr.empty()) {
             Rec.Status = "failed";
-            Rec.Diagnostic = llvm::formatv(
-                                 "{0}:{1}: patch '{2}' passes identical array for expected_bytes and patch_bytes",
-                                 Rec.File, CallLoc.Line, Rec.SiteName)
+            LocInfo LLoc =
+                LenArg ? getLocInfo(LenArg->getBeginLoc()) : CallLoc;
+            Rec.DiagnosticLine = Env ? CallLoc.Line : LLoc.Line;
+            Rec.Diagnostic = llvm::formatv("{0}:{1}: {2} '{3}' {4}", Rec.File,
+                                           Rec.DiagnosticLine, Sink.Kind,
+                                           Rec.SiteName, LenContractErr)
                                  .str();
           }
-          SigValueState PatSt = evalSigArgInContext(PatchArg, SinkState, Env);
-          if (PatSt.State == SigValueState::ValidConstBytes) {
-            Rec.PatchBufLen = static_cast<int64_t>(PatSt.Bytes.size());
-          } else if (PatSt.IsLocalScratch && PatSt.Capacity) {
-            Rec.PatchBufLen = *PatSt.Capacity;
-            AllowScratchOversize = true;
-          }
         }
-      }
 
-      // 1e. Passed length check
-      if (Sink.IsMacStyle5ArgDetour) {
-        Rec.PassedLen = 12;
-      } else if (LenArg) {
-        std::string LenErr;
-        bool DynNeedsReview = false;
-        Rec.PassedLen = evalLenArgInContext(LenArg, SinkState, Env, LenErr,
-                                            DynNeedsReview);
-        if (!Rec.PassedLen && Rec.Status == "verified") {
-          Rec.Status = DynNeedsReview ? "needs_review" : "failed";
-          LocInfo LLoc = getLocInfo(LenArg->getBeginLoc());
-          Rec.DiagnosticLine = Env ? CallLoc.Line : LLoc.Line;
-          Rec.Diagnostic =
-              llvm::formatv("{0}:{1}: {2} '{3}' {4}", Rec.File,
-                            Rec.DiagnosticLine, Sink.Kind, Rec.SiteName, LenErr)
-                  .str();
-        }
+        Report.HookPatchSites.push_back(std::move(Rec));
+        return;
       }
-
-      if (Rec.Status == "verified") {
-        std::string LenContractErr = checkPlatformLenContract(
-            Sink.Kind, Rec.PassedLen, Rec.ExpectedSigLen, Rec.PatchBufLen,
-            AllowScratchOversize);
-        if (!LenContractErr.empty()) {
-          Rec.Status = "failed";
-          LocInfo LLoc =
-              LenArg ? getLocInfo(LenArg->getBeginLoc()) : CallLoc;
-          Rec.DiagnosticLine = Env ? CallLoc.Line : LLoc.Line;
-          Rec.Diagnostic = llvm::formatv("{0}:{1}: {2} '{3}' {4}", Rec.File,
-                                         Rec.DiagnosticLine, Sink.Kind,
-                                         Rec.SiteName, LenContractErr)
-                               .str();
-        }
-      }
-
-      Report.HookPatchSites.push_back(std::move(Rec));
-      return;
     }
 
     // Case 2: Struct/Table-driven install call (`s.name` or `kTable[i].name`)
-    if (auto NameMem =
-            extractRowMemberAccess(NameArg, SinkState, ForLoops, Env, false)) {
-      evaluateTableBoundSinkCall(SinkFn, SinkCE, Sink, Env, CallLoc,
-                                 NameMem->RowBind, NameMem->Field);
-      return;
+    if (!NameWasMutated) {
+      if (auto NameMem =
+              extractRowMemberAccess(NameArg, SinkState, ForLoops, Env, false)) {
+        evaluateTableBoundSinkCall(SinkFn, SinkCE, Sink, Env, CallLoc,
+                                   NameMem->RowBind, NameMem->Field,
+                                   CallerBaseError);
+        return;
+      }
     }
 
-    // Case 3: Unresolved / dynamic call
+    // Case 3: Unresolved / dynamic / mutated-name call
     HookPatchSiteRecord Unres;
     Unres.TargetId = TargetId;
     Unres.Module = ModuleName;
@@ -4194,21 +5251,24 @@ public:
     Unres.SiteName = "<unresolved_call>";
     Unres.Kind = Sink.Kind;
     Unres.BindingMode = "unresolved";
-    Unres.Status = "needs_review";
+    Unres.Status = NameWasMutated ? "failed" : "needs_review";
     Unres.Diagnostic =
-        llvm::formatv("{0}:{1}: could not statically resolve {2} site name or table binding",
-                      CallLoc.File, CallLoc.Line, Sink.Kind)
-            .str();
+        NameWasMutated
+            ? llvm::formatv("{0}:{1}: {2} site name variable or parameter mutated before call",
+                            CallLoc.File, CallLoc.Line, Sink.Kind)
+                  .str()
+            : llvm::formatv("{0}:{1}: could not statically resolve {2} site name or table binding",
+                            CallLoc.File, CallLoc.Line, Sink.Kind)
+                  .str();
     Report.HookPatchSites.push_back(std::move(Unres));
   }
 
-  void evaluateTableBoundSinkCall(const clang::FunctionDecl *SinkFn,
-                                  const clang::CallExpr *SinkCE,
-                                  const PrimitiveSinkMatch &Sink,
-                                  const ParamBindingEnv *Env,
-                                  const LocInfo &CallLoc,
-                                  const RowBindingState &RB,
-                                  const clang::FieldDecl *AccessedNameField) {
+  void evaluateTableBoundSinkCall(
+      const clang::FunctionDecl *SinkFn, const clang::CallExpr *SinkCE,
+      const PrimitiveSinkMatch &Sink, const ParamBindingEnv *Env,
+      const LocInfo &CallLoc, const RowBindingState &RB,
+      const clang::FieldDecl *AccessedNameField,
+      const std::pair<int, std::string> *CallerBaseError = nullptr) {
     const BlockDataflowState &SinkState = StmtStates[SinkCE];
     const auto &ForLoops = FnForLoops[SinkFn];
     std::string EnclFn =
@@ -4270,7 +5330,7 @@ public:
       return;
     }
 
-    // Out-of-bounds constant index / loop
+    // Out-of-bounds constant index / loop or mutated index parameter
     if (RB.Rows.empty() && !RB.EscapeReason.empty()) {
       HookPatchSiteRecord Oob;
       Oob.TargetId = TargetId;
@@ -4321,11 +5381,23 @@ public:
       }
     };
 
-    if (RB.State == RowBindingState::UnknownMutatedOrEscaped) {
+    if (CallerBaseError) {
+      const int BLine =
+          CallerBaseError->first > 0 ? CallerBaseError->first : CallLoc.Line;
       setCommonIssue(
-          "needs_review", CallLoc.Line,
+          "failed", BLine,
+          llvm::formatv("{0}:{1}: table {2} call invoked with invalid or displaced module base ({3})",
+                        CallLoc.File, BLine, Sink.Kind,
+                        CallerBaseError->second)
+              .str());
+    }
+
+    if (RB.State == RowBindingState::UnknownMutatedOrEscaped) {
+      const int MLine = RB.LastMutationLine > 0 ? RB.LastMutationLine : CallLoc.Line;
+      setCommonIssue(
+          "needs_review", MLine,
           llvm::formatv("{0}:{1}: table row variable in '{2}' may be mutated or escaped before {3} call ({4})",
-                        CallLoc.File, CallLoc.Line, Tbl.Record.TableName,
+                        CallLoc.File, MLine, Tbl.Record.TableName,
                         Sink.Kind, RB.EscapeReason)
               .str());
     }
@@ -4343,6 +5415,7 @@ public:
     RvaBindingState RvaSt =
         evalRvaStateExpr(TargetArg, SinkState, ForLoops, Env);
     bool TargetUsesRowRva = false;
+    bool CapturedHasRvaOverride = false;
     std::optional<uint64_t> OverriddenTargetRva;
     if (RvaSt.State == RvaBindingState::BasePlusRowField &&
         RvaSt.RowField == Role.RvaField &&
@@ -4351,40 +5424,50 @@ public:
       TargetUsesRowRva = true;
       if (RvaSt.CapturedRowState.State ==
           RowBindingState::UnknownMutatedOrEscaped) {
-        setCommonIssue("needs_review", CallLoc.Line,
+        const int MLine = RvaSt.CapturedRowState.LastMutationLine > 0
+                              ? RvaSt.CapturedRowState.LastMutationLine
+                              : CallLoc.Line;
+        setCommonIssue("needs_review", MLine,
                        llvm::formatv("{0}:{1}: target RVA derived from escaped/mutated row variable",
-                                     CallLoc.File, CallLoc.Line)
+                                     CallLoc.File, MLine)
                            .str());
       } else if (RvaSt.CapturedRowState.HasRvaOverride) {
+        CapturedHasRvaOverride = true;
         OverriddenTargetRva = RvaSt.CapturedRowState.RvaOverride;
       }
     } else if (RvaSt.State == RvaBindingState::BasePlusConstRva) {
+      CapturedHasRvaOverride = true;
       OverriddenTargetRva = RvaSt.RvaVal;
     } else if (RvaSt.State == RvaBindingState::UnknownDynamic) {
-      setCommonIssue("needs_review", RvaSt.DefLine ? RvaSt.DefLine : CallLoc.Line,
-                     llvm::formatv("{0}:{1}: target RVA variable mutated dynamically before call",
-                                   CallLoc.File,
-                                   RvaSt.DefLine ? RvaSt.DefLine : CallLoc.Line)
+      const int DLine = RvaSt.DefLine ? RvaSt.DefLine : CallLoc.Line;
+      setCommonIssue("needs_review", DLine,
+                     llvm::formatv("{0}:{1}: target RVA variable cannot be statically proven ({2})",
+                                   CallLoc.File, DLine, RvaSt.Reason)
                          .str());
     } else {
-      setCommonIssue("failed", CallLoc.Line,
-                     llvm::formatv("{0}:{1}: target argument does not bind to '<base> + <row>.{2}'",
-                                   CallLoc.File, CallLoc.Line,
-                                   Role.RvaField->getName())
-                         .str());
+      const int DLine = RvaSt.DefLine ? RvaSt.DefLine : CallLoc.Line;
+      setCommonIssue(
+          "failed", DLine,
+          llvm::formatv("{0}:{1}: target argument does not bind to valid '<base> + <row>.{2}' ({3})",
+                        CallLoc.File, DLine, Role.RvaField->getName(),
+                        RvaSt.Reason.empty() ? "invalid target expression"
+                                             : RvaSt.Reason)
+              .str());
     }
 
     // Detour fn non-null check
     if (Sink.Kind == "detour" && DetourArg) {
       const BlockDataflowState *DetSt = &SinkState;
       const ParamBindingEnv *DetEnv = Env;
+      bool DetMut1 = false;
+      bool DetMut2 = false;
       const clang::Expr *EffDet =
-          substituteParamExpr(DetourArg, Env, DetSt, DetEnv);
-      if (DetEnv)
-        EffDet = substituteParamExpr(EffDet, DetEnv, DetSt, DetEnv);
-      if (isNullOrZeroPtrExpr(EffDet, Ctx)) {
+          substituteParamExpr(DetourArg, Env, DetSt, DetEnv, &DetMut1);
+      if (!DetMut1 && DetEnv)
+        EffDet = substituteParamExpr(EffDet, DetEnv, DetSt, DetEnv, &DetMut2);
+      if (DetMut1 || DetMut2 || isNullOrZeroPtrExpr(EffDet, Ctx)) {
         setCommonIssue("failed", CallLoc.Line,
-                       llvm::formatv("{0}:{1}: detour call passes null detour function",
+                       llvm::formatv("{0}:{1}: detour call passes null or mutated detour function",
                                      CallLoc.File, CallLoc.Line)
                            .str());
       }
@@ -4392,18 +5475,30 @@ public:
 
     // Expected signature argument check
     bool SigUsesRowField = false;
+    RowBindingState SigRowBind = RB;
     SigValueState ExplicitCallSig;
     if (auto SigMem =
             extractRowMemberAccess(SigArg, SinkState, ForLoops, Env, true)) {
       if (SigMem->Field != Role.ExpectedSigField ||
-          SigMem->RowBind.TableDecl != RB.TableDecl) {
+          SigMem->RowBind.TableDecl != RB.TableDecl ||
+          SigMem->RowBind.Rows != RB.Rows) {
         setCommonIssue("failed", CallLoc.Line,
-                       llvm::formatv("{0}:{1}: expected_sig accesses wrong struct field '{2}'",
+                       llvm::formatv("{0}:{1}: expected_sig accesses wrong struct field or mismatched row '{2}'",
                                      CallLoc.File, CallLoc.Line,
                                      SigMem->Field->getName())
                            .str());
       } else {
         SigUsesRowField = true;
+        SigRowBind = SigMem->RowBind;
+        if (SigRowBind.State == RowBindingState::UnknownMutatedOrEscaped) {
+          const int MLine = SigRowBind.LastMutationLine > 0
+                                ? SigRowBind.LastMutationLine
+                                : CallLoc.Line;
+          setCommonIssue("needs_review", MLine,
+                         llvm::formatv("{0}:{1}: expected_sig row variable may be mutated or escaped",
+                                       CallLoc.File, MLine)
+                             .str());
+        }
       }
     } else {
       ExplicitCallSig = evalSigArgInContext(SigArg, SinkState, Env);
@@ -4411,12 +5506,15 @@ public:
 
     // Patch buffer argument check
     bool PatchUsesRowField = false;
+    RowBindingState PatchRowBind = RB;
     SigValueState ExplicitPatchSig;
     if (Sink.Kind == "patch" && PatchArg) {
       if (auto PatMem = extractRowMemberAccess(PatchArg, SinkState, ForLoops,
                                                Env, true)) {
         if (!Role.PatchField || PatMem->Field != Role.PatchField ||
-            PatMem->Field == Role.ExpectedSigField) {
+            PatMem->Field == Role.ExpectedSigField ||
+            PatMem->RowBind.TableDecl != RB.TableDecl ||
+            PatMem->RowBind.Rows != RB.Rows) {
           setCommonIssue("failed", CallLoc.Line,
                          llvm::formatv("{0}:{1}: patch_bytes accesses wrong struct field '{2}'",
                                        CallLoc.File, CallLoc.Line,
@@ -4424,6 +5522,16 @@ public:
                              .str());
         } else {
           PatchUsesRowField = true;
+          PatchRowBind = PatMem->RowBind;
+          if (PatchRowBind.State == RowBindingState::UnknownMutatedOrEscaped) {
+            const int MLine = PatchRowBind.LastMutationLine > 0
+                                  ? PatchRowBind.LastMutationLine
+                                  : CallLoc.Line;
+            setCommonIssue("needs_review", MLine,
+                           llvm::formatv("{0}:{1}: patch_bytes row variable may be mutated or escaped",
+                                         CallLoc.File, MLine)
+                               .str());
+          }
         }
       } else {
         ExplicitPatchSig = evalSigArgInContext(PatchArg, SinkState, Env);
@@ -4432,13 +5540,16 @@ public:
 
     // Length argument check
     bool LenUsesRowField = false;
+    RowBindingState LenRowBind = RB;
     std::optional<int64_t> FixedCallLen;
     if (Sink.IsMacStyle5ArgDetour) {
       FixedCallLen = 12;
     } else if (LenArg) {
       if (auto LenMem =
               extractRowMemberAccess(LenArg, SinkState, ForLoops, Env, false)) {
-        if (!Role.LenField || LenMem->Field != Role.LenField) {
+        if (!Role.LenField || LenMem->Field != Role.LenField ||
+            LenMem->RowBind.TableDecl != RB.TableDecl ||
+            LenMem->RowBind.Rows != RB.Rows) {
           setCommonIssue("failed", CallLoc.Line,
                          llvm::formatv("{0}:{1}: length argument accesses non-length struct field '{2}'",
                                        CallLoc.File, CallLoc.Line,
@@ -4446,36 +5557,51 @@ public:
                              .str());
         } else {
           LenUsesRowField = true;
+          LenRowBind = LenMem->RowBind;
+          if (LenRowBind.State == RowBindingState::UnknownMutatedOrEscaped) {
+            const int MLine = LenRowBind.LastMutationLine > 0
+                                  ? LenRowBind.LastMutationLine
+                                  : CallLoc.Line;
+            setCommonIssue("needs_review", MLine,
+                           llvm::formatv("{0}:{1}: length row variable may be mutated or escaped",
+                                         CallLoc.File, MLine)
+                               .str());
+          }
         }
       } else {
         // Also support `sizeof(s.expected_bytes)` when expected_sig is a fixed array field
         const BlockDataflowState *LSt = &SinkState;
         const ParamBindingEnv *LEnv = Env;
+        bool LenSubMut = false;
         const clang::Expr *EffLen =
-            substituteParamExpr(LenArg, Env, LSt, LEnv);
+            substituteParamExpr(LenArg, Env, LSt, LEnv, &LenSubMut);
         bool HandledFieldSizeof = false;
-        if (const auto *UETT = llvm::dyn_cast<clang::UnaryExprOrTypeTraitExpr>(
-                stripParensAndImplicit(EffLen))) {
-          if (UETT->getKind() == clang::UETT_SizeOf && !UETT->isArgumentType()) {
-            if (auto SzMem = extractRowMemberAccess(UETT->getArgumentExpr(),
-                                                    *LSt, ForLoops, LEnv,
-                                                    false)) {
-              if (SzMem->Field == Role.ExpectedSigField &&
-                  Role.ExpectedSigFixedDim) {
-                FixedCallLen = *Role.ExpectedSigFixedDim;
-                HandledFieldSizeof = true;
-              } else if (Sink.Kind == "patch" &&
-                         SzMem->Field == Role.PatchField &&
-                         Role.PatchFixedDim) {
-                FixedCallLen = *Role.PatchFixedDim;
-                HandledFieldSizeof = true;
-              } else {
-                setCommonIssue("failed", CallLoc.Line,
-                               llvm::formatv("{0}:{1}: sizeof(...) applied to non-array struct field '{2}'",
-                                             CallLoc.File, CallLoc.Line,
-                                             SzMem->Field->getName())
-                                   .str());
-                HandledFieldSizeof = true;
+        if (!LenSubMut) {
+          if (const auto *UETT =
+                  llvm::dyn_cast<clang::UnaryExprOrTypeTraitExpr>(
+                      stripParensAndImplicit(EffLen))) {
+            if (UETT->getKind() == clang::UETT_SizeOf &&
+                !UETT->isArgumentType()) {
+              if (auto SzMem = extractRowMemberAccess(
+                      UETT->getArgumentExpr(), *LSt, ForLoops, LEnv, false)) {
+                if (SzMem->Field == Role.ExpectedSigField &&
+                    Role.ExpectedSigFixedDim) {
+                  FixedCallLen = *Role.ExpectedSigFixedDim;
+                  HandledFieldSizeof = true;
+                } else if (Sink.Kind == "patch" &&
+                           SzMem->Field == Role.PatchField &&
+                           Role.PatchFixedDim) {
+                  FixedCallLen = *Role.PatchFixedDim;
+                  HandledFieldSizeof = true;
+                } else {
+                  setCommonIssue(
+                      "failed", CallLoc.Line,
+                      llvm::formatv("{0}:{1}: sizeof(...) applied to non-array struct field '{2}'",
+                                    CallLoc.File, CallLoc.Line,
+                                    SzMem->Field->getName())
+                          .str());
+                  HandledFieldSizeof = true;
+                }
               }
             }
           }
@@ -4549,40 +5675,53 @@ public:
       }
 
       // Effective RVA
-      if (TargetUsesRowRva && !RB.HasRvaOverride && !OverriddenTargetRva) {
+      if (TargetUsesRowRva && !RB.HasRvaOverride && !CapturedHasRvaOverride) {
         Rec.Rva = TRow.Rva;
       } else {
         std::optional<uint64_t> CandRva =
             RB.HasRvaOverride ? RB.RvaOverride : OverriddenTargetRva;
         Rec.Rva = CandRva;
         if (!CandRva || (TRow.Rva && *CandRva != *TRow.Rva)) {
-          failRow("failed",
-                  RB.LastMutationLine ? RB.LastMutationLine : CallLoc.Line,
+          const int MLine =
+              RB.LastMutationLine
+                  ? RB.LastMutationLine
+                  : (RvaSt.CapturedRowState.LastMutationLine
+                         ? RvaSt.CapturedRowState.LastMutationLine
+                         : (RvaSt.DefLine ? RvaSt.DefLine : CallLoc.Line));
+          failRow("failed", MLine,
                   llvm::formatv("{0}:{1}: mutated or conflicting target RVA for table row '{2}'",
-                                CallLoc.File, CallLoc.Line, TRow.SiteName)
+                                CallLoc.File, MLine, TRow.SiteName)
                       .str());
         }
       }
 
       // Effective Expected Signature
+      const RowBindingState &ActiveSigRB =
+          SigRowBind.HasSigOverride ? SigRowBind : RB;
       if (SigUsesRowField) {
-        if (RB.HasSigOverride) {
-          if (RB.SigOverride.State == SigValueState::ValidConstBytes) {
-            std::string NewHex = bytesToHex(RB.SigOverride.Bytes);
+        if (ActiveSigRB.HasSigOverride) {
+          if (ActiveSigRB.SigOverride.State == SigValueState::ValidConstBytes) {
+            std::string NewHex = bytesToHex(ActiveSigRB.SigOverride.Bytes);
             Rec.ExpectedSigHex = NewHex;
             Rec.ExpectedSigLen =
-                static_cast<int64_t>(RB.SigOverride.Bytes.size());
+                static_cast<int64_t>(ActiveSigRB.SigOverride.Bytes.size());
             if (!TRow.ExpectedSigHex || NewHex != *TRow.ExpectedSigHex) {
-              failRow("failed", RB.SigOverride.MutationLine,
+              const int MLine = ActiveSigRB.SigOverride.MutationLine
+                                    ? ActiveSigRB.SigOverride.MutationLine
+                                    : CallLoc.Line;
+              failRow("failed", MLine,
                       llvm::formatv("{0}:{1}: table row copy '{2}' mutated expected_sig before call",
-                                    CallLoc.File, CallLoc.Line, TRow.SiteName)
+                                    CallLoc.File, MLine, TRow.SiteName)
                           .str());
             }
           } else {
-            failRow("failed", RB.SigOverride.MutationLine,
+            const int MLine = ActiveSigRB.SigOverride.MutationLine
+                                  ? ActiveSigRB.SigOverride.MutationLine
+                                  : CallLoc.Line;
+            failRow("failed", MLine,
                     llvm::formatv("{0}:{1}: table row copy '{2}' mutated expected_sig to invalid/null pointer ({3})",
-                                  CallLoc.File, CallLoc.Line, TRow.SiteName,
-                                  RB.SigOverride.Reason)
+                                  CallLoc.File, MLine, TRow.SiteName,
+                                  ActiveSigRB.SigOverride.Reason)
                         .str());
           }
         } else {
@@ -4615,15 +5754,18 @@ public:
       }
 
       // Effective Patch Buffer
+      const RowBindingState &ActivePatRB =
+          PatchRowBind.HasPatchOverride ? PatchRowBind : RB;
       bool AllowScratchOversize = false;
       if (Sink.Kind == "patch") {
         if (PatchUsesRowField) {
-          if (RB.HasPatchOverride) {
-            if (RB.PatchOverride.State == SigValueState::ValidConstBytes)
+          if (ActivePatRB.HasPatchOverride) {
+            if (ActivePatRB.PatchOverride.State ==
+                SigValueState::ValidConstBytes)
               Rec.PatchBufLen =
-                  static_cast<int64_t>(RB.PatchOverride.Bytes.size());
+                  static_cast<int64_t>(ActivePatRB.PatchOverride.Bytes.size());
             else
-              failRow("failed", RB.PatchOverride.MutationLine,
+              failRow("failed", ActivePatRB.PatchOverride.MutationLine,
                       llvm::formatv("{0}:{1}: table row copy '{2}' mutated patch buffer to invalid value",
                                     CallLoc.File, CallLoc.Line, TRow.SiteName)
                           .str());
@@ -4641,8 +5783,11 @@ public:
       }
 
       // Effective Passed Length
+      const RowBindingState &ActiveLenRB =
+          LenRowBind.HasLenOverride ? LenRowBind : RB;
       if (LenUsesRowField) {
-        Rec.PassedLen = RB.HasLenOverride ? RB.LenOverride : TRow.DeclaredLen;
+        Rec.PassedLen = ActiveLenRB.HasLenOverride ? ActiveLenRB.LenOverride
+                                                   : TRow.DeclaredLen;
       } else {
         Rec.PassedLen = FixedCallLen;
       }
@@ -4652,13 +5797,13 @@ public:
             Sink.Kind, Rec.PassedLen, Rec.ExpectedSigLen, Rec.PatchBufLen,
             AllowScratchOversize);
         if (!LenContractErr.empty()) {
-          failRow("failed",
-                  RB.HasLenOverride && RB.LastMutationLine
-                      ? RB.LastMutationLine
-                      : CallLoc.Line,
-                  llvm::formatv("{0}:{1}: {2} '{3}' {4}", CallLoc.File,
-                                CallLoc.Line, Sink.Kind, Rec.SiteName,
-                                LenContractErr)
+          const int MLine =
+              ActiveLenRB.HasLenOverride && ActiveLenRB.LastMutationLine
+                  ? ActiveLenRB.LastMutationLine
+                  : CallLoc.Line;
+          failRow("failed", MLine,
+                  llvm::formatv("{0}:{1}: {2} '{3}' {4}", CallLoc.File, MLine,
+                                Sink.Kind, Rec.SiteName, LenContractErr)
                       .str());
         }
       }
@@ -4684,6 +5829,7 @@ public:
 
     std::vector<DirectSinkSite> DirectSinks;
     std::map<const clang::FunctionDecl *, std::vector<size_t>> HelperSinkMap;
+    std::set<const clang::FunctionDecl *> NonParamSinkOwners;
 
     class SinkFinder : public clang::RecursiveASTVisitor<SinkFinder> {
     public:
@@ -4691,12 +5837,14 @@ public:
       const clang::FunctionDecl *CurFn;
       std::vector<DirectSinkSite> &Sinks;
       std::map<const clang::FunctionDecl *, std::vector<size_t>> &HMap;
+      std::set<const clang::FunctionDecl *> &NonParamOwners;
 
       SinkFinder(
           TuSemanticAnalyzer &S, const clang::FunctionDecl *F,
           std::vector<DirectSinkSite> &Out,
-          std::map<const clang::FunctionDecl *, std::vector<size_t>> &HM)
-          : Self(S), CurFn(F), Sinks(Out), HMap(HM) {}
+          std::map<const clang::FunctionDecl *, std::vector<size_t>> &HM,
+          std::set<const clang::FunctionDecl *> &NPO)
+          : Self(S), CurFn(F), Sinks(Out), HMap(HM), NonParamOwners(NPO) {}
 
       bool TraverseLambdaExpr(clang::LambdaExpr *) { return true; }
 
@@ -4723,19 +5871,85 @@ public:
         Sinks.push_back(DS);
         if (DS.IsParameterizedHelper)
           HMap[CurFn].push_back(Idx);
+        else
+          NonParamOwners.insert(CurFn);
         return true;
       }
     };
 
     for (const clang::FunctionDecl *FD : Functions) {
-      SinkFinder SF(*this, FD, DirectSinks, HelperSinkMap);
+      SinkFinder SF(*this, FD, DirectSinks, HelperSinkMap, NonParamSinkOwners);
       SF.TraverseStmt(FD->getBody());
+    }
+
+    // Verify any intra-TU callers of single-base-parameter helpers (`helper(uintptr_t exe_base)`)
+    // pass a genuine PureModuleBase (rejecting e.g. `helper(ctx.exe_base + 4u)`).
+    std::map<const clang::FunctionDecl *, std::pair<int, std::string>>
+        BadBaseCallers;
+    if (!NonParamSinkOwners.empty()) {
+      class BaseArgChecker
+          : public clang::RecursiveASTVisitor<BaseArgChecker> {
+      public:
+        TuSemanticAnalyzer &Self;
+        const clang::FunctionDecl *CallerFn;
+        const std::set<const clang::FunctionDecl *> &Targets;
+        std::map<const clang::FunctionDecl *, std::pair<int, std::string>>
+            &OutBad;
+
+        BaseArgChecker(
+            TuSemanticAnalyzer &S, const clang::FunctionDecl *CF,
+            const std::set<const clang::FunctionDecl *> &T,
+            std::map<const clang::FunctionDecl *, std::pair<int, std::string>>
+                &OB)
+            : Self(S), CallerFn(CF), Targets(T), OutBad(OB) {}
+
+        bool TraverseLambdaExpr(clang::LambdaExpr *) { return true; }
+
+        bool VisitCallExpr(clang::CallExpr *CE) {
+          const clang::FunctionDecl *Callee = CE->getDirectCallee();
+          if (!Callee || !Targets.count(Callee))
+            return true;
+          const bool IsOpCall = llvm::isa<clang::CXXOperatorCallExpr>(CE) &&
+                                llvm::isa<clang::CXXMethodDecl>(Callee);
+          const unsigned ArgShift = IsOpCall ? 1u : 0u;
+          const BlockDataflowState &CSt = Self.StmtStates[CE];
+          const auto &CLoops = Self.FnForLoops[CallerFn];
+          for (unsigned P = 0;
+               P < Callee->getNumParams() && (P + ArgShift) < CE->getNumArgs();
+               ++P) {
+            const clang::ParmVarDecl *PVD = Callee->getParamDecl(P);
+            if (PVD->getType()->isIntegerType() &&
+                isModuleBaseParamName(PVD->getName())) {
+              RvaBindingState BSt =
+                  Self.evalRvaStateExpr(CE->getArg(P + ArgShift), CSt, CLoops);
+              if (BSt.State != RvaBindingState::PureModuleBase) {
+                int ErrLn = BSt.DefLine
+                                ? BSt.DefLine
+                                : Self.getLocInfo(CE->getBeginLoc()).Line;
+                OutBad[Callee] = {
+                    ErrLn, BSt.Reason.empty() ? "non-pure module base argument"
+                                              : BSt.Reason};
+              }
+            }
+          }
+          return true;
+        }
+      };
+
+      for (const clang::FunctionDecl *FD : Functions) {
+        BaseArgChecker BAC(*this, FD, NonParamSinkOwners, BadBaseCallers);
+        BAC.TraverseStmt(FD->getBody());
+      }
     }
 
     // Evaluate non-helper direct sink calls first
     for (const auto &DS : DirectSinks) {
-      if (!DS.IsParameterizedHelper)
-        evaluateSinkCall(DS.OwnerFn, DS.Call, DS.Match, nullptr);
+      if (!DS.IsParameterizedHelper) {
+        auto BadIt = BadBaseCallers.find(DS.OwnerFn);
+        evaluateSinkCall(DS.OwnerFn, DS.Call, DS.Match, nullptr,
+                         BadIt != BadBaseCallers.end() ? &BadIt->second
+                                                       : nullptr);
+      }
     }
 
     // Find all caller invocations of parameterized helper functions/lambdas
