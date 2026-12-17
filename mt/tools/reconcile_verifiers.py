@@ -22,7 +22,9 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter, defaultdict
+import contextlib
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -111,6 +113,106 @@ SDK_FP_COUNT_ERR_RE = re.compile(r"sdk_typed_unit_defs\b")
 
 class ReconciliationFatalError(RuntimeError):
     """Raised on fail-closed CLI, tool, or input precondition failures."""
+
+
+class UnsafeOutputDirectoryError(ReconciliationFatalError):
+    """Raised when --out-dir targets the repository root, a non-directory, or a protected tree."""
+
+
+def _norm_path_for_cmp(p: Path) -> Path:
+    return Path(os.path.normcase(os.path.normpath(str(p))))
+
+
+def _is_same_path(a: Path, b: Path) -> bool:
+    return _norm_path_for_cmp(a) == _norm_path_for_cmp(b)
+
+
+def _is_same_or_subpath(candidate: Path, protected: Path) -> bool:
+    c_norm = _norm_path_for_cmp(candidate)
+    p_norm = _norm_path_for_cmp(protected)
+    return c_norm == p_norm or p_norm in c_norm.parents
+
+
+def validate_safe_output_dir(out_dir_raw: Path, repo_root: Path, abi_dir: Path) -> Path:
+    """
+    Validate `--out-dir` BEFORE any `mkdir` or file open so protected source, ABI,
+    SDK, tooling, git, and repository-root directories can NEVER be written.
+    """
+    raw_s = str(out_dir_raw).strip()
+    if not raw_s:
+        raise UnsafeOutputDirectoryError("--out-dir path cannot be empty.")
+
+    try:
+        if out_dir_raw.exists() and not out_dir_raw.is_dir():
+            raise UnsafeOutputDirectoryError(
+                f"Refusing to write reconciliation outputs to non-directory path: {out_dir_raw.name}"
+            )
+        for anc in out_dir_raw.parents:
+            if anc.exists():
+                if not anc.is_dir():
+                    raise UnsafeOutputDirectoryError(
+                        f"Refusing to write reconciliation outputs beneath non-directory path: {anc.name}"
+                    )
+                break
+
+        repo_res = repo_root.resolve()
+        abi_res = abi_dir.resolve()
+        out_res = out_dir_raw.resolve()
+    except UnsafeOutputDirectoryError:
+        raise
+    except OSError as exc:
+        raise UnsafeOutputDirectoryError(f"Unable to resolve --out-dir path: {exc}") from exc
+
+    if out_res.exists() and not out_res.is_dir():
+        raise UnsafeOutputDirectoryError(
+            f"Refusing to write reconciliation outputs to non-directory target: {out_res.name}"
+        )
+
+    roots_to_guard: List[Path] = [repo_res]
+    try:
+        def_repo_res = DEFAULT_REPO_ROOT.resolve()
+        if not _is_same_path(def_repo_res, repo_res):
+            roots_to_guard.append(def_repo_res)
+    except OSError:
+        pass
+
+    for guarded_root in roots_to_guard:
+        if _is_same_path(out_res, guarded_root):
+            raise UnsafeOutputDirectoryError(
+                "Refusing to write reconciliation outputs directly into repository root."
+            )
+        mt_root = (guarded_root / "mt").resolve()
+        if _is_same_path(out_res, mt_root):
+            raise UnsafeOutputDirectoryError(
+                "Refusing to write reconciliation outputs directly into protected tree: mt"
+            )
+
+        protected_subtrees: Tuple[Tuple[str, Path], ...] = (
+            ("mt/abi", guarded_root / "mt" / "abi"),
+            ("mt/src", guarded_root / "mt" / "src"),
+            ("mt/sdk", guarded_root / "mt" / "sdk"),
+            ("mt/tools", guarded_root / "mt" / "tools"),
+            ("mt/test", guarded_root / "mt" / "test"),
+            ("mt/dist", guarded_root / "mt" / "dist"),
+            (".git", guarded_root / ".git"),
+            (".github", guarded_root / ".github"),
+            ("cmake", guarded_root / "cmake"),
+            ("security", guarded_root / "security"),
+            ("third_party", guarded_root / "third_party"),
+        )
+        for label, sub_p in protected_subtrees:
+            p_res = sub_p.resolve()
+            if _is_same_or_subpath(out_res, p_res):
+                raise UnsafeOutputDirectoryError(
+                    f"Refusing to write reconciliation outputs inside protected source/ABI tree: {label}"
+                )
+
+    if _is_same_or_subpath(out_res, abi_res):
+        raise UnsafeOutputDirectoryError(
+            f"Refusing to write reconciliation outputs inside protected source/ABI tree: {abi_res.name}"
+        )
+
+    return out_res
 
 
 def normalize_platform(raw: str) -> str:
@@ -1225,18 +1327,7 @@ def execute_reconciliation(args: argparse.Namespace) -> int:
     cc_path = Path(args.compile_commands).resolve()
     extractor_path = Path(args.clang_extractor).resolve()
     resource_dir = Path(args.resource_dir).resolve() if args.resource_dir else None
-    out_dir = Path(args.out_dir).resolve()
-
-    # Guard against accidentally overwriting tracked source/ABI/SDK directories
-    for protected_sub in (abi_dir, repo_root / "mt" / "src", repo_root / "mt" / "sdk"):
-        try:
-            p_res = protected_sub.resolve()
-            if out_dir == p_res or p_res in out_dir.parents:
-                raise ReconciliationFatalError(
-                    f"Refusing to write reconciliation outputs inside protected source/ABI tree: {protected_sub.name}"
-                )
-        except OSError:
-            pass
+    out_dir = validate_safe_output_dir(Path(args.out_dir), repo_root=repo_root, abi_dir=abi_dir)
 
     if resource_dir is not None and not resource_dir.is_dir():
         raise ReconciliationFatalError(f"--resource-dir directory does not exist: {resource_dir.name}")
@@ -1574,13 +1665,60 @@ def execute_reconciliation(args: argparse.Namespace) -> int:
                 value_conflict_records.append(c_dup_err)
                 hook_discrepancies.append(c_dup_err)
 
+        if clg is not None and clg["status"] == "failed":
+            c_loc = f"{clg['file']}:{clg['line']}"
+            fail_rec = {
+                "category": "clang_failed",
+                "target_id": tid,
+                "module": mod,
+                "site_name": sname,
+                "kind": knd,
+                "location": c_loc,
+                "actual_value": {
+                    "clang_status": "failed",
+                    "legacy_status": leg["status"] if leg is not None else "missing",
+                    "rva_hex": clg["rva_hex"],
+                    "expected_sig_len": clg["expected_sig_len"],
+                    "passed_len": clg["passed_len"],
+                    "diagnostic": clg["diagnostic"],
+                },
+                "expected_value": "verified hook/patch site meeting platform signature & length contract",
+                "evidence_basis": clg["evidence_basis"],
+                "disposition": "blocking_failure",
+                "explanation": clg["diagnostic"] or "Clang AST/CFG semantic verification failed for this site.",
+            }
+            if leg is None:
+                clang_only_records.append(fail_rec)
+            hook_discrepancies.append(fail_rec)
+            continue
+
+        if clg is not None and clg["status"] == "needs_review":
+            c_loc = f"{clg['file']}:{clg['line']}"
+            nr_rec = {
+                "category": "clang_needs_review",
+                "target_id": tid,
+                "module": mod,
+                "site_name": sname,
+                "kind": knd,
+                "location": c_loc,
+                "actual_value": {
+                    "clang_status": "needs_review",
+                    "legacy_status": leg["status"] if leg is not None else "missing",
+                    "diagnostic": clg["diagnostic"],
+                },
+                "expected_value": "provably constant unmutated call-site arguments",
+                "evidence_basis": clg["evidence_basis"],
+                "disposition": "blocking_needs_review",
+                "explanation": clg["diagnostic"] or "Clang CFG could not prove call-site argument invariance; mandatory check blocked.",
+            }
+            if leg is None:
+                clang_only_records.append(nr_rec)
+            clang_needs_review_records.append(nr_rec)
+            hook_discrepancies.append(nr_rec)
+            continue
+
         if clg is not None and leg is None:
             c_loc = f"{clg['file']}:{clg['line']}"
-            disp = (
-                "blocking_failure"
-                if clg["status"] == "failed"
-                else ("blocking_needs_review" if clg["status"] == "needs_review" else "blocking_conflict")
-            )
             rec = {
                 "category": "clang_only",
                 "target_id": tid,
@@ -1597,12 +1735,10 @@ def execute_reconciliation(args: argparse.Namespace) -> int:
                 },
                 "expected_value": "matching legacy record",
                 "evidence_basis": clg["evidence_basis"],
-                "disposition": disp,
+                "disposition": "blocking_conflict",
                 "explanation": clg["diagnostic"] or "Site discovered by Clang AST/CFG extractor but missing from legacy extractor.",
             }
             clang_only_records.append(rec)
-            if clg["status"] == "needs_review":
-                clang_needs_review_records.append(rec)
             hook_discrepancies.append(rec)
             continue
 
@@ -1633,52 +1769,6 @@ def execute_reconciliation(args: argparse.Namespace) -> int:
         assert leg is not None and clg is not None
         c_loc = f"{clg['file']}:{clg['line']}"
         l_loc = f"{leg['file']}:{leg['line']}"
-
-        if clg["status"] == "failed":
-            hook_discrepancies.append(
-                {
-                    "category": "clang_failed",
-                    "target_id": tid,
-                    "module": mod,
-                    "site_name": sname,
-                    "kind": knd,
-                    "location": c_loc,
-                    "actual_value": {
-                        "clang_status": "failed",
-                        "rva_hex": clg["rva_hex"],
-                        "expected_sig_len": clg["expected_sig_len"],
-                        "passed_len": clg["passed_len"],
-                        "diagnostic": clg["diagnostic"],
-                    },
-                    "expected_value": "verified hook/patch site meeting platform signature & length contract",
-                    "evidence_basis": clg["evidence_basis"],
-                    "disposition": "blocking_failure",
-                    "explanation": clg["diagnostic"] or "Clang AST/CFG semantic verification failed for this site.",
-                }
-            )
-            continue
-
-        if clg["status"] == "needs_review":
-            nr_rec = {
-                "category": "clang_needs_review",
-                "target_id": tid,
-                "module": mod,
-                "site_name": sname,
-                "kind": knd,
-                "location": c_loc,
-                "actual_value": {
-                    "clang_status": "needs_review",
-                    "legacy_status": leg["status"],
-                    "diagnostic": clg["diagnostic"],
-                },
-                "expected_value": "provably constant unmutated call-site arguments",
-                "evidence_basis": clg["evidence_basis"],
-                "disposition": "blocking_needs_review",
-                "explanation": clg["diagnostic"] or "Clang CFG could not prove call-site argument invariance; mandatory check blocked.",
-            }
-            clang_needs_review_records.append(nr_rec)
-            hook_discrepancies.append(nr_rec)
-            continue
 
         if leg["status"] != "verified":
             hook_discrepancies.append(
@@ -2504,6 +2594,18 @@ def execute_reconciliation(args: argparse.Namespace) -> int:
     return 0
 
 
+def _snapshot_tree_state(root_dir: Path) -> Tuple[Set[str], Dict[str, str]]:
+    dirs: Set[str] = set()
+    files_sha: Dict[str, str] = {}
+    for p in sorted(root_dir.rglob("*")):
+        rel = p.relative_to(root_dir).as_posix()
+        if p.is_dir():
+            dirs.add(rel)
+        elif p.is_file():
+            files_sha[rel] = sha256_file(p)
+    return dirs, files_sha
+
+
 def run_selftest() -> int:
     print("=== Running reconcile_verifiers.py internal self-tests ===")
     with tempfile.TemporaryDirectory(prefix="mts_reconcile_selftest_") as tmp:
@@ -2532,7 +2634,142 @@ def run_selftest() -> int:
         except ReconciliationFatalError:
             pass
 
-    print("  [PASS] PathSanitizer & fail-closed precondition gates verified.")
+        # Protected output directory rejection: mt/src, mt/sdk, mt/abi, repo_root (plus subtrees & non-dir file)
+        # MUST return rc == 2 and NEVER create directories or overwrite pre-existing sentinel files!
+        mock_repo = tmp_p / "mock_repo"
+        sentinel_targets: List[Tuple[str, Path]] = [
+            ("repo_root", mock_repo),
+            ("mt/src", mock_repo / "mt" / "src"),
+            ("mt/sdk", mock_repo / "mt" / "sdk"),
+            ("mt/abi", mock_repo / "mt" / "abi"),
+        ]
+        for label, d_path in sentinel_targets:
+            d_path.mkdir(parents=True, exist_ok=True)
+            (d_path / "reconciliation_diff.json").write_bytes(
+                f'{{"sentinel": "{label}", "must_not_change": true}}\n'.encode("utf-8")
+            )
+            (d_path / "reconciliation_summary.md").write_bytes(
+                f"# Sentinel summary for {label} — DO NOT OVERWRITE\n".encode("utf-8")
+            )
+        (mock_repo / "CMakeLists.txt").write_bytes(b"# mock CMakeLists\n")
+        (mock_repo / "mt" / "src" / "opt_mock.cpp").write_bytes(b"int mock_fn() { return 0; }\n")
+        (mock_repo / "mt" / "sdk" / "units.h").write_bytes(b"#pragma once\n")
+        (mock_repo / "mt" / "abi" / "census_baseline.json").write_bytes(b"{}\n")
+        for extra_protected in ("mt/tools", "mt/test", "mt/dist", ".git", ".github", "cmake", "security", "third_party"):
+            (mock_repo / extra_protected).mkdir(parents=True, exist_ok=True)
+
+        # Confirm allowed build report path passes validate_safe_output_dir
+        allowed_build_out = validate_safe_output_dir(
+            mock_repo / "mt" / "build" / "phase15_reports",
+            repo_root=mock_repo,
+            abi_dir=mock_repo / "mt" / "abi",
+        )
+        assert allowed_build_out.name == "phase15_reports"
+
+        dirs_before, sha_before = _snapshot_tree_state(mock_repo)
+        missing_cc = tmp_p / "missing_cc.json"
+        missing_ext = tmp_p / "missing_extractor.exe"
+
+        rejected_out_dirs: List[Path] = [
+            mock_repo,
+            mock_repo / "mt",
+            mock_repo / "mt" / "src",
+            mock_repo / "mt" / "src" / "sub_must_not_mkdir",
+            mock_repo / "mt" / "sdk",
+            mock_repo / "mt" / "sdk" / "generated",
+            mock_repo / "mt" / "abi",
+            mock_repo / "mt" / "tools",
+            mock_repo / "mt" / "test",
+            mock_repo / "mt" / "dist",
+            mock_repo / ".git",
+            mock_repo / ".github",
+            mock_repo / "cmake",
+            mock_repo / "security",
+            mock_repo / "third_party",
+            mock_repo / "CMakeLists.txt",
+        ]
+        for bad_out in rejected_out_dirs:
+            err_buf = io.StringIO()
+            with contextlib.redirect_stderr(err_buf):
+                rc_direct = main(
+                    [
+                        "--repo-root",
+                        str(mock_repo),
+                        "--platform",
+                        "win64",
+                        "--compile-commands",
+                        str(missing_cc),
+                        "--clang-extractor",
+                        str(missing_ext),
+                        "--out-dir",
+                        str(bad_out),
+                    ]
+                )
+            assert rc_direct == 2, f"Expected rc==2 for protected --out-dir '{bad_out}', got {rc_direct}"
+            assert "[FAIL]" in err_buf.getvalue(), f"Expected [FAIL] on stderr for '{bad_out}'"
+            dirs_after, sha_after = _snapshot_tree_state(mock_repo)
+            assert dirs_after == dirs_before, (
+                f"Protected --out-dir '{bad_out}' created/altered directories: {dirs_after ^ dirs_before}"
+            )
+            assert sha_after == sha_before, (
+                f"Protected --out-dir '{bad_out}' mutated files or sentinel SHA-256!"
+            )
+
+        # Also exercise full CLI subprocess path against sentinel-populated mt/src, mt/sdk, mt/abi, and repo_root
+        script_self = Path(__file__).resolve()
+        for label, bad_sub in sentinel_targets:
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    str(script_self),
+                    "--repo-root",
+                    str(mock_repo),
+                    "--platform",
+                    "win64",
+                    "--compile-commands",
+                    str(missing_cc),
+                    "--clang-extractor",
+                    str(missing_ext),
+                    "--out-dir",
+                    str(bad_sub),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert proc.returncode == 2, (
+                f"Expected subprocess rc==2 for protected '{label}', got {proc.returncode}: {proc.stderr}"
+            )
+            assert "[FAIL]" in proc.stderr, f"Expected [FAIL] on subprocess stderr for '{label}'"
+            dirs_after_sub, sha_after_sub = _snapshot_tree_state(mock_repo)
+            assert dirs_after_sub == dirs_before, f"Subprocess mutated directory set for '{label}'"
+            assert sha_after_sub == sha_before, f"Subprocess mutated sentinel SHA-256 for '{label}'"
+
+        # Paired positive diagnostic persistence check on a SAFE --out-dir (P2-01)
+        safe_diag_out = tmp_p / "safe_fatal_out"
+        safe_err_buf = io.StringIO()
+        with contextlib.redirect_stderr(safe_err_buf):
+            rc_safe_fatal = main(
+                [
+                    "--repo-root",
+                    str(mock_repo),
+                    "--platform",
+                    "win64",
+                    "--compile-commands",
+                    str(missing_cc),
+                    "--clang-extractor",
+                    str(missing_ext),
+                    "--out-dir",
+                    str(safe_diag_out),
+                ]
+            )
+        assert rc_safe_fatal == 2, f"Expected rc==2 on missing compile_commands.json, got {rc_safe_fatal}"
+        assert "[FAIL]" in safe_err_buf.getvalue()
+        assert (safe_diag_out / "reconciliation_diff.json").is_file(), "Safe --out-dir must persist fatal diff JSON"
+        assert (safe_diag_out / "reconciliation_summary.md").is_file(), "Safe --out-dir must persist fatal summary MD"
+
+    print("  [PASS] PathSanitizer, protected --out-dir non-destructive guard & fail-closed precondition gates verified.")
     return 0
 
 
@@ -2636,19 +2873,22 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         )
         return 2
 
+    safe_out_dir: Optional[Path] = None
+    repo_p = Path(args.repo_root).resolve() if args.repo_root else DEFAULT_REPO_ROOT
+    abi_p = Path(args.abi_dir).resolve() if args.abi_dir else (repo_p / "mt" / "abi")
+
     try:
+        safe_out_dir = validate_safe_output_dir(Path(args.out_dir), repo_root=repo_p, abi_dir=abi_p)
         return execute_reconciliation(args)
     except ReconciliationFatalError as exc:
-        repo_p = Path(args.repo_root).resolve() if args.repo_root else DEFAULT_REPO_ROOT
         san = PathSanitizer(repo_p)
         clean_msg = san.sanitize_str(str(exc))
-        if args.out_dir:
+        if safe_out_dir is not None and not isinstance(exc, UnsafeOutputDirectoryError):
             try:
-                out_p = Path(args.out_dir)
-                out_p.mkdir(parents=True, exist_ok=True)
+                safe_out_dir.mkdir(parents=True, exist_ok=True)
                 plat = str(args.platform or "unknown")
                 write_utf8_lf_json(
-                    out_p / "reconciliation_diff.json",
+                    safe_out_dir / "reconciliation_diff.json",
                     {
                         "schema_version": SCHEMA_VERSION,
                         "platform": plat,
@@ -2659,7 +2899,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     san,
                 )
                 write_utf8_lf_text(
-                    out_p / "reconciliation_summary.md",
+                    safe_out_dir / "reconciliation_summary.md",
                     f"# Phase 1.5 Dual-Track Verifier Reconciliation Report ({plat}) — FAILED (Fatal Error)\n\n"
                     f"- **Fatal Error**: `{clean_msg}`\n",
                     "reconciliation_summary.md",

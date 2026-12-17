@@ -25,17 +25,23 @@ NEVER mutating repository files):
      syntax-broken C++ TU naming the broken TU, and empty mandatory hook/patch record set)
   7. Round-1 & Round-2 Selftest Chaining (`validate_abi.py`, `generate_sdk.py`, `diff_abi.py`,
      `audit_raw_offsets.py`, `reconcile_verifiers.py`, and `abi_verifier_common.py` when present)
+  8. P1-02b & P2-01 macOS Helper Local-Variable Forwarding (4 Modules, copy-only positive control,
+     exact Clang backend/site/category/line rejection attribution, and failure report persistence)
+  9. Phase 1.5 Recheck Matrix (PopMod 3-site helper `normal`/`late`/`param`/`alias`/`ptr`/`base`
+     matrix, indirect ref & pointer field mutation on struct copy, Windows `opt_distmatrix` ref &
+     pointer target mutation, and non-destructive protected `--out-dir` rejection)
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 TOOLS_DIR = Path(__file__).resolve().parent
 MT_DIR = TOOLS_DIR.parent
@@ -508,9 +514,124 @@ def _site_reported_lines(site: Dict[str, Any]) -> List[int]:
     out: List[int] = []
     for k in ("line", "call_line", "diagnostic_line", "len_line", "mutation_line"):
         v = site.get(k)
-        if isinstance(v, int) and v not in out:
+        if isinstance(v, int) and not isinstance(v, bool) and v > 0 and v not in out:
             out.append(v)
     return out
+
+
+def _read_clang_report(out_dir: Path) -> Dict[str, Any]:
+    report_p = out_dir / "clang_ast_report.json"
+    if not report_p.is_file():
+        fail(f"Expected clang_ast_report.json in '{out_dir}', file missing!")
+    try:
+        doc = json.loads(report_p.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        fail(f"Unable to parse clang_ast_report.json in '{out_dir}': {exc}")
+        return {}
+    if not isinstance(doc, dict):
+        fail(f"clang_ast_report.json root is not an object: {type(doc)}")
+        return {}
+    return doc
+
+
+def _assert_clean_tu_parse(clang_doc: Dict[str, Any], diff_doc: Dict[str, Any], label: str) -> None:
+    c_failed = int(clang_doc.get("compile_database", {}).get("failed_tus") or 0)
+    d_failed = int(diff_doc.get("compile_database_audit", {}).get("failed_tus") or 0)
+    if c_failed != 0 or d_failed != 0:
+        fail(
+            f"{label}: synthetic C++ TU had compile/parse errors (clang failed_tus={c_failed}, "
+            f"reconciler failed_tus={d_failed}): {clang_doc.get('compile_database')}"
+        )
+
+
+def _assert_clang_site_rejected(
+    clang_doc: Dict[str, Any],
+    diff_doc: Dict[str, Any],
+    site_name: str,
+    expected_lines: Sequence[int],
+    require_failed: bool = False,
+) -> Dict[str, Any]:
+    """
+    Confirm that Clang AST/CFG ITSELF rejected `site_name` (never relying on
+    legacy regex returning 0 sites) on the exact expected marker line(s), and
+    that `reconciliation_diff.json` attributes the failure to `clang_ast_cfg`.
+    """
+    matching_sites = [
+        s
+        for s in (clang_doc.get("hook_patch_sites") or [])
+        if isinstance(s, dict) and (s.get("site_name") or s.get("name")) == site_name
+    ]
+    if not matching_sites:
+        fail(
+            f"Expected site '{site_name}' in clang_ast_report.json hook_patch_sites, "
+            f"found none: {json.dumps(clang_doc.get('hook_patch_sites') or [], indent=2)}"
+        )
+
+    allowed_statuses = ("failed",) if require_failed else ("failed", "needs_review")
+    for site in matching_sites:
+        st = str(site.get("status") or "").strip().lower()
+        if st == "verified":
+            fail(f"Site '{site_name}' was unexpectedly marked 'verified' by Clang AST/CFG: {site}")
+        if st not in allowed_statuses:
+            fail(
+                f"Site '{site_name}' expected Clang status in {allowed_statuses}, "
+                f"got '{st}': {site}"
+            )
+
+    exp_line_set = {int(x) for x in expected_lines if int(x) > 0}
+    if not exp_line_set:
+        fail(f"_assert_clang_site_rejected called with empty expected_lines for '{site_name}'")
+
+    reported_lines: List[int] = []
+    for site in matching_sites:
+        for ln in _site_reported_lines(site):
+            if ln not in reported_lines:
+                reported_lines.append(ln)
+    if not (set(reported_lines) & exp_line_set):
+        fail(
+            f"Site '{site_name}' reported lines {reported_lines} did not intersect "
+            f"expected marker lines {sorted(exp_line_set)}: {matching_sites[0]}"
+        )
+
+    discs = diff_doc.get("hook_patch_reconciliation", {}).get("discrepancies") or []
+    allowed_disc_cats = ("clang_failed",) if require_failed else ("clang_failed", "clang_needs_review")
+    matching_discs = [
+        d
+        for d in discs
+        if isinstance(d, dict)
+        and d.get("site_name") == site_name
+        and d.get("category") in allowed_disc_cats
+        and d.get("evidence_basis") == "clang_ast_cfg"
+    ]
+    if not matching_discs:
+        fail(
+            f"reconciliation_diff.json missing {allowed_disc_cats} discrepancy with "
+            f"evidence_basis='clang_ast_cfg' for site '{site_name}': {json.dumps(discs, indent=2)}"
+        )
+    return matching_sites[0]
+
+
+def _sha256_bytes_of_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        while True:
+            chunk = f.read(1 << 16)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _snapshot_tree_recursive(root_dir: Path) -> Tuple[Set[str], Dict[str, str]]:
+    dirs: Set[str] = set()
+    files_sha: Dict[str, str] = {}
+    for p in sorted(root_dir.rglob("*")):
+        rel = p.relative_to(root_dir).as_posix()
+        if p.is_dir():
+            dirs.add(rel)
+        elif p.is_file():
+            files_sha[rel] = _sha256_bytes_of_file(p)
+    return dirs, files_sha
 
 
 # ============================================================================
@@ -518,7 +639,7 @@ def _site_reported_lines(site: Dict[str, Any]) -> List[int]:
 # ============================================================================
 
 def test_p1_01_same_name_local_constants(extractor_exe: Path, resource_dir: Optional[Path]) -> None:
-    print("=== [1/7] P1-01: Same-Name Local Constants (Paired + Order-Swapped [A,B] & [B,A]) ===")
+    print("=== [1/9] P1-01: Same-Name Local Constants (Paired + Order-Swapped [A,B] & [B,A]) ===")
     fn_bad_a = (
         "void install_func_a_bad(uintptr_t exe_base, void* fn, void** orig) {\n"
         "    constexpr size_t kLen = 5u; // MARK:A_LEN\n"
@@ -617,7 +738,7 @@ def test_p1_01_same_name_local_constants(extractor_exe: Path, resource_dir: Opti
 # ============================================================================
 
 def test_p1_02_table_item_modified_before_call(extractor_exe: Path, resource_dir: Optional[Path]) -> None:
-    print("=== [2/7] P1-02: Table Item Modified Before Call (3-Way Paired + macOS Range-For Copy) ===")
+    print("=== [2/9] P1-02: Table Item Modified Before Call (3-Way Paired + macOS Range-For Copy) ===")
     common_prefix = (
         '#include "mt_hook_mock.h"\n'
         "struct RefSpec {\n"
@@ -805,7 +926,7 @@ def test_p1_02_table_item_modified_before_call(extractor_exe: Path, resource_dir
 # ============================================================================
 
 def test_p2_01_loop_coverage(extractor_exe: Path, resource_dir: Optional[Path]) -> None:
-    print("=== [3/7] P2-01: Loop Coverage (4-Way Paired on 2-Row Table) ===")
+    print("=== [3/9] P2-01: Loop Coverage (4-Way Paired on 2-Row Table) ===")
     tbl_prefix = (
         '#include "mt_hook_mock.h"\n'
         "struct LoopSpec {\n"
@@ -949,7 +1070,7 @@ def test_p2_01_loop_coverage(extractor_exe: Path, resource_dir: Optional[Path]) 
 # ============================================================================
 
 def test_p2_02_typed_offsets_and_aliases(extractor_exe: Path, resource_dir: Optional[Path]) -> None:
-    print("=== [4/7] P2-02: Type-Cast & Alias Offsets on S6 Embedded Array Entry (0x160 vs 0x168) ===")
+    print("=== [4/9] P2-02: Type-Cast & Alias Offsets on S6 Embedded Array Entry (0x160 vs 0x168) ===")
     alias_hdr = (
         "#pragma once\n"
         '#include "mts_sdk/units.h"\n'
@@ -1127,7 +1248,7 @@ def test_p2_02_typed_offsets_and_aliases(extractor_exe: Path, resource_dir: Opti
 # ============================================================================
 
 def test_p2_03_indirect_writes_and_address_escape(extractor_exe: Path, resource_dir: Optional[Path]) -> None:
-    print("=== [5/7] P2-03: Indirect Writes & Unknown Address Escape (-target arm64-apple-macosx14.0.0) ===")
+    print("=== [5/9] P2-03: Indirect Writes & Unknown Address Escape (-target arm64-apple-macosx14.0.0) ===")
     mac_sched_src = (
         '#include "mac_hook_mock.h"\n'
         "namespace mts::mac {\n"
@@ -1261,7 +1382,7 @@ def test_p2_03_indirect_writes_and_address_escape(extractor_exe: Path, resource_
 # ============================================================================
 
 def test_failure_path_gates(extractor_exe: Path, resource_dir: Optional[Path]) -> None:
-    print("=== [6/7] Failure-Path Gates: Missing CC, Missing Tool, Broken C++ TU & Empty Mandatory Set ===")
+    print("=== [6/9] Failure-Path Gates: Missing CC, Missing Tool, Broken C++ TU & Empty Mandatory Set ===")
     reconciler_py = TOOLS_DIR / "reconcile_verifiers.py"
 
     with tempfile.TemporaryDirectory(prefix="mts_failgates_") as tmp:
@@ -1370,7 +1491,7 @@ def test_failure_path_gates(extractor_exe: Path, resource_dir: Optional[Path]) -
 # ============================================================================
 
 def test_round1_and_round2_selftests() -> None:
-    print("=== [7/7] Chaining Round-1 & Round-2 ABI / SDK / Offset / Reconciler Selftests ===")
+    print("=== [7/9] Chaining Round-1 & Round-2 ABI / SDK / Offset / Reconciler Selftests ===")
     scripts = [
         "validate_abi.py",
         "generate_sdk.py",
@@ -1406,7 +1527,7 @@ def test_p1_02b_macos_helper_local_vars_and_report_persistence(
     extractor_exe: Path,
     resource_dir: Optional[Path],
 ) -> None:
-    print("=== [8/8] P1-02b & P2-01: macOS Helper Local-Variable Idioms (4 Modules) & Report Persistence ===")
+    print("=== [8/9] P1-02b & P2-01: macOS Helper Local-Variable Idioms (4 Modules) & Report Persistence ===")
 
     arm_sigs_hdr = (
         '#include "mac_hook_mock.h"\n'
@@ -1443,8 +1564,8 @@ def test_p1_02b_macos_helper_local_vars_and_report_persistence(
         + "            ctx.install_detour(spec.name, target, spec.expected_sig, detour, orig);\n"
         + "        }\n"
         + "    };\n"
-        + "    install(kMacAiHookSpecs[0], fn1, o1);\n"
-        + "    install(kMacAiHookSpecs[1], fn2, o2);\n"
+        + "    install(kMacAiHookSpecs[0], fn1, o1); // MARK:AI_CALL0\n"
+        + "    install(kMacAiHookSpecs[1], fn2, o2); // MARK:AI_CALL1\n"
         + "}\n}\n"
     )
 
@@ -1479,13 +1600,13 @@ def test_p1_02b_macos_helper_local_vars_and_report_persistence(
         + "        const uintptr_t target = ctx.exe_base + rva;\n"
         + "        return ctx.install_detour(hname, target, sig, detour, out_orig);\n"
         + "    };\n"
-        + '    try_hook("MacPm_DirectLookup", kRvaDirectLookup, kArmSigA, fn, orig);\n'
+        + '    try_hook("MacPm_DirectLookup", kRvaDirectLookup, kArmSigA, fn, orig); // MARK:PM_DIRECT_CALL\n'
         + "    const ReaderSpec kReaders[2] = {\n"
         + '        {"MacPm_Reader0", kRvaReader0, kArmSigA},\n'
         + '        {"MacPm_Reader1", kRvaReader1, kArmSigB},\n'
         + "    };\n"
         + "    for (const ReaderSpec& rs : kReaders) {\n"
-        + "        try_hook(rs.name, rs.rva, rs.sig, fn, orig);\n"
+        + "        try_hook(rs.name, rs.rva, rs.sig, fn, orig); // MARK:PM_LOOP_CALL\n"
         + "    }\n"
         + "}\n}\n"
     )
@@ -1540,8 +1661,44 @@ def test_p1_02b_macos_helper_local_vars_and_report_persistence(
         if t_rec.get("matched_count") != 9 or t_rec.get("legacy_verified") != 9 or t_rec.get("clang_verified") != 9:
             fail(f"P1-02b expected 9/9 matched macOS sites across 4 helper idioms, got: {t_rec}")
 
+        # Paired Copy-Only Positive Control: `MacAiHookSpec copy = spec;` WITH NO MUTATION
+        # Must be verified by Clang AST/CFG at exact RVAs 0x00110000 & 0x00110400 (isolating Clang from legacy regex!)
+        ws_copy_ctrl = HermeticWorkspace(tmp_p / "ws_copy_ctrl", extractor_exe, resource_dir)
+        copy_only_ai_src = mac_ai_src.replace(
+            "const uintptr_t target = ctx.exe_base + spec.rva;\n"
+            "        if (ctx.install_detour) {\n"
+            "            ctx.install_detour(spec.name, target, spec.expected_sig, detour, orig);\n"
+            "        }",
+            "MacAiHookSpec copy = spec;\n"
+            "        const uintptr_t target = ctx.exe_base + copy.rva;\n"
+            "        if (ctx.install_detour) {\n"
+            "            ctx.install_detour(copy.name, target, copy.expected_sig, detour, orig);\n"
+            "        }",
+        )
+        f_copy_ai = ws_copy_ctrl.write_source("macos/opt_mac_ai.cpp", copy_only_ai_src)
+        cc_copy = ws_copy_ctrl.write_compile_commands([f_copy_ai], target_triple="arm64-apple-macosx14.0.0")
+        copy_ext_proc, copy_clang_doc = ws_copy_ctrl.run_extractor(cc_copy, tmp_p / "clang_copy_only.json")
+        if copy_ext_proc.returncode != 0 or int(copy_clang_doc.get("compile_database", {}).get("failed_tus") or 0) != 0:
+            fail(
+                f"P1-02b copy-only positive control failed arm64 AST parse (rc={copy_ext_proc.returncode}): "
+                f"{copy_ext_proc.stderr}"
+            )
+        for exp_name, exp_rva, exp_hex in (
+            ("MacAi_BypassWeighted", 0x00110000, "0x00110000"),
+            ("MacAi_BypassHops", 0x00110400, "0x00110400"),
+        ):
+            s_copy = _get_site(copy_clang_doc, exp_name)
+            if (
+                s_copy.get("status") != "verified"
+                or s_copy.get("rva") != exp_rva
+                or str(s_copy.get("rva_hex") or "").lower() != exp_hex
+            ):
+                fail(
+                    f"P1-02b copy-only positive control expected '{exp_name}' verified @ {exp_hex}, got: {s_copy}"
+                )
+
         # Paired Negative 1: Helper mutates local `target += 4u;` before install_detour -> MUST FAIL CLOSED
-        # AND persist all 5 diagnostic report files in --out-dir (P2-01)!
+        # by Clang AST/CFG (`clang_verified == 0`) on exact marker lines AND persist all 5 diagnostic report files (P2-01)!
         ws_neg1 = HermeticWorkspace(tmp_p / "ws_neg1", extractor_exe, resource_dir)
         bad_pm_src = mac_pm_src.replace(
             "const uintptr_t target = ctx.exe_base + rva;",
@@ -1570,7 +1727,20 @@ def test_p1_02b_macos_helper_local_vars_and_report_persistence(
             if not (out_neg1 / req_report).is_file():
                 fail(f"P2-01: failed reconciliation did not persist diagnostic artifact '{req_report}'!")
 
-        # Paired Negative 2: Helper copies struct parameter and mutates `copy.expected_sig = kArmSigWrong;` -> MUST FAIL CLOSED
+        neg1_clang_doc = _read_clang_report(out_neg1)
+        _assert_clean_tu_parse(neg1_clang_doc, neg1_diff, "P1-02b neg1")
+        neg1_t_rec = neg1_diff["hook_patch_reconciliation"]["per_target"]["macos_arm64_v462_9281"]
+        if neg1_t_rec.get("clang_verified") != 0:
+            fail(f"P1-02b negative 1: expected clang_verified == 0, got: {neg1_t_rec}")
+        ln_neg1_mut = find_marker_line(bad_pm_src, "MARK:BAD_TARGET_MUT")
+        ln_neg1_direct = find_marker_line(bad_pm_src, "MARK:PM_DIRECT_CALL")
+        ln_neg1_loop = find_marker_line(bad_pm_src, "MARK:PM_LOOP_CALL")
+        _assert_clang_site_rejected(neg1_clang_doc, neg1_diff, "MacPm_DirectLookup", [ln_neg1_mut, ln_neg1_direct])
+        _assert_clang_site_rejected(neg1_clang_doc, neg1_diff, "MacPm_Reader0", [ln_neg1_mut, ln_neg1_loop])
+        _assert_clang_site_rejected(neg1_clang_doc, neg1_diff, "MacPm_Reader1", [ln_neg1_mut, ln_neg1_loop])
+
+        # Paired Negative 2: Helper copies struct parameter and mutates `copy.expected_sig = kArmSigWrong;`
+        # MUST be rejected by Clang AST/CFG ITSELF (`clang_verified == 0`, `status == "failed"`) on exact marker lines!
         ws_neg2 = HermeticWorkspace(tmp_p / "ws_neg2", extractor_exe, resource_dir)
         bad_ai_src = mac_ai_src.replace(
             "const uintptr_t target = ctx.exe_base + spec.rva;\n"
@@ -1578,7 +1748,7 @@ def test_p1_02b_macos_helper_local_vars_and_report_persistence(
             "            ctx.install_detour(spec.name, target, spec.expected_sig, detour, orig);\n"
             "        }",
             "MacAiHookSpec copy = spec;\n"
-            "        copy.expected_sig = kArmSigWrong;\n"
+            "        copy.expected_sig = kArmSigWrong; // MARK:BAD_SIG_MUT\n"
             "        const uintptr_t target = ctx.exe_base + copy.rva;\n"
             "        if (ctx.install_detour) {\n"
             "            ctx.install_detour(copy.name, target, copy.expected_sig, detour, orig);\n"
@@ -1587,17 +1757,32 @@ def test_p1_02b_macos_helper_local_vars_and_report_persistence(
         f_bad_ai = ws_neg2.write_source("macos/opt_mac_ai.cpp", bad_ai_src)
         ws_neg2.write_census_baseline()
         cc_neg2 = ws_neg2.write_compile_commands([f_bad_ai], target_triple="arm64-apple-macosx14.0.0")
+        out_neg2 = tmp_p / "out_neg2"
         neg2_proc, neg2_diff = ws_neg2.run_reconciler(
             cc_neg2,
-            tmp_p / "out_neg2",
+            out_neg2,
             platform="macos-arm64",
             targets="macos_arm64_v462_9281",
             min_site_floor=2,
         )
         if neg2_proc.returncode == 0 or neg2_diff.get("overall_status") != "failed":
             fail("P1-02b negative 2: helper-local struct copy mutation `copy.expected_sig = kArmSigWrong` unexpectedly passed!")
+        neg2_clang_doc = _read_clang_report(out_neg2)
+        _assert_clean_tu_parse(neg2_clang_doc, neg2_diff, "P1-02b neg2")
+        neg2_t_rec = neg2_diff["hook_patch_reconciliation"]["per_target"]["macos_arm64_v462_9281"]
+        if neg2_t_rec.get("clang_verified") != 0:
+            fail(f"P1-02b negative 2: expected clang_verified == 0, got: {neg2_t_rec}")
+        ln_neg2_mut = find_marker_line(bad_ai_src, "MARK:BAD_SIG_MUT")
+        ln_neg2_call0 = find_marker_line(bad_ai_src, "MARK:AI_CALL0")
+        ln_neg2_call1 = find_marker_line(bad_ai_src, "MARK:AI_CALL1")
+        _assert_clang_site_rejected(
+            neg2_clang_doc, neg2_diff, "MacAi_BypassWeighted", [ln_neg2_mut, ln_neg2_call0], require_failed=True
+        )
+        _assert_clang_site_rejected(
+            neg2_clang_doc, neg2_diff, "MacAi_BypassHops", [ln_neg2_mut, ln_neg2_call1], require_failed=True
+        )
 
-        # Paired Negative 3 (P2-01): Early fatal error (missing compile_commands.json) STILL writes summary/diff to --out-dir!
+        # Paired Negative 3 (P2-01): Early fatal error (missing compile_commands.json) STILL writes summary/diff to SAFE --out-dir!
         out_fatal = tmp_p / "out_fatal"
         fatal_proc = subprocess.run(
             [
@@ -1624,7 +1809,474 @@ def test_p1_02b_macos_helper_local_vars_and_report_persistence(
         if not (out_fatal / "reconciliation_diff.json").is_file() or not (out_fatal / "reconciliation_summary.md").is_file():
             fail("P2-01: fatal precondition failure did not write diagnostic reconciliation_diff.json / reconciliation_summary.md!")
 
-    print("  [PASS] All 4 macOS production helper idioms (9/9 sites), negative helper mutations, and failure report persistence verified.")
+    print(
+        "  [PASS] All 4 macOS helper idioms (9/9), copy-only control, Clang-attributed negative mutations, and report persistence verified."
+    )
+
+
+# ============================================================================
+# 9. Phase 1.5 Recheck Matrix: Address Param/Alias/Ptr/Base, Indirect Struct
+#    Field Mutation, Win64 opt_distmatrix Ref/Ptr & Protected --out-dir Guard
+# ============================================================================
+
+def test_p15_recheck_address_alias_base_and_protected_dirs(
+    extractor_exe: Path,
+    resource_dir: Optional[Path],
+) -> None:
+    print("=== [9/9] Phase 1.5 Recheck: PopMod Address Matrix, Indirect Copy Mut, Win64 Ref/Ptr & Protected Out-Dirs ===")
+
+    arm_sigs_hdr = (
+        '#include "mac_hook_mock.h"\n'
+        "namespace mts::mac {\n"
+        "constexpr uint8_t kArmSigA[12] = {\n"
+        "    0xFF, 0x83, 0x02, 0xD1, 0xFA, 0x67, 0x05, 0xA9, 0xF8, 0x5F, 0x06, 0xA9\n"
+        "};\n"
+        "constexpr uint8_t kArmSigB[12] = {\n"
+        "    0xFD, 0x7B, 0xBF, 0xA9, 0xFD, 0x03, 0x00, 0x91, 0xF3, 0x53, 0x01, 0xA9\n"
+        "};\n"
+        "constexpr uint8_t kArmSigWrong[12] = {\n"
+        "    0x1F, 0x20, 0x03, 0xD5, 0x1F, 0x20, 0x03, 0xD5, 0x1F, 0x20, 0x03, 0xD5\n"
+        "};\n"
+    )
+
+    def _build_popmod_src(helper_stmts: str) -> str:
+        return (
+            arm_sigs_hdr
+            + "constexpr uintptr_t kRvaDirectLookup = 0x00330000u;\n"
+            + "constexpr uintptr_t kRvaReader0      = 0x00330400u;\n"
+            + "constexpr uintptr_t kRvaReader1      = 0x00330800u;\n"
+            + "struct ReaderSpec { const char* name; uintptr_t rva; const uint8_t* sig; };\n"
+            + "void init_mac_pm(const MacContext& ctx, void* fn, void** orig) {\n"
+            + "    auto try_hook = [&](const char* hname, uintptr_t rva, const uint8_t sig[12], void* detour, void** out_orig) {\n"
+            + f"{helper_stmts}\n"
+            + "        return ctx.install_detour(hname, target, sig, detour, out_orig);\n"
+            + "    };\n"
+            + '    try_hook("MacPm_DirectLookup", kRvaDirectLookup, kArmSigA, fn, orig); // MARK:PM_DIRECT\n'
+            + "    const ReaderSpec kReaders[2] = {\n"
+            + '        {"MacPm_Reader0", kRvaReader0, kArmSigA},\n'
+            + '        {"MacPm_Reader1", kRvaReader1, kArmSigB},\n'
+            + "    };\n"
+            + "    for (const ReaderSpec& rs : kReaders) {\n"
+            + "        try_hook(rs.name, rs.rva, rs.sig, fn, orig); // MARK:PM_LOOP\n"
+            + "    }\n"
+            + "}\n}\n"
+        )
+
+    # ------------------------------------------------------------------------
+    # 9.1 PopMod 3-Site Helper Matrix (Paired Positive `normal` + `late` &
+    #     All 3 Address Error Classes: `param`, `alias`, `ptr`, `base`)
+    # ------------------------------------------------------------------------
+    popmod_positive_cases: List[Tuple[str, str]] = [
+        (
+            "pm_pos_normal",
+            "        const uintptr_t target = ctx.exe_base + rva;",
+        ),
+        (
+            "pm_pos_late_param_write",
+            "        const uintptr_t target = ctx.exe_base + rva;\n"
+            "        rva += 4u; // MARK:LATE_WRITE",
+        ),
+    ]
+
+    with tempfile.TemporaryDirectory(prefix="mts_p15_recheck_") as tmp:
+        tmp_p = Path(tmp)
+
+        for pos_label, pos_stmts in popmod_positive_cases:
+            ws_pm_pos = HermeticWorkspace(tmp_p / pos_label, extractor_exe, resource_dir)
+            pm_src = _build_popmod_src(pos_stmts)
+            f_pm = ws_pm_pos.write_source("macos/opt_mac_popmod.cpp", pm_src)
+            ws_pm_pos.write_census_baseline()
+            cc_pm = ws_pm_pos.write_compile_commands([f_pm], target_triple="arm64-apple-macosx14.0.0")
+            out_pm = tmp_p / f"out_{pos_label}"
+            proc_pm, diff_pm = ws_pm_pos.run_reconciler(
+                cc_pm,
+                out_pm,
+                platform="macos-arm64",
+                targets="macos_arm64_v462_9281",
+                min_site_floor=3,
+            )
+            clang_pm = _read_clang_report(out_pm)
+            _assert_clean_tu_parse(clang_pm, diff_pm, pos_label)
+            if proc_pm.returncode != 0 or diff_pm.get("overall_status") != "passed":
+                fail(
+                    f"Suite 9 ({pos_label}) expected 3/3 pass, failed (rc={proc_pm.returncode}):\n"
+                    f"{proc_pm.stdout}\n{proc_pm.stderr}\n{json.dumps(diff_pm, indent=2)}"
+                )
+            t_pm = diff_pm["hook_patch_reconciliation"]["per_target"]["macos_arm64_v462_9281"]
+            if t_pm.get("matched_count") != 3 or t_pm.get("clang_verified") != 3 or t_pm.get("legacy_verified") != 3:
+                fail(f"Suite 9 ({pos_label}) expected 3/3 matched & verified sites, got: {t_pm}")
+
+        popmod_negative_cases: List[Tuple[str, str, Tuple[str, ...], bool]] = [
+            (
+                "pm_neg_param_compound",
+                "        rva += 4u; // MARK:MUT\n"
+                "        const uintptr_t target = ctx.exe_base + rva;",
+                ("MARK:MUT",),
+                False,
+            ),
+            (
+                "pm_neg_param_assign",
+                "        rva = rva + 4u; // MARK:MUT\n"
+                "        const uintptr_t target = ctx.exe_base + rva;",
+                ("MARK:MUT",),
+                False,
+            ),
+            (
+                "pm_neg_alias_compound",
+                "        uintptr_t target = ctx.exe_base + rva;\n"
+                "        uintptr_t& ref = target;\n"
+                "        ref += 4u; // MARK:MUT",
+                ("MARK:MUT",),
+                False,
+            ),
+            (
+                "pm_neg_alias_assign",
+                "        uintptr_t target = ctx.exe_base + rva;\n"
+                "        uintptr_t& ref = target;\n"
+                "        ref = target + 4u; // MARK:MUT",
+                ("MARK:MUT",),
+                False,
+            ),
+            (
+                "pm_neg_ptr_compound",
+                "        uintptr_t target = ctx.exe_base + rva;\n"
+                "        uintptr_t* p = &target;\n"
+                "        *p += 4u; // MARK:MUT",
+                ("MARK:MUT",),
+                False,
+            ),
+            (
+                "pm_neg_ptr_assign",
+                "        uintptr_t target = ctx.exe_base + rva;\n"
+                "        uintptr_t* p = &target;\n"
+                "        *p = target + 4u; // MARK:MUT",
+                ("MARK:MUT",),
+                False,
+            ),
+            (
+                "pm_neg_base_lhs_disp",
+                "        const uintptr_t target = (ctx.exe_base + 4u) + rva; // MARK:MUT",
+                ("MARK:MUT",),
+                True,
+            ),
+            (
+                "pm_neg_base_rhs_disp",
+                "        const uintptr_t target = ctx.exe_base + (4u + rva); // MARK:MUT",
+                ("MARK:MUT",),
+                True,
+            ),
+            (
+                "pm_neg_base_local_disp",
+                "        const uintptr_t b = ctx.exe_base + 4u; // MARK:MUT_B\n"
+                "        const uintptr_t target = b + rva; // MARK:MUT",
+                ("MARK:MUT_B", "MARK:MUT"),
+                True,
+            ),
+        ]
+
+        for neg_label, neg_stmts, mut_markers, req_failed in popmod_negative_cases:
+            ws_pm_neg = HermeticWorkspace(tmp_p / neg_label, extractor_exe, resource_dir)
+            pm_neg_src = _build_popmod_src(neg_stmts)
+            f_pm_neg = ws_pm_neg.write_source("macos/opt_mac_popmod.cpp", pm_neg_src)
+            ws_pm_neg.write_census_baseline()
+            cc_pm_neg = ws_pm_neg.write_compile_commands([f_pm_neg], target_triple="arm64-apple-macosx14.0.0")
+            out_pm_neg = tmp_p / f"out_{neg_label}"
+            proc_pm_neg, diff_pm_neg = ws_pm_neg.run_reconciler(
+                cc_pm_neg,
+                out_pm_neg,
+                platform="macos-arm64",
+                targets="macos_arm64_v462_9281",
+                min_site_floor=3,
+            )
+            clang_pm_neg = _read_clang_report(out_pm_neg)
+            _assert_clean_tu_parse(clang_pm_neg, diff_pm_neg, neg_label)
+            if proc_pm_neg.returncode == 0 or diff_pm_neg.get("overall_status") != "failed":
+                fail(f"Suite 9 ({neg_label}) unexpectedly passed reconciler!")
+            t_pm_neg = diff_pm_neg["hook_patch_reconciliation"]["per_target"]["macos_arm64_v462_9281"]
+            if t_pm_neg.get("clang_verified") != 0:
+                fail(f"Suite 9 ({neg_label}) expected clang_verified == 0, got: {t_pm_neg}")
+
+            mut_lines = [find_marker_line(pm_neg_src, m) for m in mut_markers]
+            ln_pm_direct = find_marker_line(pm_neg_src, "MARK:PM_DIRECT")
+            ln_pm_loop = find_marker_line(pm_neg_src, "MARK:PM_LOOP")
+            _assert_clang_site_rejected(
+                clang_pm_neg,
+                diff_pm_neg,
+                "MacPm_DirectLookup",
+                [*mut_lines, ln_pm_direct],
+                require_failed=req_failed,
+            )
+            _assert_clang_site_rejected(
+                clang_pm_neg,
+                diff_pm_neg,
+                "MacPm_Reader0",
+                [*mut_lines, ln_pm_loop],
+                require_failed=req_failed,
+            )
+            _assert_clang_site_rejected(
+                clang_pm_neg,
+                diff_pm_neg,
+                "MacPm_Reader1",
+                [*mut_lines, ln_pm_loop],
+                require_failed=req_failed,
+            )
+
+        # --------------------------------------------------------------------
+        # 9.2 Indirect Reference & Pointer Field Mutation on Struct Copy (`mac_ai_src`)
+        # --------------------------------------------------------------------
+        def _build_mac_ai_indirect_src(mut_block: str) -> str:
+            return (
+                arm_sigs_hdr
+                + "struct MacAiHookSpec { const char* name; uintptr_t rva; const uint8_t* expected_sig; };\n"
+                + "static constexpr MacAiHookSpec kMacAiHookSpecs[2] = {\n"
+                + '    {"MacAi_BypassWeighted", 0x00110000u, kArmSigA},\n'
+                + '    {"MacAi_BypassHops",     0x00110400u, kArmSigB},\n'
+                + "};\n"
+                + "void init_mac_ai(const MacContext& ctx, void* fn1, void* fn2, void** o1, void** o2) {\n"
+                + "    auto install = [&](const MacAiHookSpec& spec, void* detour, void** orig) {\n"
+                + "        MacAiHookSpec copy = spec;\n"
+                + f"{mut_block}\n"
+                + "        const uintptr_t target = ctx.exe_base + copy.rva;\n"
+                + "        if (ctx.install_detour) {\n"
+                + "            ctx.install_detour(copy.name, target, copy.expected_sig, detour, orig);\n"
+                + "        }\n"
+                + "    };\n"
+                + "    install(kMacAiHookSpecs[0], fn1, o1); // MARK:AI_CALL0\n"
+                + "    install(kMacAiHookSpecs[1], fn2, o2); // MARK:AI_CALL1\n"
+                + "}\n}\n"
+            )
+
+        for ai_label, ai_mut_lines in (
+            (
+                "ai_copy_ref_field_mut",
+                "        MacAiHookSpec& r = copy;\n"
+                "        r.expected_sig = kArmSigWrong; // MARK:AI_IND_MUT",
+            ),
+            (
+                "ai_copy_ptr_field_mut",
+                "        MacAiHookSpec* p = &copy;\n"
+                "        p->expected_sig = kArmSigWrong; // MARK:AI_IND_MUT",
+            ),
+        ):
+            ws_ai = HermeticWorkspace(tmp_p / ai_label, extractor_exe, resource_dir)
+            ai_src = _build_mac_ai_indirect_src(ai_mut_lines)
+            f_ai = ws_ai.write_source("macos/opt_mac_ai.cpp", ai_src)
+            ws_ai.write_census_baseline()
+            cc_ai = ws_ai.write_compile_commands([f_ai], target_triple="arm64-apple-macosx14.0.0")
+            out_ai = tmp_p / f"out_{ai_label}"
+            proc_ai, diff_ai = ws_ai.run_reconciler(
+                cc_ai,
+                out_ai,
+                platform="macos-arm64",
+                targets="macos_arm64_v462_9281",
+                min_site_floor=2,
+            )
+            clang_ai = _read_clang_report(out_ai)
+            _assert_clean_tu_parse(clang_ai, diff_ai, ai_label)
+            if proc_ai.returncode == 0 or diff_ai.get("overall_status") != "failed":
+                fail(f"Suite 9 ({ai_label}) unexpectedly passed reconciler!")
+            t_ai = diff_ai["hook_patch_reconciliation"]["per_target"]["macos_arm64_v462_9281"]
+            if t_ai.get("clang_verified") != 0:
+                fail(f"Suite 9 ({ai_label}) expected clang_verified == 0, got: {t_ai}")
+            ln_ai_mut = find_marker_line(ai_src, "MARK:AI_IND_MUT")
+            ln_ai_c0 = find_marker_line(ai_src, "MARK:AI_CALL0")
+            ln_ai_c1 = find_marker_line(ai_src, "MARK:AI_CALL1")
+            _assert_clang_site_rejected(
+                clang_ai, diff_ai, "MacAi_BypassWeighted", [ln_ai_mut, ln_ai_c0], require_failed=True
+            )
+            _assert_clang_site_rejected(
+                clang_ai, diff_ai, "MacAi_BypassHops", [ln_ai_mut, ln_ai_c1], require_failed=True
+            )
+
+        # --------------------------------------------------------------------
+        # 9.3 Windows `opt_distmatrix`-Style Reference & Pointer Target Mutation
+        # --------------------------------------------------------------------
+        s6_layout_only_cpp = (
+            '#include "mts_sdk/array_view.h"\n'
+            '#include "win64_v462_9281/layouts.g.h"\n'
+            "namespace s6_layout_only {\n"
+            "using V462PdxArrayLayout = ::mts::sdk::gen::win64_v462_9281::CPdxArrayHeaderLayout;\n"
+            "template <typename ElemT>\n"
+            "using V462PdxArrayConstView = ::mts::sdk::PdxArrayConstView<ElemT, V462PdxArrayLayout>;\n"
+            "} // namespace s6_layout_only\n"
+            "int32_t s6_carray_probe(const void* arr_ptr) {\n"
+            "    const auto view = s6_layout_only::V462PdxArrayConstView<void*>::from_raw(arr_ptr);\n"
+            "    if (view.data() == nullptr || view.capacity() <= 0) return 0;\n"
+            "    return view.size();\n"
+            "}\n"
+        )
+
+        def _build_distmatrix_src(extra_mut: str = "") -> str:
+            mid = f"{extra_mut}\n" if extra_mut else ""
+            return (
+                '#include "mt_hook_mock.h"\n'
+                "struct DistMatrixHookSpec {\n"
+                "    const char* name;\n"
+                "    uint32_t    rva;\n"
+                "    uint8_t     expected_sig[12];\n"
+                "    size_t      sig_len;\n"
+                "};\n"
+                "static constexpr DistMatrixHookSpec kDmSpecs[1] = {\n"
+                "    {\n"
+                '        "RecalcGalacticDistanceMatrix",\n'
+                "        0x00b4fc70u,\n"
+                "        {0x48, 0x89, 0x4C, 0x24, 0x08, 0x55, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56},\n"
+                "        12u\n"
+                "    },\n"
+                "};\n"
+                "void init_opt_distmatrix(uintptr_t exe_base, void* fn, void** orig) {\n"
+                "    const auto& spec = kDmSpecs[0];\n"
+                "    uintptr_t target_addr = exe_base + spec.rva;\n"
+                f"{mid}"
+                "    mts_install_detour(spec.name, target_addr, fn, orig, spec.expected_sig, spec.sig_len); // MARK:DM_CALL\n"
+                "}\n"
+            )
+
+        ws_dm_pos = HermeticWorkspace(tmp_p / "dm_pos", extractor_exe, resource_dir)
+        f_s6_lo = ws_dm_pos.write_source("opt_s6_render.cpp", s6_layout_only_cpp)
+        f_dm_pos = ws_dm_pos.write_source("opt_distmatrix.cpp", _build_distmatrix_src())
+        ws_dm_pos.write_census_baseline()
+        cc_dm_pos = ws_dm_pos.write_compile_commands([f_s6_lo, f_dm_pos])
+        out_dm_pos = tmp_p / "out_dm_pos"
+        proc_dm_pos, diff_dm_pos = ws_dm_pos.run_reconciler(cc_dm_pos, out_dm_pos, min_site_floor=1)
+        clang_dm_pos = _read_clang_report(out_dm_pos)
+        _assert_clean_tu_parse(clang_dm_pos, diff_dm_pos, "dm_pos")
+        if proc_dm_pos.returncode != 0 or diff_dm_pos.get("overall_status") != "passed":
+            fail(
+                f"Suite 9 (dm_pos) positive control failed (rc={proc_dm_pos.returncode}):\n"
+                f"{proc_dm_pos.stdout}\n{proc_dm_pos.stderr}\n{json.dumps(diff_dm_pos, indent=2)}"
+            )
+        t_dm_pos = diff_dm_pos["hook_patch_reconciliation"]["per_target"]["win64_v462_9281"]
+        if t_dm_pos.get("matched_count") != 1 or t_dm_pos.get("clang_verified") != 1:
+            fail(f"Suite 9 (dm_pos) expected 1/1 matched RecalcGalacticDistanceMatrix, got: {t_dm_pos}")
+
+        for dm_neg_label, dm_mut in (
+            (
+                "dm_neg_ref_compound",
+                "    uintptr_t& alias = target_addr;\n"
+                "    alias += 4u; // MARK:DM_MUT",
+            ),
+            (
+                "dm_neg_ref_assign",
+                "    uintptr_t& alias = target_addr;\n"
+                "    alias = target_addr + 4u; // MARK:DM_MUT",
+            ),
+            (
+                "dm_neg_ptr_compound",
+                "    uintptr_t* p = &target_addr;\n"
+                "    *p += 4u; // MARK:DM_MUT",
+            ),
+            (
+                "dm_neg_ptr_assign",
+                "    uintptr_t* p = &target_addr;\n"
+                "    *p = target_addr + 4u; // MARK:DM_MUT",
+            ),
+        ):
+            ws_dm_neg = HermeticWorkspace(tmp_p / dm_neg_label, extractor_exe, resource_dir)
+            f_s6_neg = ws_dm_neg.write_source("opt_s6_render.cpp", s6_layout_only_cpp)
+            dm_neg_src = _build_distmatrix_src(dm_mut)
+            f_dm_neg = ws_dm_neg.write_source("opt_distmatrix.cpp", dm_neg_src)
+            ws_dm_neg.write_census_baseline()
+            cc_dm_neg = ws_dm_neg.write_compile_commands([f_s6_neg, f_dm_neg])
+            out_dm_neg = tmp_p / f"out_{dm_neg_label}"
+            proc_dm_neg, diff_dm_neg = ws_dm_neg.run_reconciler(cc_dm_neg, out_dm_neg, min_site_floor=1)
+            clang_dm_neg = _read_clang_report(out_dm_neg)
+            _assert_clean_tu_parse(clang_dm_neg, diff_dm_neg, dm_neg_label)
+            if proc_dm_neg.returncode == 0 or diff_dm_neg.get("overall_status") != "failed":
+                fail(f"Suite 9 ({dm_neg_label}) unexpectedly passed reconciler!")
+            t_dm_neg = diff_dm_neg["hook_patch_reconciliation"]["per_target"]["win64_v462_9281"]
+            if t_dm_neg.get("clang_verified") != 0:
+                fail(f"Suite 9 ({dm_neg_label}) expected clang_verified == 0, got: {t_dm_neg}")
+            ln_dm_mut = find_marker_line(dm_neg_src, "MARK:DM_MUT")
+            ln_dm_call = find_marker_line(dm_neg_src, "MARK:DM_CALL")
+            _assert_clang_site_rejected(
+                clang_dm_neg,
+                diff_dm_neg,
+                "RecalcGalacticDistanceMatrix",
+                [ln_dm_mut, ln_dm_call],
+            )
+
+        # --------------------------------------------------------------------
+        # 9.4 Protected Output Directory Non-Destructive Rejection (`src`, `sdk`, `abi`, `repo_root`)
+        # --------------------------------------------------------------------
+        ws_prot = HermeticWorkspace(tmp_p / "ws_protected_dirs", extractor_exe, resource_dir)
+        ws_prot.write_census_baseline()
+        valid_prot_cc = ws_prot.write_compile_commands([ws_prot.src_dir / "opt_s6_render.cpp"])
+        missing_prot_cc = tmp_p / "nonexistent_protected_cc.json"
+
+        protected_cases: List[Tuple[str, Path]] = [
+            ("src", ws_prot.src_dir),
+            ("sdk", ws_prot.root / "mt" / "sdk"),
+            ("abi", ws_prot.abi_dir),
+            ("repo_root", ws_prot.root),
+        ]
+        for p_label, p_dir in protected_cases:
+            write_lf(
+                p_dir / "reconciliation_diff.json",
+                json.dumps({"sentinel_dir": p_label, "protected": True}, sort_keys=True),
+            )
+            write_lf(
+                p_dir / "reconciliation_summary.md",
+                f"# Protected Sentinel ({p_label}) — MUST REMAIN BYTE-IDENTICAL\n",
+            )
+
+        dirs_snap_before, sha_snap_before = _snapshot_tree_recursive(ws_prot.root)
+        reconciler_script = TOOLS_DIR / "reconcile_verifiers.py"
+
+        all_protected_targets: List[Tuple[str, Path]] = [
+            *protected_cases,
+            ("src_nonexistent_child", ws_prot.src_dir / "child_must_never_be_created"),
+            ("mt_root", ws_prot.root / "mt"),
+            ("existing_cpp_file", ws_prot.src_dir / "opt_s6_render.cpp"),
+        ]
+        for cc_mode, cc_arg in (("valid_cc", valid_prot_cc), ("missing_cc", missing_prot_cc)):
+            for p_label, p_target in all_protected_targets:
+                cmd = [
+                    sys.executable,
+                    "-B",
+                    str(reconciler_script),
+                    "--repo-root",
+                    str(ws_prot.root),
+                    "--platform",
+                    "win64",
+                    "--targets",
+                    "win64_v462_9281",
+                    "--min-site-floor",
+                    "1",
+                    "--compile-commands",
+                    str(cc_arg),
+                    "--clang-extractor",
+                    str(extractor_exe),
+                    "--out-dir",
+                    str(p_target),
+                ]
+                if resource_dir is not None:
+                    cmd.extend(["--resource-dir", str(resource_dir)])
+                p_proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+                if p_proc.returncode != 2:
+                    fail(
+                        f"Suite 9.4 ({p_label}, {cc_mode}): expected exit code 2 for protected --out-dir, "
+                        f"got {p_proc.returncode}:\nSTDOUT:\n{p_proc.stdout}\nSTDERR:\n{p_proc.stderr}"
+                    )
+                dirs_snap_after, sha_snap_after = _snapshot_tree_recursive(ws_prot.root)
+                if dirs_snap_after != dirs_snap_before:
+                    fail(
+                        f"Suite 9.4 ({p_label}, {cc_mode}): protected --out-dir altered directory set: "
+                        f"{dirs_snap_after ^ dirs_snap_before}"
+                    )
+                if sha_snap_after != sha_snap_before:
+                    changed = {
+                        k: (sha_snap_before.get(k), sha_snap_after.get(k))
+                        for k in sorted(set(sha_snap_before) | set(sha_snap_after))
+                        if sha_snap_before.get(k) != sha_snap_after.get(k)
+                    }
+                    fail(
+                        f"Suite 9.4 ({p_label}, {cc_mode}): protected --out-dir overwrote or created files: {changed}"
+                    )
+
+    print(
+        "  [PASS] PopMod 3-site matrix (11 cases), indirect copy ref/ptr mutations, Win64 opt_distmatrix ref/ptr, and protected --out-dir guard verified."
+    )
 
 
 def resolve_extractor_and_resource_dir(
@@ -1693,7 +2345,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         test_failure_path_gates(extractor_exe, resource_dir)
         test_round1_and_round2_selftests()
         test_p1_02b_macos_helper_local_vars_and_report_persistence(extractor_exe, resource_dir)
-        print("\n=== ALL 8 PHASE 1.5 DUAL-TRACK VERIFIER REGRESSION SUITES PASSED (0 failures) ===")
+        test_p15_recheck_address_alias_base_and_protected_dirs(extractor_exe, resource_dir)
+        print("\n=== ALL 9 PHASE 1.5 DUAL-TRACK VERIFIER REGRESSION SUITES PASSED (0 failures) ===")
         return 0
     except Phase15TestFailure as exc:
         print(f"\n[PHASE 1.5 SUITE FAILED] {exc}", file=sys.stderr)
