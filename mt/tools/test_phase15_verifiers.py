@@ -37,10 +37,12 @@ NEVER mutating repository files):
 from __future__ import annotations
 
 import argparse
+import copy
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -325,8 +327,9 @@ def fail(msg: str) -> None:
 
 
 def find_marker_line(source_text: str, marker: str) -> int:
+    pat = re.compile(rf"(?<![A-Za-z0-9_]){re.escape(marker)}(?![A-Za-z0-9_])")
     for idx, ln in enumerate(source_text.splitlines(), start=1):
-        if marker in ln:
+        if pat.search(ln):
             return idx
     fail(f"Marker '{marker}' not found in synthetic C++ fixture source")
     return -1
@@ -513,13 +516,15 @@ def _get_site(doc: Dict[str, Any], site_name: str) -> Dict[str, Any]:
     return {}
 
 
-def _site_reported_lines(site: Dict[str, Any]) -> List[int]:
-    out: List[int] = []
-    for k in ("line", "call_line", "diagnostic_line", "len_line", "mutation_line"):
-        v = site.get(k)
-        if isinstance(v, int) and not isinstance(v, bool) and v > 0 and v not in out:
-            out.append(v)
-    return out
+def _site_int_field(site: Dict[str, Any], field_name: str, site_name: str) -> int:
+    v = site.get(field_name)
+    if not isinstance(v, int) or isinstance(v, bool) or v <= 0:
+        fail(
+            f"Site '{site_name}' missing positive integer '{field_name}' "
+            f"(got {v!r}): {site}"
+        )
+        return -1
+    return v
 
 
 def _read_clang_report(out_dir: Path) -> Dict[str, Any]:
@@ -551,14 +556,36 @@ def _assert_clang_site_rejected(
     clang_doc: Dict[str, Any],
     diff_doc: Dict[str, Any],
     site_name: str,
-    expected_lines: Sequence[int],
+    *,
+    expected_call_line: int,
+    expected_diag_lines: Sequence[int],
+    expected_reason_any: Sequence[str],
     require_failed: bool = False,
+    expected_status: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Confirm that Clang AST/CFG ITSELF rejected `site_name` (never relying on
-    legacy regex returning 0 sites) on the exact expected marker line(s), and
-    that `reconciliation_diff.json` attributes the failure to `clang_ast_cfg`.
+    legacy regex returning 0 sites), strictly separating `call_line` from
+    `diagnostic_line` (never allowing `call_line` to satisfy a mutation/error
+    line check or vice versa), verifying the diagnostic reason text, and
+    confirming `reconciliation_diff.json` attributes the failure to
+    `clang_ast_cfg` at `<file>:<diagnostic_line>` with matching explanation.
     """
+    if not isinstance(expected_call_line, int) or isinstance(expected_call_line, bool) or expected_call_line <= 0:
+        fail(f"_assert_clang_site_rejected requires expected_call_line > 0 for '{site_name}', got {expected_call_line!r}")
+
+    exp_diag_set = {
+        int(x)
+        for x in expected_diag_lines
+        if isinstance(x, int) and not isinstance(x, bool) and int(x) > 0
+    }
+    if not exp_diag_set:
+        fail(f"_assert_clang_site_rejected called with empty expected_diag_lines for '{site_name}'")
+
+    reason_tokens = [str(tok).strip().lower() for tok in expected_reason_any if str(tok).strip()]
+    if not reason_tokens:
+        fail(f"_assert_clang_site_rejected called with empty expected_reason_any for '{site_name}'")
+
     matching_sites = [
         s
         for s in (clang_doc.get("hook_patch_sites") or [])
@@ -570,7 +597,16 @@ def _assert_clang_site_rejected(
             f"found none: {json.dumps(clang_doc.get('hook_patch_sites') or [], indent=2)}"
         )
 
-    allowed_statuses = ("failed",) if require_failed else ("failed", "needs_review")
+    if expected_status is not None:
+        norm_exp_st = expected_status.strip().lower()
+        if norm_exp_st not in ("failed", "needs_review"):
+            fail(f"Invalid expected_status={expected_status!r} for '{site_name}'")
+        allowed_statuses: Tuple[str, ...] = (norm_exp_st,)
+    else:
+        allowed_statuses = ("failed",) if require_failed else ("failed", "needs_review")
+
+    discs = diff_doc.get("hook_patch_reconciliation", {}).get("discrepancies") or []
+
     for site in matching_sites:
         st = str(site.get("status") or "").strip().lower()
         if st == "verified":
@@ -581,36 +617,57 @@ def _assert_clang_site_rejected(
                 f"got '{st}': {site}"
             )
 
-    exp_line_set = {int(x) for x in expected_lines if int(x) > 0}
-    if not exp_line_set:
-        fail(f"_assert_clang_site_rejected called with empty expected_lines for '{site_name}'")
+        actual_call_line = _site_int_field(site, "call_line", site_name)
+        if actual_call_line != expected_call_line:
+            fail(
+                f"Site '{site_name}' call_line={actual_call_line} != expected_call_line={expected_call_line}: {site}"
+            )
+        raw_line = site.get("line")
+        if raw_line is not None and (
+            not isinstance(raw_line, int) or isinstance(raw_line, bool) or raw_line != expected_call_line
+        ):
+            fail(
+                f"Site '{site_name}' line={raw_line!r} != expected_call_line={expected_call_line}: {site}"
+            )
 
-    reported_lines: List[int] = []
-    for site in matching_sites:
-        for ln in _site_reported_lines(site):
-            if ln not in reported_lines:
-                reported_lines.append(ln)
-    if not (set(reported_lines) & exp_line_set):
-        fail(
-            f"Site '{site_name}' reported lines {reported_lines} did not intersect "
-            f"expected marker lines {sorted(exp_line_set)}: {matching_sites[0]}"
-        )
+        actual_diag_line = _site_int_field(site, "diagnostic_line", site_name)
+        if actual_diag_line not in exp_diag_set:
+            fail(
+                f"Site '{site_name}' diagnostic_line={actual_diag_line} did not match "
+                f"expected_diag_lines={sorted(exp_diag_set)} (call_line={actual_call_line}): {site}"
+            )
 
-    discs = diff_doc.get("hook_patch_reconciliation", {}).get("discrepancies") or []
-    allowed_disc_cats = ("clang_failed",) if require_failed else ("clang_failed", "clang_needs_review")
-    matching_discs = [
-        d
-        for d in discs
-        if isinstance(d, dict)
-        and d.get("site_name") == site_name
-        and d.get("category") in allowed_disc_cats
-        and d.get("evidence_basis") == "clang_ast_cfg"
-    ]
-    if not matching_discs:
-        fail(
-            f"reconciliation_diff.json missing {allowed_disc_cats} discrepancy with "
-            f"evidence_basis='clang_ast_cfg' for site '{site_name}': {json.dumps(discs, indent=2)}"
-        )
+        diag_text = str(site.get("diagnostic") or "").strip()
+        if not diag_text:
+            fail(f"Site '{site_name}' missing non-empty diagnostic message: {site}")
+        if f":{actual_diag_line}:" not in diag_text:
+            fail(
+                f"Site '{site_name}' diagnostic string does not carry ':{actual_diag_line}:': {diag_text!r}"
+            )
+        diag_lower = diag_text.lower()
+        if not any(tok in diag_lower for tok in reason_tokens):
+            fail(
+                f"Site '{site_name}' diagnostic {diag_text!r} did not match any expected reason in "
+                f"{list(expected_reason_any)}"
+            )
+
+        expected_disc_cat = "clang_failed" if st == "failed" else "clang_needs_review"
+        matching_discs = [
+            d
+            for d in discs
+            if isinstance(d, dict)
+            and d.get("site_name") == site_name
+            and d.get("category") == expected_disc_cat
+            and d.get("evidence_basis") == "clang_ast_cfg"
+            and str(d.get("location") or "").endswith(f":{actual_diag_line}")
+            and any(tok in str(d.get("explanation") or "").lower() for tok in reason_tokens)
+        ]
+        if not matching_discs:
+            fail(
+                f"reconciliation_diff.json missing '{expected_disc_cat}' discrepancy with "
+                f"evidence_basis='clang_ast_cfg', location ending ':{actual_diag_line}', and reason in "
+                f"{list(expected_reason_any)} for site '{site_name}': {json.dumps(discs, indent=2)}"
+            )
     return matching_sites[0]
 
 
@@ -696,21 +753,36 @@ def test_p1_01_same_name_local_constants(extractor_exe: Path, resource_dir: Opti
 
             if site_b.get("status") != "verified":
                 fail(f"P1-01 ({order_label}): GoodSiteB should be 'verified', got {site_b}")
-            if ln_b_call not in _site_reported_lines(site_b):
+            b_call = _site_int_field(site_b, "call_line", "P101_GoodSiteB")
+            b_diag = _site_int_field(site_b, "diagnostic_line", "P101_GoodSiteB")
+            if b_call != ln_b_call or b_diag != ln_b_call:
                 fail(
-                    f"P1-01 ({order_label}): GoodSiteB expected call line {ln_b_call}, got {_site_reported_lines(site_b)}"
+                    f"P1-01 ({order_label}): GoodSiteB expected call_line==diagnostic_line=={ln_b_call}, "
+                    f"got call_line={b_call}, diagnostic_line={b_diag}"
                 )
+            if str(site_b.get("diagnostic") or "").strip():
+                fail(f"P1-01 ({order_label}): verified GoodSiteB had unexpected diagnostic: {site_b}")
 
             if site_a.get("status") != "failed":
                 fail(f"P1-01 ({order_label}): BadSiteA (kLen=5) should be 'failed', got {site_a}")
-            a_lines = _site_reported_lines(site_a)
-            if not any(ln in (ln_a_call, ln_a_len) for ln in a_lines):
+            a_call = _site_int_field(site_a, "call_line", "P101_BadSiteA")
+            a_diag = _site_int_field(site_a, "diagnostic_line", "P101_BadSiteA")
+            if a_call != ln_a_call:
                 fail(
-                    f"P1-01 ({order_label}): BadSiteA diagnostic line {a_lines} did not match "
-                    f"A's call/length lines ({ln_a_call}, {ln_a_len})"
+                    f"P1-01 ({order_label}): BadSiteA expected call_line={ln_a_call}, got {a_call}"
                 )
-            if ln_b_call in a_lines:
+            if a_diag not in (ln_a_call, ln_a_len):
+                fail(
+                    f"P1-01 ({order_label}): BadSiteA diagnostic_line={a_diag} did not match "
+                    f"A's length/call lines ({ln_a_len}, {ln_a_call})"
+                )
+            if ln_b_call in (a_call, a_diag):
                 fail(f"P1-01 ({order_label}): BadSiteA collided with Function B's line {ln_b_call}!")
+            a_diag_msg = str(site_a.get("diagnostic") or "").lower()
+            if "passed length 5 != expected signature array length 12b" not in a_diag_msg:
+                fail(
+                    f"P1-01 ({order_label}): BadSiteA diagnostic missing exact length-mismatch reason: {site_a}"
+                )
 
             rec_proc, diff_doc = ws.run_reconciler(cc, Path(tmp) / "reports", min_site_floor=2)
             if rec_proc.returncode == 0:
@@ -762,7 +834,7 @@ def test_p1_02_table_item_modified_before_call(extractor_exe: Path, resource_dir
         "extern void external_mutate(RefSpec* s);\n\n"
     )
 
-    cases: List[Tuple[str, str, str, bool]] = [
+    cases: List[Tuple[str, str, str, bool, Optional[str], str]] = [
         (
             "pair1_const_ref",
             common_prefix
@@ -772,6 +844,8 @@ def test_p1_02_table_item_modified_before_call(extractor_exe: Path, resource_dir
             + "}\n",
             "verified",
             True,
+            None,
+            "",
         ),
         (
             "pair2_unmodified_copy",
@@ -782,6 +856,8 @@ def test_p1_02_table_item_modified_before_call(extractor_exe: Path, resource_dir
             + "}\n",
             "verified",
             True,
+            None,
+            "",
         ),
         (
             "pair3a_mutated_sig_and_len",
@@ -794,6 +870,8 @@ def test_p1_02_table_item_modified_before_call(extractor_exe: Path, resource_dir
             + "}\n",
             "failed",
             False,
+            "MARK:MUT_SIG",
+            "mutated expected_sig before call",
         ),
         (
             "pair3a_mutated_sig_only",
@@ -805,6 +883,8 @@ def test_p1_02_table_item_modified_before_call(extractor_exe: Path, resource_dir
             + "}\n",
             "failed",
             False,
+            "MARK:MUT_SIG",
+            "mutated expected_sig before call",
         ),
         (
             "pair3b_unknown_external_mutate",
@@ -816,10 +896,12 @@ def test_p1_02_table_item_modified_before_call(extractor_exe: Path, resource_dir
             + "}\n",
             "needs_review",
             False,
+            "MARK:MUT_EXT",
+            "may be mutated or escaped before detour call",
         ),
     ]
 
-    for label, src_code, exp_status, exp_reconcile_pass in cases:
+    for label, src_code, exp_status, exp_reconcile_pass, diag_marker, exp_reason in cases:
         with tempfile.TemporaryDirectory(prefix=f"mts_p102_{label}_") as tmp:
             ws = HermeticWorkspace(Path(tmp), extractor_exe, resource_dir)
             s6_cpp = ws.src_dir / "opt_s6_render.cpp"
@@ -835,20 +917,32 @@ def test_p1_02_table_item_modified_before_call(extractor_exe: Path, resource_dir
             if site.get("status") != exp_status:
                 fail(f"P1-02 ({label}): expected status '{exp_status}', got {site}")
 
-            allowed_lines = [find_marker_line(src_code, "MARK:CALL")]
-            for opt_m in ("MARK:MUT_SIG", "MARK:MUT_LEN", "MARK:MUT_EXT"):
-                if opt_m in src_code:
-                    allowed_lines.append(find_marker_line(src_code, opt_m))
-            rep_lines = _site_reported_lines(site)
-            if not any(ln in allowed_lines for ln in rep_lines):
-                fail(f"P1-02 ({label}): reported lines {rep_lines} did not match {allowed_lines}")
+            ln_call = find_marker_line(src_code, "MARK:CALL")
+            got_call = _site_int_field(site, "call_line", "P102_TableSite")
+            got_diag = _site_int_field(site, "diagnostic_line", "P102_TableSite")
+            if got_call != ln_call:
+                fail(f"P1-02 ({label}): call_line={got_call} != MARK:CALL={ln_call}: {site}")
+            exp_diag_ln = find_marker_line(src_code, diag_marker) if diag_marker is not None else ln_call
+            if got_diag != exp_diag_ln:
+                fail(f"P1-02 ({label}): diagnostic_line={got_diag} != expected {exp_diag_ln}: {site}")
 
             rec_proc, diff_doc = ws.run_reconciler(cc, Path(tmp) / "reports", min_site_floor=2)
-            if exp_reconcile_pass and rec_proc.returncode != 0:
-                fail(f"P1-02 ({label}): reconciler unexpectedly failed: {rec_proc.stdout}\n{rec_proc.stderr}")
-            if not exp_reconcile_pass and rec_proc.returncode == 0:
-                fail(
-                    f"P1-02 ({label}): reconciler --enforce-mandatory unexpectedly PASSED on status='{exp_status}'!"
+            if exp_reconcile_pass:
+                if rec_proc.returncode != 0:
+                    fail(f"P1-02 ({label}): reconciler unexpectedly failed: {rec_proc.stdout}\n{rec_proc.stderr}")
+            else:
+                if rec_proc.returncode == 0:
+                    fail(
+                        f"P1-02 ({label}): reconciler --enforce-mandatory unexpectedly PASSED on status='{exp_status}'!"
+                    )
+                _assert_clang_site_rejected(
+                    doc,
+                    diff_doc,
+                    "P102_TableSite",
+                    expected_call_line=ln_call,
+                    expected_diag_lines=[exp_diag_ln],
+                    expected_reason_any=(exp_reason,),
+                    expected_status=exp_status,
                 )
 
     # macOS 5-arg range-for copy mutation (`opt_mac_popmod.cpp` pattern)
@@ -909,17 +1003,32 @@ def test_p1_02_table_item_modified_before_call(extractor_exe: Path, resource_dir
             if site.get("status") != exp_mac_status:
                 fail(f"P1-02 ({mac_label}): expected '{exp_mac_status}', got {site}")
 
-            rec_proc, _ = ws.run_reconciler(
+            rec_proc, mac_diff = ws.run_reconciler(
                 cc,
                 Path(tmp) / "reports_mac",
                 platform="macos-arm64",
                 targets="macos_arm64_v462_9281",
                 min_site_floor=1,
             )
-            if exp_mac_pass and rec_proc.returncode != 0:
-                fail(f"P1-02 ({mac_label}) reconciler unexpectedly failed: {rec_proc.stderr}")
-            if not exp_mac_pass and rec_proc.returncode == 0:
-                fail(f"P1-02 ({mac_label}) reconciler unexpectedly passed on mutated range-for copy!")
+            ln_mac_call = find_marker_line(full_mac_src, "MARK:MAC_CALL")
+            if exp_mac_pass:
+                if rec_proc.returncode != 0:
+                    fail(f"P1-02 ({mac_label}) reconciler unexpectedly failed: {rec_proc.stderr}")
+                if _site_int_field(site, "call_line", "MacPopMod_TooltipReader0") != ln_mac_call:
+                    fail(f"P1-02 ({mac_label}) unexpected call_line: {site}")
+            else:
+                if rec_proc.returncode == 0:
+                    fail(f"P1-02 ({mac_label}) reconciler unexpectedly passed on mutated range-for copy!")
+                ln_mac_mut = find_marker_line(full_mac_src, "MARK:MAC_MUT")
+                _assert_clang_site_rejected(
+                    doc,
+                    mac_diff,
+                    "MacPopMod_TooltipReader0",
+                    expected_call_line=ln_mac_call,
+                    expected_diag_lines=[ln_mac_mut],
+                    expected_reason_any=("mutated expected_sig before call",),
+                    require_failed=True,
+                )
 
     print("  [PASS] P1-02 verified across all 3 Win64 pairs (const&, copy, mutated/escaped) + macOS range-for copy.")
 
@@ -1781,9 +1890,20 @@ def test_p1_02b_macos_helper_local_vars_and_report_persistence(
         ln_neg1_mut = find_marker_line(bad_pm_src, "MARK:BAD_TARGET_MUT")
         ln_neg1_direct = find_marker_line(bad_pm_src, "MARK:PM_DIRECT_CALL")
         ln_neg1_loop = find_marker_line(bad_pm_src, "MARK:PM_LOOP_CALL")
-        _assert_clang_site_rejected(neg1_clang_doc, neg1_diff, "MacPm_DirectLookup", [ln_neg1_mut, ln_neg1_direct])
-        _assert_clang_site_rejected(neg1_clang_doc, neg1_diff, "MacPm_Reader0", [ln_neg1_mut, ln_neg1_loop])
-        _assert_clang_site_rejected(neg1_clang_doc, neg1_diff, "MacPm_Reader1", [ln_neg1_mut, ln_neg1_loop])
+        for s_nm1, c_ln1 in (
+            ("MacPm_DirectLookup", ln_neg1_direct),
+            ("MacPm_Reader0", ln_neg1_loop),
+            ("MacPm_Reader1", ln_neg1_loop),
+        ):
+            _assert_clang_site_rejected(
+                neg1_clang_doc,
+                neg1_diff,
+                s_nm1,
+                expected_call_line=c_ln1,
+                expected_diag_lines=[ln_neg1_mut],
+                expected_reason_any=("target/rva variable mutated before install call",),
+                require_failed=True,
+            )
 
         # Paired Negative 2: Helper copies struct parameter and mutates `copy.expected_sig = kArmSigWrong;`
         # MUST be rejected by Clang AST/CFG ITSELF (`clang_verified == 0`, `status == "failed"`) on exact marker lines!
@@ -1822,10 +1942,22 @@ def test_p1_02b_macos_helper_local_vars_and_report_persistence(
         ln_neg2_call0 = find_marker_line(bad_ai_src, "MARK:AI_CALL0")
         ln_neg2_call1 = find_marker_line(bad_ai_src, "MARK:AI_CALL1")
         _assert_clang_site_rejected(
-            neg2_clang_doc, neg2_diff, "MacAi_BypassWeighted", [ln_neg2_mut, ln_neg2_call0], require_failed=True
+            neg2_clang_doc,
+            neg2_diff,
+            "MacAi_BypassWeighted",
+            expected_call_line=ln_neg2_call0,
+            expected_diag_lines=[ln_neg2_mut],
+            expected_reason_any=("mutated expected_sig before call",),
+            require_failed=True,
         )
         _assert_clang_site_rejected(
-            neg2_clang_doc, neg2_diff, "MacAi_BypassHops", [ln_neg2_mut, ln_neg2_call1], require_failed=True
+            neg2_clang_doc,
+            neg2_diff,
+            "MacAi_BypassHops",
+            expected_call_line=ln_neg2_call1,
+            expected_diag_lines=[ln_neg2_mut],
+            expected_reason_any=("mutated expected_sig before call",),
+            require_failed=True,
         )
 
         # Paired Negative 3 (P2-01): Early fatal error (missing compile_commands.json) STILL writes summary/diff to SAFE --out-dir!
@@ -1952,20 +2084,20 @@ def test_p15_recheck_address_alias_base_and_protected_dirs(
             if t_pm.get("matched_count") != 3 or t_pm.get("clang_verified") != 3 or t_pm.get("legacy_verified") != 3:
                 fail(f"Suite 9 ({pos_label}) expected 3/3 matched & verified sites, got: {t_pm}")
 
-        popmod_negative_cases: List[Tuple[str, str, Tuple[str, ...], bool]] = [
+        popmod_negative_cases: List[Tuple[str, str, Tuple[str, ...], str]] = [
             (
                 "pm_neg_param_compound",
                 "        rva += 4u; // MARK:MUT\n"
                 "        const uintptr_t target = ctx.exe_base + rva;",
                 ("MARK:MUT",),
-                False,
+                "target/rva parameter mutated before address computation",
             ),
             (
                 "pm_neg_param_assign",
                 "        rva = rva + 4u; // MARK:MUT\n"
                 "        const uintptr_t target = ctx.exe_base + rva;",
                 ("MARK:MUT",),
-                False,
+                "target/rva parameter mutated before address computation",
             ),
             (
                 "pm_neg_alias_compound",
@@ -1973,7 +2105,7 @@ def test_p15_recheck_address_alias_base_and_protected_dirs(
                 "        uintptr_t& ref = target;\n"
                 "        ref += 4u; // MARK:MUT",
                 ("MARK:MUT",),
-                False,
+                "mutated through reference alias",
             ),
             (
                 "pm_neg_alias_assign",
@@ -1981,7 +2113,7 @@ def test_p15_recheck_address_alias_base_and_protected_dirs(
                 "        uintptr_t& ref = target;\n"
                 "        ref = target + 4u; // MARK:MUT",
                 ("MARK:MUT",),
-                False,
+                "mutated through reference alias",
             ),
             (
                 "pm_neg_ptr_compound",
@@ -1989,7 +2121,7 @@ def test_p15_recheck_address_alias_base_and_protected_dirs(
                 "        uintptr_t* p = &target;\n"
                 "        *p += 4u; // MARK:MUT",
                 ("MARK:MUT",),
-                False,
+                "mutated through pointer dereference",
             ),
             (
                 "pm_neg_ptr_assign",
@@ -1997,30 +2129,30 @@ def test_p15_recheck_address_alias_base_and_protected_dirs(
                 "        uintptr_t* p = &target;\n"
                 "        *p = target + 4u; // MARK:MUT",
                 ("MARK:MUT",),
-                False,
+                "mutated through pointer dereference",
             ),
             (
                 "pm_neg_base_lhs_disp",
                 "        const uintptr_t target = (ctx.exe_base + 4u) + rva; // MARK:MUT",
                 ("MARK:MUT",),
-                True,
+                "extra displacement or out-of-range offset added to module base",
             ),
             (
                 "pm_neg_base_rhs_disp",
                 "        const uintptr_t target = ctx.exe_base + (4u + rva); // MARK:MUT",
                 ("MARK:MUT",),
-                True,
+                "extra displacement added to target, module base, or rva",
             ),
             (
                 "pm_neg_base_local_disp",
                 "        const uintptr_t b = ctx.exe_base + 4u; // MARK:MUT_B\n"
-                "        const uintptr_t target = b + rva; // MARK:MUT",
-                ("MARK:MUT_B", "MARK:MUT"),
-                True,
+                "        const uintptr_t target = b + rva;",
+                ("MARK:MUT_B",),
+                "extra displacement or out-of-range offset added to module base",
             ),
         ]
 
-        for neg_label, neg_stmts, mut_markers, req_failed in popmod_negative_cases:
+        for neg_label, neg_stmts, mut_markers, exp_reason in popmod_negative_cases:
             ws_pm_neg = HermeticWorkspace(tmp_p / neg_label, extractor_exe, resource_dir)
             pm_neg_src = _build_popmod_src(neg_stmts)
             f_pm_neg = ws_pm_neg.write_source("macos/opt_mac_popmod.cpp", pm_neg_src)
@@ -2045,27 +2177,20 @@ def test_p15_recheck_address_alias_base_and_protected_dirs(
             mut_lines = [find_marker_line(pm_neg_src, m) for m in mut_markers]
             ln_pm_direct = find_marker_line(pm_neg_src, "MARK:PM_DIRECT")
             ln_pm_loop = find_marker_line(pm_neg_src, "MARK:PM_LOOP")
-            _assert_clang_site_rejected(
-                clang_pm_neg,
-                diff_pm_neg,
-                "MacPm_DirectLookup",
-                [*mut_lines, ln_pm_direct],
-                require_failed=req_failed,
-            )
-            _assert_clang_site_rejected(
-                clang_pm_neg,
-                diff_pm_neg,
-                "MacPm_Reader0",
-                [*mut_lines, ln_pm_loop],
-                require_failed=req_failed,
-            )
-            _assert_clang_site_rejected(
-                clang_pm_neg,
-                diff_pm_neg,
-                "MacPm_Reader1",
-                [*mut_lines, ln_pm_loop],
-                require_failed=req_failed,
-            )
+            for pm_sname, pm_cln in (
+                ("MacPm_DirectLookup", ln_pm_direct),
+                ("MacPm_Reader0", ln_pm_loop),
+                ("MacPm_Reader1", ln_pm_loop),
+            ):
+                _assert_clang_site_rejected(
+                    clang_pm_neg,
+                    diff_pm_neg,
+                    pm_sname,
+                    expected_call_line=pm_cln,
+                    expected_diag_lines=mut_lines,
+                    expected_reason_any=(exp_reason,),
+                    require_failed=True,
+                )
 
         # --------------------------------------------------------------------
         # 9.2 Indirect Reference & Pointer Field Mutation on Struct Copy (`mac_ai_src`)
@@ -2128,10 +2253,22 @@ def test_p15_recheck_address_alias_base_and_protected_dirs(
             ln_ai_c0 = find_marker_line(ai_src, "MARK:AI_CALL0")
             ln_ai_c1 = find_marker_line(ai_src, "MARK:AI_CALL1")
             _assert_clang_site_rejected(
-                clang_ai, diff_ai, "MacAi_BypassWeighted", [ln_ai_mut, ln_ai_c0], require_failed=True
+                clang_ai,
+                diff_ai,
+                "MacAi_BypassWeighted",
+                expected_call_line=ln_ai_c0,
+                expected_diag_lines=[ln_ai_mut],
+                expected_reason_any=("mutated expected_sig before call",),
+                require_failed=True,
             )
             _assert_clang_site_rejected(
-                clang_ai, diff_ai, "MacAi_BypassHops", [ln_ai_mut, ln_ai_c1], require_failed=True
+                clang_ai,
+                diff_ai,
+                "MacAi_BypassHops",
+                expected_call_line=ln_ai_c1,
+                expected_diag_lines=[ln_ai_mut],
+                expected_reason_any=("mutated expected_sig before call",),
+                require_failed=True,
             )
 
         # --------------------------------------------------------------------
@@ -2196,26 +2333,30 @@ def test_p15_recheck_address_alias_base_and_protected_dirs(
         if t_dm_pos.get("matched_count") != 1 or t_dm_pos.get("clang_verified") != 1:
             fail(f"Suite 9 (dm_pos) expected 1/1 matched RecalcGalacticDistanceMatrix, got: {t_dm_pos}")
 
-        for dm_neg_label, dm_mut in (
+        for dm_neg_label, dm_mut, dm_exp_reason in (
             (
                 "dm_neg_ref_compound",
                 "    uintptr_t& alias = target_addr;\n"
                 "    alias += 4u; // MARK:DM_MUT",
+                "mutated through reference alias",
             ),
             (
                 "dm_neg_ref_assign",
                 "    uintptr_t& alias = target_addr;\n"
                 "    alias = target_addr + 4u; // MARK:DM_MUT",
+                "mutated through reference alias",
             ),
             (
                 "dm_neg_ptr_compound",
                 "    uintptr_t* p = &target_addr;\n"
                 "    *p += 4u; // MARK:DM_MUT",
+                "mutated through pointer dereference",
             ),
             (
                 "dm_neg_ptr_assign",
                 "    uintptr_t* p = &target_addr;\n"
                 "    *p = target_addr + 4u; // MARK:DM_MUT",
+                "mutated through pointer dereference",
             ),
         ):
             ws_dm_neg = HermeticWorkspace(tmp_p / dm_neg_label, extractor_exe, resource_dir)
@@ -2239,7 +2380,10 @@ def test_p15_recheck_address_alias_base_and_protected_dirs(
                 clang_dm_neg,
                 diff_dm_neg,
                 "RecalcGalacticDistanceMatrix",
-                [ln_dm_mut, ln_dm_call],
+                expected_call_line=ln_dm_call,
+                expected_diag_lines=[ln_dm_mut],
+                expected_reason_any=(dm_exp_reason,),
+                require_failed=True,
             )
 
         # --------------------------------------------------------------------
@@ -2557,9 +2701,9 @@ def test_p15_recheck_address_alias_base_and_protected_dirs(
                 "pm_base_neg_v5b_struct_assign_poison",
                 "        MacContext c1 = ctx;\n"
                 "        uintptr_t& rb = c1.exe_base;\n"
-                "        rb += 4u; // MARK:BASE_MUT\n"
+                "        rb += 4u;\n"
                 "        MacContext c2 = ctx;\n"
-                "        c2 = c1;\n"
+                "        c2 = c1; // MARK:BASE_MUT\n"
                 "        const uintptr_t target = c2.exe_base + rva;",
                 "",
                 "",
@@ -2621,7 +2765,9 @@ def test_p15_recheck_address_alias_base_and_protected_dirs(
                     clang_bneg,
                     diff_bneg,
                     sname,
-                    [ln_bmut, call_ln],
+                    expected_call_line=call_ln,
+                    expected_diag_lines=[ln_bmut],
+                    expected_reason_any=("module base field mutated to non-base value",),
                     require_failed=True,
                 )
 
@@ -3021,6 +3167,27 @@ def test_p15_27_scenario_support_boundary_and_controls(
         bad_blocked = 0
         good_passed = 0
 
+        s27_expected_reasons: Dict[str, str] = {
+            "direct": "module base field mutated to non-base value",
+            "assign": "module base field mutated to non-base value",
+            "alias": "module base field mutated to non-base value",
+            "ptr": "module base field mutated to non-base value",
+            "bind_ref": "module base field mutated to non-base value",
+            "pm": "module base field mutated to non-base value",
+            "return_ref": "module base field mutated to non-base value",
+            "holder": "module base field mutated to non-base value",
+            "lambda": "module base field mutated to non-base value",
+            "helper": "module base field mutated to non-base value",
+            "early_rva": "target/rva parameter mutated before address computation",
+            "target_ref": "mutated through reference alias",
+            "target_ptr": "mutated through pointer dereference",
+            "target_direct": "target/rva variable mutated before install call",
+            "target_lambda": "target/rva variable mutated before install call",
+            "branch": "module base field mutated to non-base value",
+            "aggregate": "module base field mutated to non-base value",
+            "displaced": "extra displacement or out-of-range offset added to module base",
+        }
+
         for case_name, is_bad, body_stmts, markers in scenarios_27:
             ws = HermeticWorkspace(tmp_p / f"s27_{case_name}", extractor_exe, resource_dir)
             src = _build_popmod_27_src(body_stmts.replace("U target =", "uintptr_t target ="))
@@ -3068,6 +3235,7 @@ def test_p15_27_scenario_support_boundary_and_controls(
                 mut_lines = [find_marker_line(src, m) for m in markers]
                 ln_direct = find_marker_line(src, "MARK:PM_DIRECT")
                 ln_loop = find_marker_line(src, "MARK:PM_LOOP")
+                exp_s27_reason = s27_expected_reasons[case_name]
                 for site_name, call_ln in (
                     ("MacPm_DirectLookup", ln_direct),
                     ("MacPm_Reader0", ln_loop),
@@ -3077,7 +3245,10 @@ def test_p15_27_scenario_support_boundary_and_controls(
                         clang_doc,
                         diff_doc,
                         site_name,
-                        [*mut_lines, call_ln],
+                        expected_call_line=call_ln,
+                        expected_diag_lines=mut_lines,
+                        expected_reason_any=(exp_s27_reason,),
+                        require_failed=True,
                     )
                 bad_blocked += 1
 
@@ -3195,10 +3366,10 @@ def test_p15_27_scenario_support_boundary_and_controls(
                 True,
                 "        auto local = ctx;\n"
                 "        auto field = [&]() -> U& {\n"
-                "            U& r = ext_opaque_pick(local.exe_base, local.other);\n"
+                "            U& r = ext_opaque_pick(local.exe_base, local.other); // MARK:PM3_MUT\n"
                 "            return r;\n"
                 "        };\n"
-                "        field() += 4u; // MARK:PM3_MUT\n"
+                "        field() += 4u;\n"
                 "        uintptr_t target = local.exe_base + rva;",
                 "extern U& ext_opaque_pick(U&, U&);",
             ),
@@ -3290,10 +3461,10 @@ def test_p15_27_scenario_support_boundary_and_controls(
                 "        auto local = ctx;\n"
                 "        auto field = [&]() -> U& {\n"
                 "            U* p = &local.other;\n"
-                "            retarget_from_const_ctx(&p, local);\n"
+                "            retarget_from_const_ctx(&p, local); // MARK:PM3_MUT\n"
                 "            return *p;\n"
                 "        };\n"
-                "        field() += 4u; // MARK:PM3_MUT\n"
+                "        field() += 4u;\n"
                 "        uintptr_t target = local.exe_base + rva;",
                 "static inline void retarget_from_const_ctx(U** pp, const Ctx& c) { *pp = const_cast<U*>(&c.exe_base); }",
             ),
@@ -3381,17 +3552,27 @@ def test_p15_27_scenario_support_boundary_and_controls(
                 ln_mut3 = find_marker_line(src_pm3, "MARK:PM3_MUT")
                 ln_dir3 = find_marker_line(src_pm3, "MARK:PM_DIRECT")
                 ln_lp3 = find_marker_line(src_pm3, "MARK:PM_LOOP")
+                exp_pm3_nr = pm3_name.endswith("_nr") or pm3_name == "pm3_return_local_ptr_deref_bad"
+                exp_pm3_status = "needs_review" if exp_pm3_nr else "failed"
+                exp_pm3_reason = (
+                    "unconfirmed indirect pointer/member-pointer redirection may affect module base"
+                    if exp_pm3_nr
+                    else "module base field mutated to non-base value"
+                )
                 for s_nm, c_ln in (
                     ("MacPm_DirectLookup", ln_dir3),
                     ("MacPm_Reader0", ln_lp3),
                     ("MacPm_Reader1", ln_lp3),
                 ):
-                    rej_site = _assert_clang_site_rejected(clang_pm3, diff_pm3, s_nm, [ln_mut3, c_ln])
-                    if pm3_name.endswith("_nr") and rej_site.get("status") != "needs_review":
-                        fail(
-                            f"Suite 10.2 '{pm3_name}' expected conservative status='needs_review' on '{s_nm}', "
-                            f"got: {rej_site}"
-                        )
+                    _assert_clang_site_rejected(
+                        clang_pm3,
+                        diff_pm3,
+                        s_nm,
+                        expected_call_line=c_ln,
+                        expected_diag_lines=[ln_mut3],
+                        expected_reason_any=(exp_pm3_reason,),
+                        expected_status=exp_pm3_status,
+                    )
 
         # Paired Windows `MtContext` + `HookSpec` production-replica matrix for the 4 newly closed idioms & extensions
         s6_layout_only_cpp = (
@@ -3652,6 +3833,7 @@ def test_p15_27_scenario_support_boundary_and_controls(
             ),
         ]
 
+        sample_selftest_tuple: Optional[Tuple[Dict[str, Any], Dict[str, Any], int, int]] = None
         for w_name, w_bad, w_body, w_decls in win_cases:
             ws_w = HermeticWorkspace(tmp_p / w_name, extractor_exe, resource_dir)
             f_s6 = ws_w.write_source("opt_s6_render.cpp", s6_layout_only_cpp)
@@ -3675,14 +3857,29 @@ def test_p15_27_scenario_support_boundary_and_controls(
                     fail(f"Suite 10 Win64 negative case '{w_name}' unexpectedly passed: {t_w}")
                 ln_w_mut = find_marker_line(w_src, "MARK:WIN_MUT")
                 ln_w_call = find_marker_line(w_src, "MARK:WIN_CALL")
-                w_rej = _assert_clang_site_rejected(
+                if w_name in ("win_pm_ext_u32_nr", "win_pm_ext_uptr_bad"):
+                    exp_w_status = "needs_review"
+                    exp_w_reason = "unconfirmed indirect pointer/member-pointer redirection may affect module base"
+                elif w_name == "win_spec_bind_ref_len_bad":
+                    exp_w_status = "failed"
+                    exp_w_reason = "passed length 8 != expected signature array length 12b"
+                elif w_name == "win_spec_pm_rva_bad":
+                    exp_w_status = "failed"
+                    exp_w_reason = "struct row rva field mutated to invalid/displaced value"
+                else:
+                    exp_w_status = "failed"
+                    exp_w_reason = "module base field mutated to non-base value"
+                _assert_clang_site_rejected(
                     clang_w,
                     diff_w,
                     "RecalcGalacticDistanceMatrix",
-                    [ln_w_mut, ln_w_call],
+                    expected_call_line=ln_w_call,
+                    expected_diag_lines=[ln_w_mut],
+                    expected_reason_any=(exp_w_reason,),
+                    expected_status=exp_w_status,
                 )
-                if w_name.endswith("_nr") and w_rej.get("status") != "needs_review":
-                    fail(f"Suite 10 Win64 '{w_name}' expected status='needs_review', got: {w_rej}")
+                if w_name == "win_bind_ref_bad":
+                    sample_selftest_tuple = (clang_w, diff_w, ln_w_mut, ln_w_call)
 
         # Verify valid zero EMA mutation count (`ema_mutation_hint_count == 0`, `ema_mutation_hints == []`)
         # passes `_assert_authentic_ema_probes(..., expect_hit=False)` cleanly!
@@ -3813,8 +4010,126 @@ def test_p15_27_scenario_support_boundary_and_controls(
             else:
                 os.environ["MTS_TEST_STRIP_EMA_MODE"] = prev_strip_mode
 
+        # --------------------------------------------------------------------
+        # 10.5 Negative Self-Tests for `_assert_clang_site_rejected`
+        #      (Call-Line vs Diagnostic-Line Separation & Reason Matching)
+        # --------------------------------------------------------------------
+        if sample_selftest_tuple is None:
+            fail("Suite 10.5: missing sample_selftest_tuple from win_bind_ref_bad!")
+        st_clang, st_diff, st_mut_ln, st_call_ln = sample_selftest_tuple
+        if st_mut_ln == st_call_ln:
+            fail(f"Suite 10.5: expected distinct mut_ln != call_ln, got {st_mut_ln}")
+
+        # (a) Swapping `diagnostic_line` to `call_line` MUST fail even though `call_line` matches!
+        c_bad_diag = copy.deepcopy(st_clang)
+        d_bad_diag = copy.deepcopy(st_diff)
+        for s_obj in c_bad_diag["hook_patch_sites"]:
+            if s_obj.get("site_name") == "RecalcGalacticDistanceMatrix":
+                s_obj["diagnostic_line"] = st_call_ln
+                s_obj["diagnostic"] = str(s_obj["diagnostic"]).replace(f":{st_mut_ln}:", f":{st_call_ln}:")
+        for d_obj in d_bad_diag["hook_patch_reconciliation"]["discrepancies"]:
+            if d_obj.get("site_name") == "RecalcGalacticDistanceMatrix":
+                d_obj["location"] = str(d_obj["location"]).replace(f":{st_mut_ln}", f":{st_call_ln}")
+        caught_diag_as_call = False
+        try:
+            _assert_clang_site_rejected(
+                c_bad_diag,
+                d_bad_diag,
+                "RecalcGalacticDistanceMatrix",
+                expected_call_line=st_call_ln,
+                expected_diag_lines=[st_mut_ln],
+                expected_reason_any=("module base field mutated to non-base value",),
+                expected_status="failed",
+            )
+        except Phase15TestFailure:
+            caught_diag_as_call = True
+        if not caught_diag_as_call:
+            fail(
+                "Suite 10.5a: _assert_clang_site_rejected falsely passed when diagnostic_line fell back to call_line!"
+            )
+
+        # (b) Corrupting `call_line` to `diagnostic_line` MUST fail even though `diagnostic_line` matches!
+        c_bad_call = copy.deepcopy(st_clang)
+        for s_obj in c_bad_call["hook_patch_sites"]:
+            if s_obj.get("site_name") == "RecalcGalacticDistanceMatrix":
+                s_obj["call_line"] = st_mut_ln
+                s_obj["line"] = st_mut_ln
+        caught_call_as_diag = False
+        try:
+            _assert_clang_site_rejected(
+                c_bad_call,
+                st_diff,
+                "RecalcGalacticDistanceMatrix",
+                expected_call_line=st_call_ln,
+                expected_diag_lines=[st_mut_ln],
+                expected_reason_any=("module base field mutated to non-base value",),
+                expected_status="failed",
+            )
+        except Phase15TestFailure:
+            caught_call_as_diag = True
+        if not caught_call_as_diag:
+            fail(
+                "Suite 10.5b: _assert_clang_site_rejected falsely passed when call_line was corrupted to diagnostic_line!"
+            )
+
+        # (c) Unrelated diagnostic reason on the exact right lines MUST fail!
+        c_bad_reason = copy.deepcopy(st_clang)
+        d_bad_reason = copy.deepcopy(st_diff)
+        wrong_msg = (
+            f"mt/src/opt_distmatrix.cpp:{st_mut_ln}: detour 'RecalcGalacticDistanceMatrix' "
+            "passed length 5 != expected signature array length 12B"
+        )
+        for s_obj in c_bad_reason["hook_patch_sites"]:
+            if s_obj.get("site_name") == "RecalcGalacticDistanceMatrix":
+                s_obj["diagnostic"] = wrong_msg
+        for d_obj in d_bad_reason["hook_patch_reconciliation"]["discrepancies"]:
+            if d_obj.get("site_name") == "RecalcGalacticDistanceMatrix":
+                d_obj["explanation"] = wrong_msg
+                if isinstance(d_obj.get("actual_value"), dict):
+                    d_obj["actual_value"]["diagnostic"] = wrong_msg
+        caught_wrong_reason = False
+        try:
+            _assert_clang_site_rejected(
+                c_bad_reason,
+                d_bad_reason,
+                "RecalcGalacticDistanceMatrix",
+                expected_call_line=st_call_ln,
+                expected_diag_lines=[st_mut_ln],
+                expected_reason_any=("module base field mutated to non-base value",),
+                expected_status="failed",
+            )
+        except Phase15TestFailure:
+            caught_wrong_reason = True
+        if not caught_wrong_reason:
+            fail(
+                "Suite 10.5c: _assert_clang_site_rejected falsely passed on an unrelated diagnostic failure reason!"
+            )
+
+        # (d) Mismatched `reconciliation_diff.json` discrepancy location line MUST fail!
+        d_bad_loc = copy.deepcopy(st_diff)
+        for d_obj in d_bad_loc["hook_patch_reconciliation"]["discrepancies"]:
+            if d_obj.get("site_name") == "RecalcGalacticDistanceMatrix":
+                d_obj["location"] = str(d_obj["location"]).replace(f":{st_mut_ln}", f":{st_call_ln}")
+        caught_bad_diff_loc = False
+        try:
+            _assert_clang_site_rejected(
+                st_clang,
+                d_bad_loc,
+                "RecalcGalacticDistanceMatrix",
+                expected_call_line=st_call_ln,
+                expected_diag_lines=[st_mut_ln],
+                expected_reason_any=("module base field mutated to non-base value",),
+                expected_status="failed",
+            )
+        except Phase15TestFailure:
+            caught_bad_diff_loc = True
+        if not caught_bad_diff_loc:
+            fail(
+                "Suite 10.5d: _assert_clang_site_rejected falsely passed when reconciliation_diff location dropped diagnostic_line!"
+            )
+
     print(
-        "  [PASS] Full 27-scenario matrix (18/18 bad, 9/9 good, 27/27 authentic EMA), 12 PopMod local-ref/memptr cases, 19 Win64 variants, and negative EMA-strip checks verified."
+        "  [PASS] Full 27-scenario matrix (18/18 bad, 9/9 good, 27/27 authentic EMA), 19 PopMod local-ref/memptr cases, 19 Win64 variants, negative EMA-strip checks, and 4 strict line/reason self-tests verified."
     )
 
 
