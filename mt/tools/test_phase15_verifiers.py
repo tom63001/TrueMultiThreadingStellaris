@@ -2274,8 +2274,313 @@ def test_p15_recheck_address_alias_base_and_protected_dirs(
                         f"Suite 9.4 ({p_label}, {cc_mode}): protected --out-dir overwrote or created files: {changed}"
                     )
 
+        # --------------------------------------------------------------------
+        # 9.5 Base-Field Reference, Pointer, Lambda, Helper-Param, Struct-Copy
+        #     & Aggregate-Init Poisoning Matrix (+ Positive Controls)
+        # --------------------------------------------------------------------
+        def _build_popmod_ctx_variant_src(
+            helper_stmts: str,
+            outer_setup: str = "",
+            extra_file_decls: str = "",
+            use_helper_fn: bool = False,
+        ) -> str:
+            file_blk = f"{extra_file_decls}\n" if extra_file_decls else ""
+            outer_blk = f"{outer_setup}\n" if outer_setup else ""
+            if use_helper_fn:
+                return (
+                    arm_sigs_hdr
+                    + "constexpr uintptr_t kRvaDirectLookup = 0x00330000u;\n"
+                    + "constexpr uintptr_t kRvaReader0      = 0x00330400u;\n"
+                    + "constexpr uintptr_t kRvaReader1      = 0x00330800u;\n"
+                    + "struct ReaderSpec { const char* name; uintptr_t rva; const uint8_t* sig; };\n"
+                    + file_blk
+                    + "static bool install_with_const_ctx(\n"
+                    + "    const MacContext& c, const char* hname, uintptr_t rva,\n"
+                    + "    const uint8_t sig[12], void* detour, void** out_orig) {\n"
+                    + f"{helper_stmts}\n"
+                    + "    return c.install_detour(hname, target, sig, detour, out_orig);\n"
+                    + "}\n"
+                    + "void init_mac_pm(const MacContext& ctx, void* fn, void** orig) {\n"
+                    + outer_blk
+                    + '    install_with_const_ctx(bad_ctx, "MacPm_DirectLookup", kRvaDirectLookup, kArmSigA, fn, orig); // MARK:PM_DIRECT\n'
+                    + "    const ReaderSpec kReaders[2] = {\n"
+                    + '        {"MacPm_Reader0", kRvaReader0, kArmSigA},\n'
+                    + '        {"MacPm_Reader1", kRvaReader1, kArmSigB},\n'
+                    + "    };\n"
+                    + "    for (const ReaderSpec& rs : kReaders) {\n"
+                    + "        install_with_const_ctx(bad_ctx, rs.name, rs.rva, rs.sig, fn, orig); // MARK:PM_LOOP\n"
+                    + "    }\n"
+                    + "}\n}\n"
+                )
+            return (
+                arm_sigs_hdr
+                + "constexpr uintptr_t kRvaDirectLookup = 0x00330000u;\n"
+                + "constexpr uintptr_t kRvaReader0      = 0x00330400u;\n"
+                + "constexpr uintptr_t kRvaReader1      = 0x00330800u;\n"
+                + "struct ReaderSpec { const char* name; uintptr_t rva; const uint8_t* sig; };\n"
+                + file_blk
+                + "void init_mac_pm(const MacContext& ctx, void* fn, void** orig) {\n"
+                + outer_blk
+                + "    auto try_hook = [&](const char* hname, uintptr_t rva, const uint8_t sig[12], void* detour, void** out_orig) {\n"
+                + f"{helper_stmts}\n"
+                + "        return ctx.install_detour(hname, target, sig, detour, out_orig);\n"
+                + "    };\n"
+                + '    try_hook("MacPm_DirectLookup", kRvaDirectLookup, kArmSigA, fn, orig); // MARK:PM_DIRECT\n'
+                + "    const ReaderSpec kReaders[2] = {\n"
+                + '        {"MacPm_Reader0", kRvaReader0, kArmSigA},\n'
+                + '        {"MacPm_Reader1", kRvaReader1, kArmSigB},\n'
+                + "    };\n"
+                + "    for (const ReaderSpec& rs : kReaders) {\n"
+                + "        try_hook(rs.name, rs.rva, rs.sig, fn, orig); // MARK:PM_LOOP\n"
+                + "    }\n"
+                + "}\n}\n"
+            )
+
+        base_ref_positive_cases: List[Tuple[str, str, str, str]] = [
+            (
+                "pm_base_pos_local_ctx_unmodified",
+                "        MacContext local_ctx = ctx;\n"
+                "        const uintptr_t target = local_ctx.exe_base + rva;",
+                "",
+                "",
+            ),
+            (
+                "pm_base_pos_const_ref_to_base_field",
+                "        const uintptr_t target = clean_bref + rva;",
+                "    MacContext local_ctx = ctx;\n"
+                "    const uintptr_t& clean_bref = local_ctx.exe_base;",
+                "",
+            ),
+            (
+                "pm_base_pos_nonbase_field_escape",
+                "        const uintptr_t target = g_aux.exe_base + rva;",
+                "    g_aux.exe_base = ctx.exe_base;\n"
+                "    void*& r_orig = g_aux.orig_slot;\n"
+                "    r_orig = orig;\n"
+                "    reset_orig_slot(&g_aux.orig_slot);",
+                "struct PmAuxGlobal { uintptr_t exe_base; void* orig_slot; } g_aux;\n"
+                "static inline void reset_orig_slot(void** p) { if (p) *p = nullptr; }",
+            ),
+        ]
+
+        for bpos_label, bpos_helper, bpos_outer, bpos_decls in base_ref_positive_cases:
+            ws_bpos = HermeticWorkspace(tmp_p / bpos_label, extractor_exe, resource_dir)
+            bpos_src = _build_popmod_ctx_variant_src(bpos_helper, bpos_outer, bpos_decls)
+            f_bpos = ws_bpos.write_source("macos/opt_mac_popmod.cpp", bpos_src)
+            ws_bpos.write_census_baseline()
+            cc_bpos = ws_bpos.write_compile_commands([f_bpos], target_triple="arm64-apple-macosx14.0.0")
+            out_bpos = tmp_p / f"out_{bpos_label}"
+            proc_bpos, diff_bpos = ws_bpos.run_reconciler(
+                cc_bpos,
+                out_bpos,
+                platform="macos-arm64",
+                targets="macos_arm64_v462_9281",
+                min_site_floor=3,
+            )
+            clang_bpos = _read_clang_report(out_bpos)
+            _assert_clean_tu_parse(clang_bpos, diff_bpos, bpos_label)
+            if proc_bpos.returncode != 0 or diff_bpos.get("overall_status") != "passed":
+                fail(
+                    f"Suite 9.5 ({bpos_label}) positive control expected 3/3 pass, failed (rc={proc_bpos.returncode}):\n"
+                    f"{proc_bpos.stdout}\n{proc_bpos.stderr}\n{json.dumps(diff_bpos, indent=2)}"
+                )
+            t_bpos = diff_bpos["hook_patch_reconciliation"]["per_target"]["macos_arm64_v462_9281"]
+            if t_bpos.get("matched_count") != 3 or t_bpos.get("clang_verified") != 3:
+                fail(f"Suite 9.5 ({bpos_label}) expected 3/3 matched & clang_verified, got: {t_bpos}")
+
+        # Negative matrix covering all 6 base-field reference/pointer/lambda/helper-param/copy/aggregate-init classes:
+        #   (label, helper_stmts, outer_setup, extra_file_decls, use_helper_fn)
+        base_ref_negative_cases: List[Tuple[str, str, str, str, bool]] = [
+            # Variant 1: Direct & chained reference to base field + reading back via base_ref
+            (
+                "pm_base_neg_v1a_ref_field_compound",
+                "        MacContext local_ctx = ctx;\n"
+                "        uintptr_t& rb = local_ctx.exe_base;\n"
+                "        rb += 4u; // MARK:BASE_MUT\n"
+                "        const uintptr_t target = local_ctx.exe_base + rva;",
+                "",
+                "",
+                False,
+            ),
+            (
+                "pm_base_neg_v1b_chained_ctx_ref_field",
+                "        MacContext local_ctx = ctx;\n"
+                "        auto& rc = local_ctx;\n"
+                "        uintptr_t& rb = rc.exe_base;\n"
+                "        rb = rc.exe_base + 4u; // MARK:BASE_MUT\n"
+                "        const uintptr_t target = local_ctx.exe_base + rva;",
+                "",
+                "",
+                False,
+            ),
+            (
+                "pm_base_neg_v1c_read_via_base_ref_after_mut",
+                "        MacContext local_ctx = ctx;\n"
+                "        uintptr_t& base_ref = local_ctx.exe_base;\n"
+                "        local_ctx.exe_base += 4u; // MARK:BASE_MUT\n"
+                "        const uintptr_t target = base_ref + rva;",
+                "",
+                "",
+                False,
+            ),
+            # Variant 2: Pointer to base field & non-const call escapes (field ptr + whole ctx ref)
+            (
+                "pm_base_neg_v2a_ptr_field_compound",
+                "        MacContext local_ctx = ctx;\n"
+                "        uintptr_t* pb = &local_ctx.exe_base;\n"
+                "        *pb += 4u; // MARK:BASE_MUT\n"
+                "        const uintptr_t target = local_ctx.exe_base + rva;",
+                "",
+                "",
+                False,
+            ),
+            (
+                "pm_base_neg_v2b_escape_base_field_ptr",
+                "        MacContext local_ctx = ctx;\n"
+                "        ext_tweak_base_ptr(&local_ctx.exe_base); // MARK:BASE_MUT\n"
+                "        const uintptr_t target = local_ctx.exe_base + rva;",
+                "",
+                "extern void ext_tweak_base_ptr(uintptr_t* p);",
+                False,
+            ),
+            (
+                "pm_base_neg_v2c_escape_whole_ctx_ref",
+                "        MacContext local_ctx = ctx;\n"
+                "        ext_mutate_ctx(local_ctx); // MARK:BASE_MUT\n"
+                "        const uintptr_t target = local_ctx.exe_base + rva;",
+                "",
+                "extern void ext_mutate_ctx(MacContext& c);",
+                False,
+            ),
+            # Variant 3: Enclosing-scope reference/pointer mutated outside & read inside inner `[&]` lambda
+            (
+                "pm_base_neg_v3a_outer_ctx_ref_in_lambda",
+                "        const uintptr_t target = ref_ctx.exe_base + rva;",
+                "    MacContext local_ctx = ctx;\n"
+                "    MacContext& ref_ctx = local_ctx;\n"
+                "    uintptr_t& rb = ref_ctx.exe_base;\n"
+                "    rb += 4u; // MARK:BASE_MUT",
+                "",
+                False,
+            ),
+            (
+                "pm_base_neg_v3b_outer_base_ref_in_lambda",
+                "        const uintptr_t target = outer_bref + rva;",
+                "    MacContext local_ctx = ctx;\n"
+                "    uintptr_t& outer_bref = local_ctx.exe_base;\n"
+                "    outer_bref += 4u; // MARK:BASE_MUT",
+                "",
+                False,
+            ),
+            # Variant 4: 0-arg `[&]` capturing lambda & immediately-invoked `[&](){...}()` mutating base field
+            (
+                "pm_base_neg_v4a_iife_lambda_mut",
+                "        MacContext local_ctx = ctx;\n"
+                "        [&]() { local_ctx.exe_base += 4u; }(); // MARK:BASE_MUT\n"
+                "        const uintptr_t target = local_ctx.exe_base + rva;",
+                "",
+                "",
+                False,
+            ),
+            (
+                "pm_base_neg_v4b_named_lambda_via_ref",
+                "        MacContext local_ctx = ctx;\n"
+                "        uintptr_t& rb = local_ctx.exe_base;\n"
+                "        auto tweak = [&]() {\n"
+                "            rb += 4u; // MARK:BASE_MUT\n"
+                "        };\n"
+                "        tweak();\n"
+                "        const uintptr_t target = local_ctx.exe_base + rva;",
+                "",
+                "",
+                False,
+            ),
+            # Variant 5: Struct copy constructor & copy assignment propagation of PoisonedBaseObjs
+            (
+                "pm_base_neg_v5a_struct_copy_poison",
+                "        MacContext c1 = ctx;\n"
+                "        uintptr_t& rb = c1.exe_base;\n"
+                "        rb += 4u; // MARK:BASE_MUT\n"
+                "        MacContext c2 = c1;\n"
+                "        const uintptr_t target = c2.exe_base + rva;",
+                "",
+                "",
+                False,
+            ),
+            (
+                "pm_base_neg_v5b_struct_assign_poison",
+                "        MacContext c1 = ctx;\n"
+                "        uintptr_t& rb = c1.exe_base;\n"
+                "        rb += 4u; // MARK:BASE_MUT\n"
+                "        MacContext c2 = ctx;\n"
+                "        c2 = c1;\n"
+                "        const uintptr_t target = c2.exe_base + rva;",
+                "",
+                "",
+                False,
+            ),
+            # Variant 6: Aggregate init with displaced base & helper receiving poisoned `const MacContext&`
+            (
+                "pm_base_neg_v6a_aggregate_init_disp",
+                "        MacContext c2{ ctx.exe_base + 4u, ctx.install_detour, ctx.apply_patch }; // MARK:BASE_MUT\n"
+                "        const uintptr_t target = c2.exe_base + rva;",
+                "",
+                "",
+                False,
+            ),
+            (
+                "pm_base_neg_v6b_helper_const_ref_poisoned_arg",
+                "    const uintptr_t target = c.exe_base + rva;",
+                "    MacContext bad_ctx = ctx;\n"
+                "    uintptr_t& rb = bad_ctx.exe_base;\n"
+                "    rb += 4u; // MARK:BASE_MUT",
+                "",
+                True,
+            ),
+        ]
+
+        for bneg_label, bneg_helper, bneg_outer, bneg_decls, bneg_use_fn in base_ref_negative_cases:
+            ws_bneg = HermeticWorkspace(tmp_p / bneg_label, extractor_exe, resource_dir)
+            bneg_src = _build_popmod_ctx_variant_src(
+                bneg_helper, bneg_outer, bneg_decls, use_helper_fn=bneg_use_fn
+            )
+            f_bneg = ws_bneg.write_source("macos/opt_mac_popmod.cpp", bneg_src)
+            ws_bneg.write_census_baseline()
+            cc_bneg = ws_bneg.write_compile_commands([f_bneg], target_triple="arm64-apple-macosx14.0.0")
+            out_bneg = tmp_p / f"out_{bneg_label}"
+            proc_bneg, diff_bneg = ws_bneg.run_reconciler(
+                cc_bneg,
+                out_bneg,
+                platform="macos-arm64",
+                targets="macos_arm64_v462_9281",
+                min_site_floor=3,
+            )
+            clang_bneg = _read_clang_report(out_bneg)
+            _assert_clean_tu_parse(clang_bneg, diff_bneg, bneg_label)
+            if proc_bneg.returncode == 0 or diff_bneg.get("overall_status") != "failed":
+                fail(f"Suite 9.5 ({bneg_label}) unexpectedly passed reconciler!")
+            t_bneg = diff_bneg["hook_patch_reconciliation"]["per_target"]["macos_arm64_v462_9281"]
+            if t_bneg.get("clang_verified") != 0:
+                fail(f"Suite 9.5 ({bneg_label}) expected clang_verified == 0, got: {t_bneg}")
+
+            ln_bmut = find_marker_line(bneg_src, "MARK:BASE_MUT")
+            ln_bdirect = find_marker_line(bneg_src, "MARK:PM_DIRECT")
+            ln_bloop = find_marker_line(bneg_src, "MARK:PM_LOOP")
+            for sname, call_ln in (
+                ("MacPm_DirectLookup", ln_bdirect),
+                ("MacPm_Reader0", ln_bloop),
+                ("MacPm_Reader1", ln_bloop),
+            ):
+                _assert_clang_site_rejected(
+                    clang_bneg,
+                    diff_bneg,
+                    sname,
+                    [ln_bmut, call_ln],
+                    require_failed=True,
+                )
+
     print(
-        "  [PASS] PopMod 3-site matrix (11 cases), indirect copy ref/ptr mutations, Win64 opt_distmatrix ref/ptr, and protected --out-dir guard verified."
+        "  [PASS] PopMod 3-site matrix (11 cases), indirect copy ref/ptr mutations, Win64 opt_distmatrix ref/ptr, protected --out-dir guard, and 17 base-field ref/ptr/lambda/copy/init cases verified."
     )
 
 
