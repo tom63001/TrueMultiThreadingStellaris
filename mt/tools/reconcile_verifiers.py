@@ -1055,11 +1055,26 @@ def run_clang_extractor(
     return proc.returncode, doc, proc.stdout or "", proc.stderr or ""
 
 
-def _extract_layout_field_tag(item: Dict[str, Any]) -> Tuple[str, Optional[str]]:
-    """
-    Identify `(layout_cpp_name, field_semantic_name)` from a `sdk_layout_usages` entry.
-    Handles `CPdxArrayHeaderLayout::kDataOffset`, `kDataSize`, `kDataCanRead`, `field="data"`, etc.
-    """
+_RECORD_META_CONSTS_LOWER: Set[str] = {
+    "minreadable",
+    "minreadablesize",
+    "knownexact",
+    "knownexactsize",
+    "hasknownexact",
+    "hasknownexactsize",
+    "alignment",
+}
+
+
+def _module_rel_cpp_for_target(target_id: str, mod_name: str) -> str:
+    if target_id == "macos_arm64_v462_9281":
+        return f"mt/src/macos/{mod_name}.cpp"
+    if target_id == "win64_v314_b9c5":
+        return f"mt/src/v314/{mod_name}.cpp"
+    return f"mt/src/{mod_name}.cpp"
+
+
+def _extract_layout_base_cpp(item: Dict[str, Any]) -> Tuple[str, str]:
     joined = " ".join(
         str(item.get(k) or "")
         for k in (
@@ -1088,7 +1103,11 @@ def _extract_layout_field_tag(item: Dict[str, Any]) -> Tuple[str, Optional[str]]
         or item.get("record_cpp_name")
         or item.get("layout")
         or ""
-    )
+    ).strip()
+    if not layout_name:
+        sem_raw = str(item.get("semantic_id") or "").strip()
+        if "." in sem_raw:
+            layout_name = sem_raw.rsplit(".", 1)[-1]
     if not layout_name:
         m_lay = re.search(r"\b([A-Za-z_][A-Za-z0-9_]*Layout)\b", joined)
         if m_lay:
@@ -1097,17 +1116,58 @@ def _extract_layout_field_tag(item: Dict[str, Any]) -> Tuple[str, Optional[str]]
         base_cpp = layout_name[: -len("Layout")]
     else:
         base_cpp = layout_name
+    return base_cpp, joined
 
-    raw_field = str(item.get("field") or item.get("field_name") or "").strip().lower()
-    if raw_field in ("data", "capacity", "size"):
+
+def _extract_layout_field_tag(
+    item: Dict[str, Any],
+    rec_spec: Optional[validate_abi.RecordSpec] = None,
+) -> Tuple[str, Optional[str]]:
+    """
+    Identify `(layout_cpp_name, field_semantic_name)` from a `sdk_layout_usages` entry.
+    Handles `CPdxArrayHeaderLayout::kDataOffset`, multi-word snake_case generated fields,
+    and preserves unknown field names verbatim so consumer contract reconciliation fails closed.
+    """
+    base_cpp, joined = _extract_layout_base_cpp(item)
+
+    exact_names: Set[str] = set()
+    lower_to_canonical: Dict[str, str] = {}
+    member_to_canonical: Dict[str, str] = {}
+    if rec_spec is not None:
+        for fld in rec_spec.fields:
+            exact_names.add(fld.name)
+            lower_to_canonical[fld.name.lower()] = fld.name
+            lower_to_canonical[fld.pascal_name.lower()] = fld.name
+            for suffix in ("Offset", "Size", "CanRead", "CanWrite", ""):
+                member_to_canonical[f"k{fld.pascal_name}{suffix}"] = fld.name
+
+    raw_field = str(item.get("field") or item.get("field_name") or "").strip()
+    if raw_field:
+        if rec_spec is not None:
+            if raw_field in exact_names:
+                return base_cpp, raw_field
+            if raw_field.lower() in lower_to_canonical:
+                return base_cpp, lower_to_canonical[raw_field.lower()]
+            return base_cpp, raw_field
+        if raw_field.lower() in ("data", "capacity", "size"):
+            return base_cpp, raw_field.lower()
         return base_cpp, raw_field
 
-    if re.search(r"\bkData(?:Offset|Size|CanRead|CanWrite)?\b", joined):
-        return base_cpp, "data"
-    if re.search(r"\bkCapacity(?:Offset|Size|CanRead|CanWrite)?\b", joined):
-        return base_cpp, "capacity"
-    if re.search(r"\bkSize(?:Offset|Size|CanRead|CanWrite)?\b", joined):
-        return base_cpp, "size"
+    raw_member = str(item.get("member_name") or item.get("member") or item.get("constant_name") or "").strip()
+    if rec_spec is not None and raw_member in member_to_canonical:
+        return base_cpp, member_to_canonical[raw_member]
+
+    for m_const in re.finditer(r"\bk([A-Z][A-Za-z0-9]*?)(?:Offset|Size|CanRead|CanWrite)?\b", joined):
+        stem = m_const.group(1)
+        stem_low = stem.lower()
+        if stem_low in _RECORD_META_CONSTS_LOWER:
+            continue
+        if rec_spec is not None and stem_low in lower_to_canonical:
+            return base_cpp, lower_to_canonical[stem_low]
+        if stem_low in ("data", "capacity", "size"):
+            return base_cpp, stem_low
+        if stem_low:
+            return base_cpp, stem_low
     return base_cpp, None
 
 
@@ -1406,6 +1466,11 @@ def execute_reconciliation(args: argparse.Namespace) -> int:
             verified_layouts = [r.semantic_id for r in rec_vals if r.status == "verified"]
             consumers_map = {r.semantic_id: list(r.consumers) for r in rec_vals}
             cand_consumers_map = {r.semantic_id: list(r.candidate_consumers) for r in rec_vals}
+            contracts_map = {
+                r.semantic_id: {m: cs.to_dict() for m, cs in sorted(r.consumer_contracts.items())}
+                for r in rec_vals
+                if r.consumer_contracts
+            }
             abi_manifest_summary[tid] = {
                 "target_id": tid,
                 "platform": tspec.platform,
@@ -1414,6 +1479,7 @@ def execute_reconciliation(args: argparse.Namespace) -> int:
                 "build_tag": tspec.build_tag,
                 "verified_layout_records": verified_layouts,
                 "consumers_by_record": consumers_map,
+                "consumer_contracts_by_record": contracts_map,
                 "candidate_consumers_by_record": cand_consumers_map,
             }
     except validate_abi.AbiValidationError as exc:
@@ -2086,50 +2152,73 @@ def execute_reconciliation(args: argparse.Namespace) -> int:
             }
         )
 
+    known_records_by_tid_cpp: Dict[Tuple[str, str], validate_abi.RecordSpec] = {}
+    if abi_db is not None:
+        for k_tid, k_tspec in abi_db.targets.items():
+            k_recs = list(k_tspec.records.values()) if isinstance(k_tspec.records, dict) else list(k_tspec.records)
+            for k_rec in k_recs:
+                known_records_by_tid_cpp[(k_tid, k_rec.cpp_name)] = k_rec
+
     raw_layout_usages = clang_raw_doc.get("sdk_layout_usages")
     layout_usages = [u for u in (raw_layout_usages if isinstance(raw_layout_usages, list) else []) if isinstance(u, dict)]
     usages_by_layout_mod_fields: Dict[Tuple[str, str], Dict[str, Set[str]]] = defaultdict(lambda: defaultdict(set))
+    usages_by_layout_mod_fn_fields: Dict[Tuple[str, str, str], Dict[str, Set[str]]] = defaultdict(
+        lambda: defaultdict(set)
+    )
+    first_mod_usage_loc: Dict[Tuple[str, str, str], str] = {}
+    first_fn_usage_loc: Dict[Tuple[str, str, str, str], str] = {}
     verified_layout_consumers_seen: Set[str] = set()
 
     for u in layout_usages:
         u_file = to_repo_rel_posix(str(u.get("file") or ""), repo_root)
-        u_tid = str(u.get("target_id") or infer_target_from_rel_file(u_file)).strip()
+        u_line = int(u.get("line") or 1) if isinstance(u.get("line"), int) and not isinstance(u.get("line"), bool) else 1
+        u_tid = str(u.get("layout_target_id") or u.get("target_id") or infer_target_from_rel_file(u_file)).strip()
         u_mod = normalize_module_stem(str(u.get("module") or ""), u_file)
-        base_cpp, fld_tag = _extract_layout_field_tag(u)
+        u_fn = str(u.get("function") or "<file>").strip() or "<file>"
+        prelim_cpp, _ = _extract_layout_base_cpp(u)
+        known_rec = known_records_by_tid_cpp.get((u_tid, prelim_cpp))
+        base_cpp, fld_tag = _extract_layout_field_tag(u, known_rec)
         if base_cpp:
             verified_layout_consumers_seen.add(f"{u_tid}:{u_mod}:{base_cpp}")
+            first_mod_usage_loc.setdefault((u_tid, base_cpp, u_mod), f"{u_file}:{u_line}")
+            first_fn_usage_loc.setdefault((u_tid, base_cpp, u_mod, u_fn), f"{u_file}:{u_line}")
+            usages_by_layout_mod_fields[(u_tid, base_cpp)].setdefault(u_mod, set())
+            usages_by_layout_mod_fn_fields[(u_tid, base_cpp, u_mod)].setdefault(u_fn, set())
             if fld_tag:
                 usages_by_layout_mod_fields[(u_tid, base_cpp)][u_mod].add(fld_tag)
-            else:
-                usages_by_layout_mod_fields[(u_tid, base_cpp)].setdefault(u_mod, set())
+                usages_by_layout_mod_fn_fields[(u_tid, base_cpp, u_mod)][u_fn].add(fld_tag)
 
-    if abi_db is not None and "win64_v462_9281" in active_targets:
-        v462_spec = abi_db.targets.get("win64_v462_9281")
-        has_v462_tu = any(
-            rel.startswith("mt/src/") and not rel.startswith(("mt/src/v314/", "mt/src/macos/"))
-            for rel in analyzed_tu_by_rel
-        )
-        if v462_spec is None:
-            abi_discrepancies.append(
-                {
-                    "category": "abi_missing_target",
-                    "target_id": "win64_v462_9281",
-                    "module": "mt/abi",
-                    "site_name": "win64_v462_9281",
-                    "kind": "abi",
-                    "location": "mt/abi/win64/v462_9281/target.json:1",
-                    "actual_value": "missing",
-                    "expected_value": "win64_v462_9281 TargetSpec",
-                    "evidence_basis": "validate_abi",
-                    "disposition": "blocking_failure",
-                    "explanation": "ABI manifest database is missing required target win64_v462_9281.",
-                }
+    if abi_db is not None:
+        if "win64_v462_9281" in active_targets:
+            v462_spec = abi_db.targets.get("win64_v462_9281")
+            has_v462_tu = any(
+                rel.startswith("mt/src/") and not rel.startswith(("mt/src/v314/", "mt/src/macos/"))
+                for rel in analyzed_tu_by_rel
             )
-        else:
-            v462_recs = list(v462_spec.records.values()) if isinstance(v462_spec.records, dict) else list(v462_spec.records)
-            pdx_rec = next((r for r in v462_recs if r.semantic_id == "clausewitz.CPdxArrayHeader"), None)
-            if pdx_rec is None or pdx_rec.status != "verified":
-                if has_v462_tu:
+            if v462_spec is None:
+                abi_discrepancies.append(
+                    {
+                        "category": "abi_missing_target",
+                        "target_id": "win64_v462_9281",
+                        "module": "mt/abi",
+                        "site_name": "win64_v462_9281",
+                        "kind": "abi",
+                        "location": "mt/abi/win64/v462_9281/target.json:1",
+                        "actual_value": "missing",
+                        "expected_value": "win64_v462_9281 TargetSpec",
+                        "evidence_basis": "validate_abi",
+                        "disposition": "blocking_failure",
+                        "explanation": "ABI manifest database is missing required target win64_v462_9281.",
+                    }
+                )
+            else:
+                v462_recs = (
+                    list(v462_spec.records.values())
+                    if isinstance(v462_spec.records, dict)
+                    else list(v462_spec.records)
+                )
+                pdx_rec = next((r for r in v462_recs if r.semantic_id == "clausewitz.CPdxArrayHeader"), None)
+                if (pdx_rec is None or pdx_rec.status != "verified") and has_v462_tu:
                     abi_discrepancies.append(
                         {
                             "category": "abi_missing_record",
@@ -2145,106 +2234,183 @@ def execute_reconciliation(args: argparse.Namespace) -> int:
                             "explanation": "win64_v462_9281 must declare verified clausewitz.CPdxArrayHeader.",
                         }
                     )
-            else:
-                mod_fields_map = usages_by_layout_mod_fields.get(("win64_v462_9281", pdx_rec.cpp_name), {})
-                declared_consumers = set(pdx_rec.consumers)
-                candidate_consumers = set(pdx_rec.candidate_consumers)
-                expected_fields = {f.name for f in pdx_rec.fields}
-                analyzed_consumers = [
-                    c for c in sorted(declared_consumers) if f"mt/src/{c}.cpp" in analyzed_tu_by_rel
-                ]
 
-                if analyzed_consumers:
-                    union_used_fields: Set[str] = set()
+        for tid in active_targets:
+            tspec = abi_db.targets.get(tid)
+            if tspec is None:
+                continue
+            t_recs = (
+                [tspec.records[k] for k in sorted(tspec.records.keys())]
+                if isinstance(tspec.records, dict)
+                else sorted(tspec.records, key=lambda r: r.semantic_id)
+            )
+            for rec in t_recs:
+                mod_fields_map = usages_by_layout_mod_fields.get((tid, rec.cpp_name), {})
+                declared_consumers = set(rec.consumers) if rec.status == "verified" else set()
+                candidate_consumers = set(rec.candidate_consumers)
+                expected_fields = {f.name for f in rec.fields}
+                contracts_by_consumer = getattr(rec, "consumer_contracts", None) or {}
+
+                if rec.status == "verified":
+                    analyzed_consumers = [
+                        c
+                        for c in sorted(declared_consumers)
+                        if _module_rel_cpp_for_target(tid, c) in analyzed_tu_by_rel
+                    ]
                     for req_consumer in analyzed_consumers:
+                        mod_rel_cpp = _module_rel_cpp_for_target(tid, req_consumer)
+                        mod_loc = first_mod_usage_loc.get((tid, rec.cpp_name, req_consumer), f"{mod_rel_cpp}:1")
+                        c_contract = contracts_by_consumer.get(req_consumer)
+                        req_fields = (
+                            set(c_contract.required_fields) if c_contract is not None else set(expected_fields)
+                        )
                         used_fields = mod_fields_map.get(req_consumer, set())
-                        union_used_fields |= used_fields
+                        missing_fields = sorted(req_fields - used_fields)
                         unknown_fields = sorted(used_fields - expected_fields)
-                        if req_consumer not in mod_fields_map or not used_fields or unknown_fields:
+
+                        if req_consumer not in mod_fields_map or not used_fields or missing_fields or unknown_fields:
                             abi_discrepancies.append(
                                 {
                                     "category": "abi_consumer_field_mismatch",
-                                    "target_id": "win64_v462_9281",
+                                    "target_id": tid,
                                     "module": req_consumer,
-                                    "site_name": "clausewitz.CPdxArrayHeader",
+                                    "site_name": rec.semantic_id,
                                     "kind": "abi_layout",
-                                    "location": f"mt/src/{req_consumer}.cpp:1",
-                                    "actual_value": {"used_fields": sorted(used_fields)},
-                                    "expected_value": {"non_empty_subset_of": sorted(expected_fields)},
+                                    "location": mod_loc,
+                                    "missing_fields": missing_fields,
+                                    "actual_value": {
+                                        "used_fields": sorted(used_fields),
+                                        "missing_fields": missing_fields,
+                                        "unknown_fields": unknown_fields,
+                                    },
+                                    "expected_value": {
+                                        "required_fields": sorted(req_fields),
+                                    },
                                     "evidence_basis": "clang_ast_sdk_layout_usages",
                                     "disposition": "blocking_failure",
                                     "explanation": (
-                                        f"Declared consumer '{req_consumer}' did not consume valid "
-                                        f"CPdxArrayHeaderLayout fields (used={sorted(used_fields)}, "
-                                        f"unknown={unknown_fields})."
+                                        f"Declared consumer '{req_consumer}' failed field contract for "
+                                        f"{rec.cpp_name}Layout ({rec.semantic_id}): "
+                                        f"used={sorted(used_fields)}, required={sorted(req_fields)}, "
+                                        f"missing={missing_fields}, unknown={unknown_fields}."
                                     ),
                                 }
                             )
-                    if len(analyzed_consumers) == len(declared_consumers):
-                        unreferenced_fields = sorted(expected_fields - union_used_fields)
-                        if unreferenced_fields:
-                            abi_discrepancies.append(
-                                {
-                                    "category": "abi_consumer_field_mismatch",
-                                    "target_id": "win64_v462_9281",
-                                    "module": ",".join(analyzed_consumers),
-                                    "site_name": "clausewitz.CPdxArrayHeader",
-                                    "kind": "abi_layout",
-                                    "location": "mt/abi/win64/v462_9281/layouts/containers.json:1",
-                                    "actual_value": {"union_used_fields": sorted(union_used_fields)},
-                                    "expected_value": {"required_fields": sorted(expected_fields)},
-                                    "evidence_basis": "clang_ast_sdk_layout_usages",
-                                    "disposition": "blocking_failure",
-                                    "explanation": (
-                                        "Declared CPdxArrayHeaderLayout fields were unreferenced across all "
-                                        f"declared consumers {analyzed_consumers}: missing {unreferenced_fields}."
-                                    ),
-                                }
-                            )
+
+                        if c_contract is not None and c_contract.functions:
+                            mod_fn_map = usages_by_layout_mod_fn_fields.get((tid, rec.cpp_name, req_consumer), {})
+                            for req_fn, fn_req_tuple in c_contract.functions.items():
+                                fn_req_set = set(fn_req_tuple)
+                                fn_used_fields = mod_fn_map.get(req_fn, set())
+                                fn_missing = sorted(fn_req_set - fn_used_fields)
+                                fn_unknown = sorted(fn_used_fields - expected_fields)
+                                if req_fn not in mod_fn_map or fn_missing or fn_unknown:
+                                    fn_loc = first_fn_usage_loc.get(
+                                        (tid, rec.cpp_name, req_consumer, req_fn), f"{mod_rel_cpp}:1"
+                                    )
+                                    abi_discrepancies.append(
+                                        {
+                                            "category": "abi_consumer_field_mismatch",
+                                            "target_id": tid,
+                                            "module": req_consumer,
+                                            "function": req_fn,
+                                            "site_name": f"{rec.semantic_id}:{req_fn}",
+                                            "kind": "abi_layout_function",
+                                            "location": fn_loc,
+                                            "missing_fields": fn_missing,
+                                            "actual_value": {
+                                                "function": req_fn,
+                                                "used_fields": sorted(fn_used_fields),
+                                                "missing_fields": fn_missing,
+                                                "unknown_fields": fn_unknown,
+                                            },
+                                            "expected_value": {
+                                                "function": req_fn,
+                                                "required_fields": sorted(fn_req_set),
+                                            },
+                                            "evidence_basis": "clang_ast_sdk_layout_usages",
+                                            "disposition": "blocking_failure",
+                                            "explanation": (
+                                                f"Declared consumer '{req_consumer}' function '{req_fn}' failed "
+                                                f"field contract for {rec.cpp_name}Layout ({rec.semantic_id}): "
+                                                f"used={sorted(fn_used_fields)}, required={sorted(fn_req_set)}, "
+                                                f"missing={fn_missing}, unknown={fn_unknown}."
+                                            ),
+                                        }
+                                    )
 
                 # Candidate consumers (e.g. opt_s7m_colony) must NOT yet consume generated layout headers
                 for cand_mod in sorted(candidate_consumers):
                     if cand_mod in mod_fields_map:
+                        cand_rel_cpp = _module_rel_cpp_for_target(tid, cand_mod)
+                        cand_loc = first_mod_usage_loc.get((tid, rec.cpp_name, cand_mod), f"{cand_rel_cpp}:1")
                         abi_discrepancies.append(
                             {
                                 "category": "abi_candidate_premature_consumption",
-                                "target_id": "win64_v462_9281",
+                                "target_id": tid,
                                 "module": cand_mod,
-                                "site_name": "clausewitz.CPdxArrayHeader",
+                                "site_name": rec.semantic_id,
                                 "kind": "abi_layout",
-                                "location": f"mt/src/{cand_mod}.cpp:1",
+                                "location": cand_loc,
                                 "actual_value": {"used_fields": sorted(mod_fields_map[cand_mod])},
                                 "expected_value": "0 generated header usages while listed in candidate_consumers",
                                 "evidence_basis": "clang_ast_sdk_layout_usages",
                                 "disposition": "blocking_conflict",
                                 "explanation": (
-                                    f"Candidate consumer '{cand_mod}' consumes generated CPdxArrayHeaderLayout "
+                                    f"Candidate consumer '{cand_mod}' consumes generated {rec.cpp_name}Layout "
                                     "without migrating from candidate_consumers to consumers."
                                 ),
                             }
                         )
 
-                # Reverse check: any module consuming CPdxArrayHeaderLayout must be in `consumers`
+                # Reverse check: any module consuming generated layout must be in `consumers`
                 for actual_mod in sorted(mod_fields_map.keys()):
                     if actual_mod not in declared_consumers and actual_mod not in candidate_consumers:
+                        act_rel_cpp = _module_rel_cpp_for_target(tid, actual_mod)
+                        act_loc = first_mod_usage_loc.get((tid, rec.cpp_name, actual_mod), f"{act_rel_cpp}:1")
                         abi_discrepancies.append(
                             {
                                 "category": "abi_undeclared_consumer",
-                                "target_id": "win64_v462_9281",
+                                "target_id": tid,
                                 "module": actual_mod,
-                                "site_name": "clausewitz.CPdxArrayHeader",
+                                "site_name": rec.semantic_id,
                                 "kind": "abi_layout",
-                                "location": f"mt/src/{actual_mod}.cpp:1",
+                                "location": act_loc,
                                 "actual_value": {"undeclared_consumer": actual_mod},
                                 "expected_value": {"declared_consumers": sorted(declared_consumers)},
                                 "evidence_basis": "clang_ast_sdk_layout_usages",
                                 "disposition": "blocking_failure",
                                 "explanation": (
-                                    f"Module '{actual_mod}' references generated CPdxArrayHeaderLayout "
-                                    "but is missing from containers.json consumers."
+                                    f"Module '{actual_mod}' references generated {rec.cpp_name}Layout "
+                                    f"({rec.semantic_id}) but is missing from ABI manifest consumers."
                                 ),
                             }
                         )
+
+        # Fail closed if sdk_layout_usages references a generated layout absent from abi_db
+        for (u_tid, u_base_cpp), mod_map in sorted(usages_by_layout_mod_fields.items()):
+            if u_tid in active_targets and (u_tid, u_base_cpp) not in known_records_by_tid_cpp:
+                for u_mod in sorted(mod_map.keys()):
+                    u_rel_cpp = _module_rel_cpp_for_target(u_tid, u_mod)
+                    u_loc = first_mod_usage_loc.get((u_tid, u_base_cpp, u_mod), f"{u_rel_cpp}:1")
+                    abi_discrepancies.append(
+                        {
+                            "category": "abi_missing_record",
+                            "target_id": u_tid,
+                            "module": u_mod,
+                            "site_name": f"{u_base_cpp}Layout",
+                            "kind": "abi_layout",
+                            "location": u_loc,
+                            "actual_value": {"used_fields": sorted(mod_map[u_mod])},
+                            "expected_value": "verified ABI layout record in mt/abi",
+                            "evidence_basis": "clang_ast_sdk_layout_usages",
+                            "disposition": "blocking_failure",
+                            "explanation": (
+                                f"Module '{u_mod}' consumes generated '{u_base_cpp}Layout' on target '{u_tid}', "
+                                "which does not exist in mt/abi."
+                            ),
+                        }
+                    )
 
     # Reconcile handwritten_sdk_offsets against deferred_typed_offsets semantically by (file, function, unit_type, int_value)
     approved_deferred_by_semantic: Counter[Tuple[str, str, str, int]] = Counter()
@@ -2697,6 +2863,22 @@ def run_selftest() -> int:
         assert cleaned["repo_file"] == "mt/src/opt_s6_render.cpp", f"Unexpected repo_file: {cleaned['repo_file']}"
         assert "Alice" not in json.dumps(cleaned) and "alice" not in json.dumps(cleaned)
         assert_zero_sensitive_leaks(json.dumps(cleaned), "selftest_json")
+
+        # Verify _extract_layout_field_tag canonicalizes known fields & preserves unknown fields verbatim
+        live_db = validate_abi.load_and_validate_abi(DEFAULT_REPO_ROOT / "mt" / "abi", DEFAULT_REPO_ROOT / "mt" / "src")
+        live_pdx = live_db.targets["win64_v462_9281"].records["clausewitz.CPdxArrayHeader"]
+        assert _extract_layout_field_tag(
+            {"layout_cpp_name": "CPdxArrayHeader", "field_name": "size", "member_name": "kSizeOffset"},
+            live_pdx,
+        ) == ("CPdxArrayHeader", "size")
+        assert _extract_layout_field_tag(
+            {"layout_cpp_name": "CPdxArrayHeader", "field_name": "bogus_unknown", "member_name": "kDataOffset"},
+            live_pdx,
+        ) == ("CPdxArrayHeader", "bogus_unknown")
+        assert _extract_layout_field_tag(
+            {"layout_struct": "CPdxArrayHeaderLayout", "member_name": "kCapacityOffset"},
+            live_pdx,
+        ) == ("CPdxArrayHeader", "capacity")
 
         # Missing --compile-commands and missing --clang-extractor must fail closed
         try:

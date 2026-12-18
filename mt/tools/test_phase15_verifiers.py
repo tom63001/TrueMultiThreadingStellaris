@@ -33,12 +33,18 @@ NEVER mutating repository files):
   10. Phase 1.5 Support-Boundary Closure (Full 27-Scenario `18` bad / `9` good matrix including
      `bind_ref`/`bind_copy`, `pm`/`read_ptr`, `return_ref`/`read_ref`, `holder`/`other`, paired
      Windows `MtContext` & `HookSpec` variants, and non-gating `llvm_probes` EMA verification)
+  11. Phase 2A Per-Consumer & Per-Function Required Field Contracts (5-case `CPdxArrayHeader`
+     deletion & intra-module function-masking replay via `unittest.mock.patch` wrapping
+     `reconcile_verifiers.run_clang_extractor`, authentic C++ function-drop control, unknown field /
+     premature candidate / undeclared consumer checks, and multi-record generalization)
 """
 from __future__ import annotations
 
 import argparse
+import contextlib
 import copy
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -46,7 +52,8 @@ import re
 import subprocess
 import sys
 import tempfile
-from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
+from unittest import mock
 
 TOOLS_DIR = Path(__file__).resolve().parent
 MT_DIR = TOOLS_DIR.parent
@@ -58,6 +65,7 @@ if str(MT_DIR) not in sys.path:
     sys.path.insert(0, str(MT_DIR))
 
 import audit_raw_offsets  # type: ignore  # noqa: E402
+import reconcile_verifiers  # type: ignore  # noqa: E402
 import validate_abi  # type: ignore  # noqa: E402
 
 
@@ -4133,6 +4141,561 @@ def test_p15_27_scenario_support_boundary_and_controls(
     )
 
 
+# ============================================================================
+# 11. Phase 2A Per-Consumer & Per-Function Required Field Contracts
+# ============================================================================
+
+def test_p2a_consumer_and_function_field_contracts(
+    extractor_exe: Path,
+    resource_dir: Optional[Path],
+) -> None:
+    print("=== [11/11] Phase 2A: Per-Consumer & Per-Function SDK Layout Field Contracts (5-Case Replay + Multi-Record) ===")
+
+    p2a_contracts = {
+        "opt_micro": {
+            "required_fields": ["data", "size"],
+            "functions": {
+                "micro_ship_serial_fast": ["data", "size"],
+            },
+        },
+        "opt_s4_micro": {
+            "required_fields": ["data", "size", "capacity"],
+            "functions": {
+                "detour_fleet_move_mgr": ["data", "size"],
+                "micro_s4_build_ship_ptrs": ["data", "capacity"],
+                "detour_update_ship_par_top": ["data", "size"],
+            },
+        },
+        "opt_s6_render": {
+            "required_fields": ["data", "size", "capacity"],
+            "functions": {
+                "s6_carray_push_fast": ["data", "size", "capacity"],
+                "detour_update_gal_icon_array": ["data", "size"],
+                "s6_gui_update_elements_entry": ["data", "size"],
+            },
+        },
+    }
+
+    micro_src = (
+        '#include "mt_hook_mock.h"\n'
+        '#include "mts_sdk/array_view.h"\n'
+        '#include "win64_v462_9281/layouts.g.h"\n\n'
+        "namespace {\n"
+        "using V462PdxArrayLayout = ::mts::sdk::gen::win64_v462_9281::CPdxArrayHeaderLayout;\n"
+        "template <typename ElemT>\n"
+        "using V462PdxArrayConstView = ::mts::sdk::PdxArrayConstView<ElemT, V462PdxArrayLayout>;\n"
+        "constexpr uint8_t kSigMicro12[12] = {\n"
+        "    0x48, 0x89, 0x5c, 0x24, 0x10, 0x55, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55\n"
+        "};\n"
+        "} // namespace\n\n"
+        'extern "C" int32_t micro_ship_serial_fast(const void* arr_ptr, int32_t req_cnt) {\n'
+        "    if (req_cnt <= 0) return 0;\n"
+        "    const auto ship_arr = V462PdxArrayConstView<uint8_t*>::from_raw(arr_ptr);\n"
+        "    uint8_t** const ships = ship_arr.data();\n"
+        "    const int32_t arr_sz = ship_arr.size();\n"
+        "    if (!ships || arr_sz <= 0) return 0;\n"
+        "    return (arr_sz < req_cnt) ? arr_sz : req_cnt;\n"
+        "}\n\n"
+        "void init_opt_micro(uintptr_t exe_base, void* fn, void** orig) {\n"
+        '    mts_install_detour("Micro_M1_ShipSerial", exe_base + 0x002f00ccu, fn, orig, kSigMicro12, 12u);\n'
+        "}\n"
+    )
+
+    def _build_s4_src(include_m4_data: bool = True) -> str:
+        m4_data_stmt = (
+            "    uint8_t** const ships = ship_arr.data();\n"
+            "    return ships ? n : 0;\n"
+            if include_m4_data
+            else "    return n;\n"
+        )
+        return (
+            '#include "mt_hook_mock.h"\n'
+            '#include "mts_sdk/array_view.h"\n'
+            '#include "win64_v462_9281/layouts.g.h"\n\n'
+            "namespace {\n"
+            "using V462PdxArrayLayout = ::mts::sdk::gen::win64_v462_9281::CPdxArrayHeaderLayout;\n"
+            "template <typename ElemT>\n"
+            "using V462PdxArrayConstView = ::mts::sdk::PdxArrayConstView<ElemT, V462PdxArrayLayout>;\n"
+            "constexpr uint8_t kSigS412[12] = {\n"
+            "    0x40, 0x55, 0x53, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41\n"
+            "};\n"
+            "} // namespace\n\n"
+            "int32_t detour_fleet_move_mgr(const void* arr_ptr) {\n"
+            "    const auto ship_arr = V462PdxArrayConstView<uint8_t*>::from_raw(arr_ptr);\n"
+            "    const int32_t n_ships = ship_arr.size();\n"
+            "    uint8_t** const ships = (n_ships > 0) ? ship_arr.data() : nullptr;\n"
+            "    return ships ? n_ships : 0;\n"
+            "}\n\n"
+            "int32_t micro_s4_build_ship_ptrs(const void* arr_ptr, int32_t count) {\n"
+            "    const auto ship_arr = V462PdxArrayConstView<uint8_t*>::from_raw(arr_ptr);\n"
+            "    uint8_t** const dst = ship_arr.data();\n"
+            "    if (!dst || ship_arr.capacity() < count) return 0;\n"
+            "    return count;\n"
+            "}\n\n"
+            "int32_t detour_update_ship_par_top(const void* arr_ptr) {\n"
+            "    const auto ship_arr = V462PdxArrayConstView<uint8_t*>::from_raw(arr_ptr);\n"
+            "    const int32_t n = ship_arr.size();\n"
+            "    if (n <= 0) return 0;\n"
+            f"{m4_data_stmt}"
+            "}\n\n"
+            "void init_opt_s4_micro(uintptr_t exe_base, void* fn, void** orig) {\n"
+            '    mts_install_detour("S4_M4_UpdateShipPar", exe_base + 0x002ef450u, fn, orig, kSigS412, 12u);\n'
+            "}\n"
+        )
+
+    s6_src = (
+        '#include "mt_hook_mock.h"\n'
+        '#include "mts_sdk/array_view.h"\n'
+        '#include "win64_v462_9281/layouts.g.h"\n\n'
+        "namespace {\n"
+        "using V462PdxArrayLayout = ::mts::sdk::gen::win64_v462_9281::CPdxArrayHeaderLayout;\n"
+        "template <typename ElemT>\n"
+        "using V462PdxArrayConstView = ::mts::sdk::PdxArrayConstView<ElemT, V462PdxArrayLayout>;\n"
+        "constexpr uint8_t kSigS612[12] = {\n"
+        "    0x48, 0x89, 0x5c, 0x24, 0x08, 0x57, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8b\n"
+        "};\n"
+        "} // namespace\n\n"
+        "int32_t s6_carray_push_fast(const void* arr_ptr) {\n"
+        "    const auto arr_view = V462PdxArrayConstView<void*>::from_raw(arr_ptr);\n"
+        "    const int32_t sz = arr_view.size();\n"
+        "    const int32_t cap = arr_view.capacity();\n"
+        "    if (sz < cap) {\n"
+        "        auto* const* const data = arr_view.data();\n"
+        "        return data ? (sz + 1) : 0;\n"
+        "    }\n"
+        "    return sz;\n"
+        "}\n\n"
+        "int32_t detour_update_gal_icon_array(const void* a, const void* b, const void* c) {\n"
+        "    const auto va = V462PdxArrayConstView<void*>::from_raw(a);\n"
+        "    const auto vb = V462PdxArrayConstView<void*>::from_raw(b);\n"
+        "    const auto vc = V462PdxArrayConstView<void*>::from_raw(c);\n"
+        "    int32_t acc = va.size();\n"
+        "    if (va.data() != nullptr) acc += va.size();\n"
+        "    acc += vb.size();\n"
+        "    if (vb.data() != nullptr) acc += vc.size();\n"
+        "    if (vc.size() > 0 && vc.data() != nullptr) acc += 1;\n"
+        "    return acc;\n"
+        "}\n\n"
+        'extern "C" const void* s6_gui_update_elements_entry(const void* gui_arr) {\n'
+        "    const auto elems_view = V462PdxArrayConstView<void*>::from_raw(gui_arr);\n"
+        "    auto* const* const elems = elems_view.data();\n"
+        "    const int32_t count = elems_view.size();\n"
+        "    return (elems && count > 0) ? elems[0] : nullptr;\n"
+        "}\n\n"
+        "void init_opt_s6_render(uintptr_t exe_base, void* fn, void** orig) {\n"
+        '    mts_install_detour("S6_CollectRenderObjects", exe_base + 0x01dcbca0u, fn, orig, kSigS612, 12u);\n'
+        "}\n"
+    )
+
+    colony_src = (
+        '#include "mt_hook_mock.h"\n'
+        "constexpr uint8_t kSigCol12[12] = {\n"
+        "    0x48, 0x89, 0x5c, 0x24, 0x08, 0x57, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8b\n"
+        "};\n"
+        "void init_opt_s7m_colony(uintptr_t exe_base, void* fn, void** orig) {\n"
+        '    mts_install_detour("S7M_ColonyControl", exe_base + 0x006a2570u, fn, orig, kSigCol12, 12u);\n'
+        "}\n"
+    )
+
+    with tempfile.TemporaryDirectory(prefix="mts_p2a_contracts_") as tmp:
+        tmp_p = Path(tmp)
+        ws = HermeticWorkspace(tmp_p / "ws", extractor_exe, resource_dir)
+        micro_cpp = ws.write_source("opt_micro.cpp", micro_src)
+        s4_cpp = ws.write_source("opt_s4_micro.cpp", _build_s4_src(include_m4_data=True))
+        s6_cpp = ws.write_source("opt_s6_render.cpp", s6_src)
+        col_cpp = ws.write_source("opt_s7m_colony.cpp", colony_src)
+
+        containers_p = ws.abi_dir / "win64" / "v462_9281" / "layouts" / "containers.json"
+        containers_doc = json.loads(containers_p.read_text(encoding="utf-8"))
+        containers_doc["records"][0]["consumers"] = ["opt_micro", "opt_s4_micro", "opt_s6_render"]
+        containers_doc["records"][0]["consumer_contracts"] = p2a_contracts
+        containers_doc["records"][0]["candidate_consumers"] = ["opt_s7m_colony"]
+        write_lf(containers_p, json.dumps(containers_doc, indent=2))
+
+        ws.write_census_baseline()
+        cc_path = ws.write_compile_commands([micro_cpp, s4_cpp, s6_cpp, col_cpp])
+
+        orig_run_extractor = reconcile_verifiers.run_clang_extractor
+
+        def _run_mocked_replay_case(
+            case_id: str,
+            keep_pred: Callable[[Dict[str, Any]], bool],
+            mutate_doc: Optional[Callable[[Dict[str, Any]], None]] = None,
+        ) -> Tuple[int, Dict[str, Any], Dict[str, Any], str]:
+            case_out = tmp_p / f"replay_{case_id}"
+            cli_argv = [
+                "--repo-root",
+                str(ws.root),
+                "--platform",
+                "win64",
+                "--targets",
+                "win64_v462_9281",
+                "--min-site-floor",
+                "4",
+                "--compile-commands",
+                str(cc_path),
+                "--clang-extractor",
+                str(extractor_exe),
+                "--out-dir",
+                str(case_out),
+                "--enforce-mandatory",
+            ]
+            if resource_dir is not None:
+                cli_argv.extend(["--resource-dir", str(resource_dir)])
+
+            def _wrapped_extractor(*args: Any, **kwargs: Any) -> Tuple[int, Dict[str, Any], str, str]:
+                rc_ext, raw_doc, out_s, err_s = orig_run_extractor(*args, **kwargs)
+                cloned = copy.deepcopy(raw_doc)
+                orig_usages = cloned.get("sdk_layout_usages")
+                if isinstance(orig_usages, list):
+                    filtered: List[Any] = []
+                    for item in orig_usages:
+                        if isinstance(item, dict) and item.get("semantic_id") == "clausewitz.CPdxArrayHeader":
+                            if not keep_pred(item):
+                                continue
+                        filtered.append(item)
+                    cloned["sdk_layout_usages"] = filtered
+                if mutate_doc is not None:
+                    mutate_doc(cloned)
+                return rc_ext, cloned, out_s, err_s
+
+            out_buf = io.StringIO()
+            err_buf = io.StringIO()
+            with (
+                mock.patch.object(reconcile_verifiers, "run_clang_extractor", side_effect=_wrapped_extractor),
+                contextlib.redirect_stdout(out_buf),
+                contextlib.redirect_stderr(err_buf),
+            ):
+                rc = reconcile_verifiers.main(cli_argv)
+
+            clang_rep = _read_clang_report(case_out)
+            diff_rep = json.loads((case_out / "reconciliation_diff.json").read_text(encoding="utf-8"))
+            summary_md = (case_out / "reconciliation_summary.md").read_text(encoding="utf-8")
+            _assert_clean_tu_parse(clang_rep, diff_rep, f"Phase 2A {case_id}")
+            t_stats = diff_rep["hook_patch_reconciliation"]["per_target"]["win64_v462_9281"]
+            if t_stats["matched_count"] != 4 or t_stats["clang_verified"] != 4 or t_stats["legacy_verified"] != 4:
+                fail(f"Phase 2A ({case_id}): expected 4/4 matched verified hook sites, got {t_stats}")
+            return rc, clang_rep, diff_rep, summary_md
+
+        # 11.1 Unmodified replay (21 records) -> exit 0, 0 blocking
+        rc1, c1, d1, md1 = _run_mocked_replay_case("1_unmodified", lambda _u: True)
+        u1 = [u for u in (c1.get("sdk_layout_usages") or []) if u.get("semantic_id") == "clausewitz.CPdxArrayHeader"]
+        if len(u1) != 21 or rc1 != 0 or d1["overall_status"] != "passed" or d1["blocking_issue_count"] != 0:
+            fail(f"Phase 2A 11.1: expected 21 usages & rc=0/blocking=0, got len={len(u1)}, rc={rc1}, diff={d1}")
+        if "- **Blocking Issues**: `0`" not in md1:
+            fail(f"Phase 2A 11.1: reconciliation_summary.md did not report 0 blocking issues:\n{md1}")
+
+        # 11.2 Delete all `size` of `opt_s6_render` (14 records) -> exit 1, opt_s6_render missing `size`
+        rc2, c2, d2, md2 = _run_mocked_replay_case(
+            "2_drop_s6_size",
+            lambda u: not (u.get("module") == "opt_s6_render" and u.get("field_name") == "size"),
+        )
+        u2 = [u for u in (c2.get("sdk_layout_usages") or []) if u.get("semantic_id") == "clausewitz.CPdxArrayHeader"]
+        discs2 = d2["abi_and_sdk_offset_reconciliation"]["discrepancies"]
+        if len(u2) != 14 or rc2 != 1 or d2["overall_status"] != "failed" or d2["blocking_issue_count"] < 1:
+            fail(f"Phase 2A 11.2: expected 14 usages & rc=1, got len={len(u2)}, rc={rc2}, discs={discs2}")
+        if not discs2 or not all(
+            d.get("category") == "abi_consumer_field_mismatch"
+            and d.get("disposition") == "blocking_failure"
+            and d.get("module") == "opt_s6_render"
+            and d.get("actual_value", {}).get("missing_fields") == ["size"]
+            for d in discs2
+        ):
+            fail(f"Phase 2A 11.2: expected exclusively opt_s6_render missing ['size'], got {discs2}")
+        if "opt_s6_render" not in md2 or "abi_consumer_field_mismatch" not in md2:
+            fail(f"Phase 2A 11.2: summary markdown missing opt_s6_render / abi_consumer_field_mismatch:\n{md2}")
+
+        # 11.3 opt_micro keep only `data`, opt_s4_micro keep only `size`, opt_s6_render keep only `capacity` (4 records)
+        keep_map_3 = {
+            "opt_micro": "data",
+            "opt_s4_micro": "size",
+            "opt_s6_render": "capacity",
+        }
+        rc3, c3, d3, _md3 = _run_mocked_replay_case(
+            "3_single_field_each",
+            lambda u: u.get("field_name") == keep_map_3.get(str(u.get("module") or "")),
+        )
+        u3 = [u for u in (c3.get("sdk_layout_usages") or []) if u.get("semantic_id") == "clausewitz.CPdxArrayHeader"]
+        discs3 = d3["abi_and_sdk_offset_reconciliation"]["discrepancies"]
+        if len(u3) != 4 or rc3 != 1 or d3["overall_status"] != "failed":
+            fail(f"Phase 2A 11.3: expected 4 usages & rc=1, got len={len(u3)}, rc={rc3}, discs={discs3}")
+        mod_lvl_3 = {
+            d["module"]: d["actual_value"]["missing_fields"]
+            for d in discs3
+            if d.get("category") == "abi_consumer_field_mismatch" and d.get("kind") == "abi_layout"
+        }
+        expected_mod_3 = {
+            "opt_micro": ["size"],
+            "opt_s4_micro": ["capacity", "data"],
+            "opt_s6_render": ["data", "size"],
+        }
+        if mod_lvl_3 != expected_mod_3:
+            fail(f"Phase 2A 11.3: expected module missing fields {expected_mod_3}, got {mod_lvl_3} (all={discs3})")
+
+        # 11.4 Delete `capacity` from all modules (19 records) -> blocks on opt_s4_micro & opt_s6_render (NOT opt_micro)
+        rc4, c4, d4, _md4 = _run_mocked_replay_case(
+            "4_drop_all_capacity",
+            lambda u: u.get("field_name") != "capacity",
+        )
+        u4 = [u for u in (c4.get("sdk_layout_usages") or []) if u.get("semantic_id") == "clausewitz.CPdxArrayHeader"]
+        discs4 = d4["abi_and_sdk_offset_reconciliation"]["discrepancies"]
+        if len(u4) != 19 or rc4 != 1 or d4["overall_status"] != "failed":
+            fail(f"Phase 2A 11.4: expected 19 usages & rc=1, got len={len(u4)}, rc={rc4}, discs={discs4}")
+        mods4 = {d.get("module") for d in discs4}
+        if mods4 != {"opt_s4_micro", "opt_s6_render"}:
+            fail(
+                f"Phase 2A 11.4: expected ONLY opt_s4_micro and opt_s6_render (never opt_micro), "
+                f"got modules={mods4}, discs={discs4}"
+            )
+        if not all(
+            d.get("category") == "abi_consumer_field_mismatch"
+            and d.get("actual_value", {}).get("missing_fields") == ["capacity"]
+            for d in discs4
+        ):
+            fail(f"Phase 2A 11.4: expected all discrepancies to pinpoint missing ['capacity'], got {discs4}")
+
+        # 11.5 Intra-module function masking: delete `data` ONLY from `detour_update_ship_par_top` (20 records)
+        rc5, c5, d5, _md5 = _run_mocked_replay_case(
+            "5_drop_s4_m4_data",
+            lambda u: not (
+                u.get("module") == "opt_s4_micro"
+                and u.get("function") == "detour_update_ship_par_top"
+                and u.get("field_name") == "data"
+            ),
+        )
+        u5 = [u for u in (c5.get("sdk_layout_usages") or []) if u.get("semantic_id") == "clausewitz.CPdxArrayHeader"]
+        discs5 = d5["abi_and_sdk_offset_reconciliation"]["discrepancies"]
+        if len(u5) != 20 or rc5 != 1 or d5["overall_status"] != "failed":
+            fail(f"Phase 2A 11.5: expected 20 usages & rc=1, got len={len(u5)}, rc={rc5}, discs={discs5}")
+        if len(discs5) != 1:
+            fail(f"Phase 2A 11.5: expected exactly 1 per-function discrepancy, got {discs5}")
+        only_d5 = discs5[0]
+        if (
+            only_d5.get("category") != "abi_consumer_field_mismatch"
+            or only_d5.get("disposition") != "blocking_failure"
+            or only_d5.get("module") != "opt_s4_micro"
+            or only_d5.get("function") != "detour_update_ship_par_top"
+            or only_d5.get("actual_value", {}).get("missing_fields") != ["data"]
+        ):
+            fail(f"Phase 2A 11.5: unexpected per-function discrepancy payload: {only_d5}")
+
+        # 11.6 Authentic C++ source edit + full subprocess reconciler check (no mock)
+        ws.write_source("opt_s4_micro.cpp", _build_s4_src(include_m4_data=False))
+        ws.write_census_baseline()
+        sub_proc6, sub_diff6 = ws.run_reconciler(cc_path, tmp_p / "sub_drop_m4_data", min_site_floor=4)
+        sub_clang6 = _read_clang_report(tmp_p / "sub_drop_m4_data")
+        _assert_clean_tu_parse(sub_clang6, sub_diff6, "Phase 2A 11.6 C++ source edit")
+        sub_discs6 = sub_diff6["abi_and_sdk_offset_reconciliation"]["discrepancies"]
+        if sub_proc6.returncode != 1 or len(sub_discs6) != 1:
+            fail(
+                f"Phase 2A 11.6: expected subprocess rc=1 & 1 function discrepancy, "
+                f"got rc={sub_proc6.returncode}, discs={sub_discs6}"
+            )
+        if (
+            sub_discs6[0].get("category") != "abi_consumer_field_mismatch"
+            or sub_discs6[0].get("module") != "opt_s4_micro"
+            or sub_discs6[0].get("function") != "detour_update_ship_par_top"
+            or sub_discs6[0].get("actual_value", {}).get("missing_fields") != ["data"]
+        ):
+            fail(f"Phase 2A 11.6: unexpected subprocess discrepancy: {sub_discs6[0]}")
+
+        # Restore valid opt_s4_micro.cpp for remaining checks
+        ws.write_source("opt_s4_micro.cpp", _build_s4_src(include_m4_data=True))
+        ws.write_census_baseline()
+
+        # 11.7 Unknown field, premature candidate_consumers consumption, and undeclared consumer
+        def _inject_unknown_field(doc_mut: Dict[str, Any]) -> None:
+            doc_mut["sdk_layout_usages"].append(
+                {
+                    "target_id": "win64_v462_9281",
+                    "layout_target_id": "win64_v462_9281",
+                    "module": "opt_micro",
+                    "file": "mt/src/opt_micro.cpp",
+                    "line": 15,
+                    "function": "micro_ship_serial_fast",
+                    "layout_struct": "CPdxArrayHeaderLayout",
+                    "layout_cpp_name": "CPdxArrayHeader",
+                    "semantic_id": "clausewitz.CPdxArrayHeader",
+                    "member_name": "kDataOffset",
+                    "field_name": "bogus_stride",
+                }
+            )
+
+        rc7a, _c7a, d7a, _ = _run_mocked_replay_case("7a_unknown_field", lambda _u: True, _inject_unknown_field)
+        discs7a = d7a["abi_and_sdk_offset_reconciliation"]["discrepancies"]
+        if rc7a != 1 or not any(
+            d.get("category") == "abi_consumer_field_mismatch"
+            and d.get("module") == "opt_micro"
+            and d.get("actual_value", {}).get("unknown_fields") == ["bogus_stride"]
+            for d in discs7a
+        ):
+            fail(f"Phase 2A 11.7a: expected unknown_fields=['bogus_stride'] block, got rc={rc7a}, discs={discs7a}")
+
+        def _inject_premature_cand(doc_mut: Dict[str, Any]) -> None:
+            doc_mut["sdk_layout_usages"].append(
+                {
+                    "target_id": "win64_v462_9281",
+                    "layout_target_id": "win64_v462_9281",
+                    "module": "opt_s7m_colony",
+                    "file": "mt/src/opt_s7m_colony.cpp",
+                    "line": 5,
+                    "function": "init_opt_s7m_colony",
+                    "layout_struct": "CPdxArrayHeaderLayout",
+                    "layout_cpp_name": "CPdxArrayHeader",
+                    "semantic_id": "clausewitz.CPdxArrayHeader",
+                    "member_name": "kSizeOffset",
+                    "field_name": "size",
+                }
+            )
+
+        rc7b, _c7b, d7b, _ = _run_mocked_replay_case("7b_premature_candidate", lambda _u: True, _inject_premature_cand)
+        discs7b = d7b["abi_and_sdk_offset_reconciliation"]["discrepancies"]
+        if rc7b != 1 or not any(
+            d.get("category") == "abi_candidate_premature_consumption"
+            and d.get("module") == "opt_s7m_colony"
+            for d in discs7b
+        ):
+            fail(f"Phase 2A 11.7b: expected abi_candidate_premature_consumption, got rc={rc7b}, discs={discs7b}")
+
+        def _inject_undeclared_mod(doc_mut: Dict[str, Any]) -> None:
+            doc_mut["sdk_layout_usages"].append(
+                {
+                    "target_id": "win64_v462_9281",
+                    "layout_target_id": "win64_v462_9281",
+                    "module": "opt_rogue",
+                    "file": "mt/src/opt_rogue.cpp",
+                    "line": 5,
+                    "function": "rogue_fn",
+                    "layout_struct": "CPdxArrayHeaderLayout",
+                    "layout_cpp_name": "CPdxArrayHeader",
+                    "semantic_id": "clausewitz.CPdxArrayHeader",
+                    "member_name": "kDataOffset",
+                    "field_name": "data",
+                }
+            )
+
+        rc7c, _c7c, d7c, _ = _run_mocked_replay_case("7c_undeclared_consumer", lambda _u: True, _inject_undeclared_mod)
+        discs7c = d7c["abi_and_sdk_offset_reconciliation"]["discrepancies"]
+        if rc7c != 1 or not any(
+            d.get("category") == "abi_undeclared_consumer"
+            and d.get("module") == "opt_rogue"
+            for d in discs7c
+        ):
+            fail(f"Phase 2A 11.7c: expected abi_undeclared_consumer for opt_rogue, got rc={rc7c}, discs={discs7c}")
+
+        # 11.8 Multi-record generalization across verified records (including snake_case multi-word fields)
+        gen_layouts_p = ws.sdk_gen_dir / "win64_v462_9281" / "layouts.g.h"
+        base_gen_text = MOCK_GENERATED_V462_LAYOUTS_H
+        pool_layout_cpp = (
+            "\nstruct SSyntheticPoolHeaderLayout {\n"
+            "    static constexpr size_t kMinReadableSize   = 16u;\n"
+            "    static constexpr size_t kKnownExactSize    = 16u;\n"
+            "    static constexpr bool   kHasKnownExactSize = true;\n"
+            "    static constexpr size_t kAlignment         = 8u;\n"
+            "    static constexpr ::mts::sdk::ByteOffset kSlotDataOffset{0u};\n"
+            "    using SlotDataValueType = uintptr_t;\n"
+            "    static constexpr size_t kSlotDataSize = 8u;\n"
+            "    static constexpr bool kSlotDataCanRead  = true;\n"
+            "    static constexpr bool kSlotDataCanWrite = false;\n"
+            "    static constexpr ::mts::sdk::ByteOffset kMaxSlotsOffset{8u};\n"
+            "    using MaxSlotsValueType = int32_t;\n"
+            "    static constexpr size_t kMaxSlotsSize = 4u;\n"
+            "    static constexpr bool kMaxSlotsCanRead  = true;\n"
+            "    static constexpr bool kMaxSlotsCanWrite = false;\n"
+            "};\n\n"
+            "} // namespace mts::sdk::gen::win64_v462_9281\n"
+        )
+        write_lf(
+            gen_layouts_p,
+            base_gen_text.replace("} // namespace mts::sdk::gen::win64_v462_9281", pool_layout_cpp),
+        )
+        containers_doc2 = copy.deepcopy(containers_doc)
+        containers_doc2["records"].append(
+            {
+                "semantic_id": "clausewitz.SSyntheticPoolHeader",
+                "cpp_name": "SSyntheticPoolHeader",
+                "status": "verified",
+                "min_readable_size": 16,
+                "known_exact_size": 16,
+                "alignment": 8,
+                "fields": [
+                    {
+                        "name": "slot_data",
+                        "semantic_id": "clausewitz.SSyntheticPoolHeader.slot_data",
+                        "offset": 0,
+                        "type": "pointer64",
+                        "access": "read",
+                    },
+                    {
+                        "name": "max_slots",
+                        "semantic_id": "clausewitz.SSyntheticPoolHeader.max_slots",
+                        "offset": 8,
+                        "type": "int32",
+                        "access": "read",
+                    },
+                ],
+                "provenance": {
+                    "method": "static_disassembly",
+                    "verified_against_target": "win64_v462_9281",
+                    "summary": "Synthetic second verified record with snake_case field names.",
+                },
+                "evidence": [{"rva": "0x00100000", "symbol": "PoolProbe", "detail": "synthetic"}],
+                "consumers": ["opt_micro"],
+                "consumer_contracts": {
+                    "opt_micro": {
+                        "required_fields": ["slot_data", "max_slots"],
+                        "functions": {"micro_pool_probe": ["slot_data", "max_slots"]},
+                    }
+                },
+                "candidate_consumers": [],
+            }
+        )
+        write_lf(containers_p, json.dumps(containers_doc2, indent=2))
+
+        micro_with_both_pool_fields = (
+            micro_src
+            + "\nint32_t micro_pool_probe(const void* pool_base) {\n"
+            + "    using PoolLay = ::mts::sdk::gen::win64_v462_9281::SSyntheticPoolHeaderLayout;\n"
+            + "    const auto p = ::mts::sdk::read_field<uintptr_t>(pool_base, PoolLay::kSlotDataOffset);\n"
+            + "    const auto m = ::mts::sdk::read_field<int32_t>(pool_base, PoolLay::kMaxSlotsOffset);\n"
+            + "    return p != 0u ? m : 0;\n"
+            + "}\n"
+        )
+        ws.write_source("opt_micro.cpp", micro_with_both_pool_fields)
+        ws.write_census_baseline()
+        proc8_ok, diff8_ok = ws.run_reconciler(cc_path, tmp_p / "multi_rec_ok", min_site_floor=4)
+        if proc8_ok.returncode != 0 or diff8_ok.get("overall_status") != "passed":
+            fail(f"Phase 2A 11.8 (both snake_case fields present) unexpectedly failed: {proc8_ok.stderr}")
+
+        micro_missing_max_slots = (
+            micro_src
+            + "\nint32_t micro_pool_probe(const void* pool_base) {\n"
+            + "    using PoolLay = ::mts::sdk::gen::win64_v462_9281::SSyntheticPoolHeaderLayout;\n"
+            + "    const auto p = ::mts::sdk::read_field<uintptr_t>(pool_base, PoolLay::kSlotDataOffset);\n"
+            + "    return p != 0u ? 1 : 0;\n"
+            + "}\n"
+        )
+        ws.write_source("opt_micro.cpp", micro_missing_max_slots)
+        ws.write_census_baseline()
+        proc8_bad, diff8_bad = ws.run_reconciler(cc_path, tmp_p / "multi_rec_bad", min_site_floor=4)
+        discs8_bad = diff8_bad["abi_and_sdk_offset_reconciliation"]["discrepancies"]
+        if proc8_bad.returncode != 1 or not any(
+            d.get("category") == "abi_consumer_field_mismatch"
+            and d.get("module") == "opt_micro"
+            and d.get("function") == "micro_pool_probe"
+            and d.get("actual_value", {}).get("missing_fields") == ["max_slots"]
+            for d in discs8_bad
+        ):
+            fail(
+                f"Phase 2A 11.8 (missing max_slots on second verified record) did not block as expected: "
+                f"rc={proc8_bad.returncode}, discs={discs8_bad}"
+            )
+
+    print(
+        "  [PASS] Phase 2A 5-case replay (21/14/4/19/20), authentic C++ intra-module drop, unknown/candidate/undeclared gates, and multi-record snake_case generalization verified."
+    )
+
+
 def resolve_extractor_and_resource_dir(
     cli_extractor: Optional[str],
     cli_resource_dir: Optional[str],
@@ -4201,7 +4764,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         test_p1_02b_macos_helper_local_vars_and_report_persistence(extractor_exe, resource_dir)
         test_p15_recheck_address_alias_base_and_protected_dirs(extractor_exe, resource_dir)
         test_p15_27_scenario_support_boundary_and_controls(extractor_exe, resource_dir)
-        print("\n=== ALL 10 PHASE 1.5 DUAL-TRACK VERIFIER REGRESSION SUITES PASSED (0 failures) ===")
+        test_p2a_consumer_and_function_field_contracts(extractor_exe, resource_dir)
+        print("\n=== ALL 11 PHASE 1.5 / 2A DUAL-TRACK VERIFIER REGRESSION SUITES PASSED (0 failures) ===")
         return 0
     except Phase15TestFailure as exc:
         print(f"\n[PHASE 1.5 SUITE FAILED] {exc}", file=sys.stderr)

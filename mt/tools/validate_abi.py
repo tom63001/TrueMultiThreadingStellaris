@@ -274,6 +274,19 @@ class EvidenceSpec:
 
 
 @dataclasses.dataclass(frozen=True)
+class ConsumerContractSpec:
+    consumer: str
+    required_fields: Tuple[str, ...]
+    functions: Dict[str, Tuple[str, ...]] = dataclasses.field(default_factory=dict)
+
+    def to_dict(self) -> Dict[str, Any]:
+        out: Dict[str, Any] = {"required_fields": list(self.required_fields)}
+        if self.functions:
+            out["functions"] = {fn: list(flds) for fn, flds in self.functions.items()}
+        return out
+
+
+@dataclasses.dataclass(frozen=True)
 class RecordSpec:
     semantic_id: str
     cpp_name: str
@@ -292,6 +305,7 @@ class RecordSpec:
     exclusions_note: Optional[str]
     conflict_reason: Optional[str]
     source_rel_path: str
+    consumer_contracts: Dict[str, ConsumerContractSpec] = dataclasses.field(default_factory=dict)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -2556,6 +2570,146 @@ def validate_layout_record(
             "move pending modules to candidate_consumers until verified"
         )
 
+    # Optional per-consumer & per-function required-field contracts validation
+    parsed_consumer_contracts: Dict[str, ConsumerContractSpec] = {}
+    if "consumer_contracts" in rec:
+        raw_contracts = rec.get("consumer_contracts")
+        if not isinstance(raw_contracts, dict):
+            errors.append(f"{loc}.consumer_contracts: must be a JSON object mapping declared consumers to contracts")
+        else:
+            if enforce_status_consumer_gate and status != "verified":
+                errors.append(
+                    f"{loc}.consumer_contracts: record with status='{status}' cannot declare active consumer_contracts"
+                )
+            if not consumers:
+                errors.append(
+                    f"{loc}.consumer_contracts: requires non-empty consumers on record"
+                )
+            declared_cons_set = set(consumers)
+            contract_keys_set = set(raw_contracts.keys())
+            missing_contract_cons = sorted(declared_cons_set - contract_keys_set)
+            if missing_contract_cons:
+                errors.append(
+                    f"{loc}.consumer_contracts: missing declared consumer(s): {', '.join(missing_contract_cons)}"
+                )
+            undeclared_contract_cons = sorted(contract_keys_set - declared_cons_set)
+            if undeclared_contract_cons:
+                errors.append(
+                    f"{loc}.consumer_contracts: undeclared consumer(s) not in consumers: "
+                    f"{', '.join(undeclared_contract_cons)}"
+                )
+
+            valid_field_names = {f.name for f in sorted_fields}
+            union_contract_fields: Set[str] = set()
+            for c_mod, c_entry in raw_contracts.items():
+                cloc = f"{loc}.consumer_contracts.{c_mod}"
+                if not is_valid_cpp_identifier(c_mod):
+                    errors.append(f"{cloc}: consumer key '{c_mod}' must be a valid C++ identifier")
+                    continue
+                if not isinstance(c_entry, dict):
+                    errors.append(f"{cloc}: consumer contract entry must be a JSON object")
+                    continue
+
+                unknown_ckeys = sorted(set(c_entry.keys()) - {"required_fields", "functions"})
+                if unknown_ckeys:
+                    errors.append(
+                        f"{cloc}: unexpected key(s) in consumer contract: {', '.join(unknown_ckeys)}"
+                    )
+
+                raw_req_f = c_entry.get("required_fields")
+                if not isinstance(raw_req_f, list) or not raw_req_f:
+                    errors.append(f"{cloc}.required_fields: must be a non-empty array of valid field names")
+                    continue
+
+                parsed_req_f: List[str] = []
+                seen_req_f: Set[str] = set()
+                for rf_idx, rf_name in enumerate(raw_req_f):
+                    if not isinstance(rf_name, str) or not is_valid_cpp_identifier(rf_name):
+                        errors.append(f"{cloc}.required_fields[{rf_idx}]: invalid field identifier '{rf_name}'")
+                        continue
+                    if rf_name in seen_req_f:
+                        errors.append(f"{cloc}.required_fields[{rf_idx}]: duplicate field '{rf_name}'")
+                        continue
+                    seen_req_f.add(rf_name)
+                    if rf_name not in valid_field_names:
+                        errors.append(
+                            f"{cloc}.required_fields[{rf_idx}]: unknown field '{rf_name}' "
+                            f"(record fields: {sorted(valid_field_names)})"
+                        )
+                        continue
+                    parsed_req_f.append(rf_name)
+
+                if c_mod in declared_cons_set:
+                    union_contract_fields.update(parsed_req_f)
+
+                parsed_fns: Dict[str, Tuple[str, ...]] = {}
+                if "functions" in c_entry:
+                    raw_fns = c_entry.get("functions")
+                    if not isinstance(raw_fns, dict) or not raw_fns:
+                        errors.append(
+                            f"{cloc}.functions: must be a non-empty JSON object mapping C++ function names to field lists"
+                        )
+                    else:
+                        req_f_set = set(parsed_req_f)
+                        union_fn_fields: Set[str] = set()
+                        for fn_name, fn_raw_fields in raw_fns.items():
+                            fnloc = f"{cloc}.functions.{fn_name}"
+                            if not is_valid_cpp_identifier(fn_name):
+                                errors.append(f"{fnloc}: function key '{fn_name}' must be a valid C++ identifier")
+                                continue
+                            if not isinstance(fn_raw_fields, list) or not fn_raw_fields:
+                                errors.append(
+                                    f"{fnloc}: function required fields must be a non-empty array of field names"
+                                )
+                                continue
+                            fn_parsed: List[str] = []
+                            seen_fn_f: Set[str] = set()
+                            for ff_idx, ff_name in enumerate(fn_raw_fields):
+                                if not isinstance(ff_name, str) or not is_valid_cpp_identifier(ff_name):
+                                    errors.append(f"{fnloc}[{ff_idx}]: invalid field identifier '{ff_name}'")
+                                    continue
+                                if ff_name in seen_fn_f:
+                                    errors.append(f"{fnloc}[{ff_idx}]: duplicate field '{ff_name}'")
+                                    continue
+                                seen_fn_f.add(ff_name)
+                                if ff_name not in valid_field_names:
+                                    errors.append(
+                                        f"{fnloc}[{ff_idx}]: unknown field '{ff_name}' "
+                                        f"(record fields: {sorted(valid_field_names)})"
+                                    )
+                                    continue
+                                if ff_name not in req_f_set:
+                                    errors.append(
+                                        f"{fnloc}[{ff_idx}]: field '{ff_name}' is not a subset of "
+                                        f"consumer '{c_mod}' required_fields {parsed_req_f}"
+                                    )
+                                    continue
+                                fn_parsed.append(ff_name)
+                            union_fn_fields.update(fn_parsed)
+                            parsed_fns[fn_name] = tuple(fn_parsed)
+
+                        uncovered_by_fns = sorted(req_f_set - union_fn_fields)
+                        if uncovered_by_fns:
+                            errors.append(
+                                f"{cloc}.functions: union across functions ({sorted(union_fn_fields)}) does not equal "
+                                f"consumer '{c_mod}' required_fields {parsed_req_f} (missing: {uncovered_by_fns})"
+                            )
+
+                parsed_consumer_contracts[c_mod] = ConsumerContractSpec(
+                    consumer=c_mod,
+                    required_fields=tuple(parsed_req_f),
+                    functions=parsed_fns,
+                )
+
+            if consumers:
+                uncovered_record_fields = sorted(valid_field_names - union_contract_fields)
+                if uncovered_record_fields:
+                    errors.append(
+                        f"{loc}.consumer_contracts: union of required_fields across declared consumers "
+                        f"({sorted(union_contract_fields)}) does not cover all record fields "
+                        f"{sorted(valid_field_names)} (missing: {uncovered_record_fields})"
+                    )
+
     exclusions_note = rec.get("exclusions_note")
     if exclusions_note is not None and (not isinstance(exclusions_note, str) or not exclusions_note.strip()):
         errors.append(f"{loc}: exclusions_note must be a non-empty string when present")
@@ -2584,6 +2738,7 @@ def validate_layout_record(
         exclusions_note=exclusions_note,
         conflict_reason=conflict_reason,
         source_rel_path=rel_path,
+        consumer_contracts=parsed_consumer_contracts,
     )
 
 
@@ -3641,6 +3796,155 @@ def run_selftest() -> int:
             abi_root,
             src_root,
             "cross-target reference violation: module 'probe' in lane 'core_infra' indirectly references generated ABI target 'win64_v462_9281' via namespace alias 'v462_ns' from src/bridge.h",
+        )
+
+    # 27. Phase 2A per-consumer & per-function consumer_contracts validation (positive + 14 negative invariants)
+    with tempfile.TemporaryDirectory(prefix="mts_abi_val_contracts_") as tmp:
+        troot = Path(tmp)
+        abi_root = troot / "abi"
+        src_root = troot / "src"
+        docs = build_minimal_fixture_tree(abi_root, src_root)
+        for mod_cpp in ("opt_micro.cpp", "opt_s4_micro.cpp"):
+            (src_root / mod_cpp).write_bytes(
+                b'#include "win64_v462_9281/layouts.g.h"\n'
+                b"using FixtureLayout = ::mts::sdk::gen::win64_v462_9281::CPdxArrayHeaderLayout;\n"
+            )
+
+        valid_contracts_doc = copy.deepcopy(docs["win462_containers"])
+        valid_contracts_doc["records"][0]["consumers"] = ["opt_micro", "opt_s4_micro", "opt_s6_render"]
+        valid_contracts_doc["records"][0]["consumer_contracts"] = {
+            "opt_micro": {
+                "required_fields": ["data", "size"],
+                "functions": {"micro_ship_serial_fast": ["data", "size"]},
+            },
+            "opt_s4_micro": {
+                "required_fields": ["data", "size", "capacity"],
+                "functions": {
+                    "detour_fleet_move_mgr": ["data", "size"],
+                    "micro_s4_build_ship_ptrs": ["data", "capacity"],
+                    "detour_update_ship_par_top": ["data", "size"],
+                },
+            },
+            "opt_s6_render": {
+                "required_fields": ["data", "size", "capacity"],
+                "functions": {
+                    "s6_carray_push_fast": ["data", "size", "capacity"],
+                    "detour_update_gal_icon_array": ["data", "size"],
+                    "s6_gui_update_elements_entry": ["data", "size"],
+                },
+            },
+        }
+        _write_json_lf(abi_root / "win64" / "v462_9281" / "layouts" / "containers.json", valid_contracts_doc)
+        db_contracts = load_and_validate_abi(abi_root, src_root)
+        rec_cc = db_contracts.targets["win64_v462_9281"].records["clausewitz.CPdxArrayHeader"].consumer_contracts
+        assert set(rec_cc.keys()) == {"opt_micro", "opt_s4_micro", "opt_s6_render"}
+        assert rec_cc["opt_micro"].required_fields == ("data", "size")
+        assert rec_cc["opt_s4_micro"].functions["micro_s4_build_ship_ptrs"] == ("data", "capacity")
+        passed += 1
+
+        def _check_contract_neg(label: str, substr: str, mut_fn) -> None:
+            bad_doc = copy.deepcopy(valid_contracts_doc)
+            mut_fn(bad_doc["records"][0])
+            _write_json_lf(abi_root / "win64" / "v462_9281" / "layouts" / "containers.json", bad_doc)
+            _expect_fail(f"consumer_contracts ({label})", abi_root, src_root, substr)
+
+        _check_contract_neg(
+            "non-object consumer_contracts",
+            "consumer_contracts: must be a JSON object",
+            lambda r: r.__setitem__("consumer_contracts", []),
+        )
+        _check_contract_neg(
+            "empty consumers with consumer_contracts",
+            "consumer_contracts: requires non-empty consumers",
+            lambda r: (
+                r.__setitem__("consumers", []),
+                r.__setitem__("consumer_contracts", {}),
+            ),
+        )
+        _check_contract_neg(
+            "missing declared consumer",
+            "missing declared consumer(s): opt_s6_render",
+            lambda r: r["consumer_contracts"].pop("opt_s6_render"),
+        )
+        _check_contract_neg(
+            "undeclared consumer in consumer_contracts",
+            "undeclared consumer(s) not in consumers: opt_s7m_colony",
+            lambda r: r["consumer_contracts"].__setitem__(
+                "opt_s7m_colony", {"required_fields": ["data"]}
+            ),
+        )
+        _check_contract_neg(
+            "empty required_fields",
+            "opt_micro.required_fields: must be a non-empty array",
+            lambda r: r["consumer_contracts"]["opt_micro"].__setitem__("required_fields", []),
+        )
+        _check_contract_neg(
+            "duplicate field in required_fields",
+            "duplicate field 'data'",
+            lambda r: r["consumer_contracts"]["opt_micro"].__setitem__("required_fields", ["data", "data"]),
+        )
+        _check_contract_neg(
+            "unknown field in required_fields",
+            "unknown field 'bogus_field'",
+            lambda r: r["consumer_contracts"]["opt_micro"].__setitem__("required_fields", ["data", "bogus_field"]),
+        )
+        _check_contract_neg(
+            "union across consumers missing record field capacity",
+            "does not cover all record fields",
+            lambda r: (
+                r["consumer_contracts"]["opt_s4_micro"].__setitem__(
+                    "required_fields", ["data", "size"]
+                ),
+                r["consumer_contracts"]["opt_s4_micro"]["functions"].__setitem__(
+                    "micro_s4_build_ship_ptrs", ["data", "size"]
+                ),
+                r["consumer_contracts"]["opt_s6_render"].__setitem__(
+                    "required_fields", ["data", "size"]
+                ),
+                r["consumer_contracts"]["opt_s6_render"]["functions"].__setitem__(
+                    "s6_carray_push_fast", ["data", "size"]
+                ),
+            ),
+        )
+        _check_contract_neg(
+            "invalid C++ function identifier",
+            "function key '123_bad_fn' must be a valid C++ identifier",
+            lambda r: r["consumer_contracts"]["opt_micro"].__setitem__(
+                "functions", {"123_bad_fn": ["data", "size"]}
+            ),
+        )
+        _check_contract_neg(
+            "empty function field list",
+            "function required fields must be a non-empty array",
+            lambda r: r["consumer_contracts"]["opt_micro"]["functions"].__setitem__(
+                "micro_ship_serial_fast", []
+            ),
+        )
+        _check_contract_neg(
+            "duplicate field in function list",
+            "duplicate field 'data'",
+            lambda r: r["consumer_contracts"]["opt_micro"]["functions"].__setitem__(
+                "micro_ship_serial_fast", ["data", "data", "size"]
+            ),
+        )
+        _check_contract_neg(
+            "function field not subset of consumer required_fields",
+            "field 'capacity' is not a subset of consumer 'opt_micro' required_fields",
+            lambda r: r["consumer_contracts"]["opt_micro"]["functions"].__setitem__(
+                "micro_ship_serial_fast", ["data", "size", "capacity"]
+            ),
+        )
+        _check_contract_neg(
+            "union across functions strictly smaller than consumer required_fields",
+            "union across functions (['data', 'size']) does not equal consumer 'opt_s4_micro' required_fields",
+            lambda r: r["consumer_contracts"]["opt_s4_micro"]["functions"].__setitem__(
+                "micro_s4_build_ship_ptrs", ["data"]
+            ),
+        )
+        _check_contract_neg(
+            "unexpected extra key in consumer contract entry",
+            "unexpected key(s) in consumer contract: line_count",
+            lambda r: r["consumer_contracts"]["opt_micro"].__setitem__("line_count", 2),
         )
 
     print(f"[PASS] validate_abi.py --selftest passed ({passed} test cases)")

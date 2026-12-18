@@ -804,6 +804,7 @@ def build_abi_manifest_summary(
     verified_records: List[str] = []
     consumers_by_record: Dict[str, List[str]] = {}
     candidate_consumers_by_record: Dict[str, List[str]] = {}
+    consumer_contracts_by_record: Dict[str, Dict[str, Any]] = {}
     records_detail: Dict[str, Dict[str, Any]] = {}
     field_checks: List[LayoutFieldCheckRecord] = []
 
@@ -814,6 +815,11 @@ def build_abi_manifest_summary(
             verified_records.append(sem_id)
         consumers_by_record[sem_id] = list(rec.consumers)
         candidate_consumers_by_record[sem_id] = list(rec.candidate_consumers)
+        serialized_contracts = {
+            c_mod: c_spec.to_dict() for c_mod, c_spec in sorted(rec.consumer_contracts.items())
+        }
+        if serialized_contracts:
+            consumer_contracts_by_record[sem_id] = serialized_contracts
 
         sorted_fields = sorted(rec.fields, key=lambda f: (f.offset, f.name))
         records_detail[sem_id] = {
@@ -827,6 +833,7 @@ def build_abi_manifest_summary(
             "known_exact_size": rec.known_exact_size,
             "alignment": rec.alignment,
             "consumers": list(rec.consumers),
+            "consumer_contracts": serialized_contracts,
             "candidate_consumers": list(rec.candidate_consumers),
             "fields": [
                 {
@@ -872,6 +879,7 @@ def build_abi_manifest_summary(
         "binary_identity": {k: target_spec.binary_identity[k] for k in sorted(target_spec.binary_identity.keys())},
         "verified_layout_records": verified_records,
         "consumers_by_record": consumers_by_record,
+        "consumer_contracts_by_record": consumer_contracts_by_record,
         "candidate_consumers_by_record": candidate_consumers_by_record,
         "records": records_detail,
     }
@@ -1214,6 +1222,12 @@ def run_selftest() -> int:
             and loaded_rep.abi_manifest_summary["consumers_by_record"]["clausewitz.CPdxArrayHeader"]
             == expected_pdx_consumers,
             "ABI manifest summary consumers_by_record mismatch",
+        )
+        pdx_contracts = spec_462.records["clausewitz.CPdxArrayHeader"].consumer_contracts
+        _check(
+            set(pdx_contracts.keys()) == set(expected_pdx_consumers)
+            and all(bool(c.required_fields) and bool(c.functions) for c in pdx_contracts.values()),
+            "Live win64_v462_9281 clausewitz.CPdxArrayHeader must define per-consumer and per-function contracts",
         )
 
         for synthetic_leak in (
