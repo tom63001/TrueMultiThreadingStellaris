@@ -1212,9 +1212,13 @@ def run_selftest() -> int:
         _check(b"\r" not in raw_bytes, "CR byte found in written report")
         loaded_rep = LegacyTargetExtractionReport.from_dict(json.loads(raw_bytes.decode("utf-8")))
         _check(loaded_rep == rep, "LegacyTargetExtractionReport JSON round-trip mismatch")
+        expected_verified_462 = sorted(
+            r.semantic_id for r in spec_462.records.values() if r.status == "verified"
+        )
         _check(
-            loaded_rep.abi_manifest_summary["verified_layout_records"] == ["clausewitz.CPdxArrayHeader"],
-            "ABI manifest summary missing verified clausewitz.CPdxArrayHeader",
+            "clausewitz.CPdxArrayHeader" in loaded_rep.abi_manifest_summary["verified_layout_records"]
+            and loaded_rep.abi_manifest_summary["verified_layout_records"] == expected_verified_462,
+            "ABI manifest summary missing verified clausewitz.CPdxArrayHeader or mismatched verified_layout_records",
         )
         expected_pdx_consumers = list(spec_462.records["clausewitz.CPdxArrayHeader"].consumers)
         _check(
@@ -1223,12 +1227,16 @@ def run_selftest() -> int:
             == expected_pdx_consumers,
             "ABI manifest summary consumers_by_record mismatch",
         )
-        pdx_contracts = spec_462.records["clausewitz.CPdxArrayHeader"].consumer_contracts
-        _check(
-            set(pdx_contracts.keys()) == set(expected_pdx_consumers)
-            and all(bool(c.required_fields) and bool(c.functions) for c in pdx_contracts.values()),
-            "Live win64_v462_9281 clausewitz.CPdxArrayHeader must define per-consumer and per-function contracts",
-        )
+        for v_sem_id in expected_verified_462:
+            v_rec = spec_462.records[v_sem_id]
+            if not v_rec.consumers:
+                continue
+            v_contracts = v_rec.consumer_contracts
+            _check(
+                set(v_contracts.keys()) == set(v_rec.consumers)
+                and all(bool(c.required_fields) and bool(c.functions) for c in v_contracts.values()),
+                f"Live win64_v462_9281 {v_sem_id} must define per-consumer and per-function contracts",
+            )
 
         for synthetic_leak in (
             "C" + ":/" + "SyntheticDrive/opt_s6_render.cpp",

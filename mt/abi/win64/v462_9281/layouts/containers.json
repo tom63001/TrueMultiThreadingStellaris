@@ -152,6 +152,255 @@
         "opt_s7m_colony"
       ],
       "exclusions_note": "CGui::HandleInput events + 0x18 (mt/src/opt_s6_render.cpp) is CInputEventList count, NOT CPdxArrayHeader.size (+0x14)."
+    },
+    {
+      "semantic_id": "clausewitz.CPdxRefDatabaseHeader",
+      "cpp_name": "CPdxRefDatabaseHeader",
+      "common_contract": "clausewitz.CPdxRefDatabaseHeader",
+      "status": "verified",
+      "min_readable_size": 40,
+      "alignment": 8,
+      "fields": [
+        {
+          "name": "slots",
+          "semantic_id": "clausewitz.CPdxRefDatabaseHeader.slots",
+          "offset": 24,
+          "type": "pointer64",
+          "access": "read"
+        },
+        {
+          "name": "capacity",
+          "semantic_id": "clausewitz.CPdxRefDatabaseHeader.capacity",
+          "offset": 32,
+          "type": "uint32",
+          "access": "read"
+        },
+        {
+          "name": "max_id",
+          "semantic_id": "clausewitz.CPdxRefDatabaseHeader.max_id",
+          "offset": 36,
+          "type": "int32",
+          "access": "read"
+        }
+      ],
+      "provenance": {
+        "method": "static_disassembly_and_unit_parity",
+        "verified_against_target": "win64_v462_9281",
+        "summary": "Verified across all eight Phase 2C TPdxRefDatabase<T, 8u> pools in Stellaris v4.6.2 (9281) PE64 disassembly: 64-bit slot array pointer slots at +0x18, unsigned 32-bit capacity at +0x20 (cmp reg32,[pool+0x20]; jae), and signed 32-bit max_id at +0x24 (-1 empty init, movsxd/jle/js/jg signed arithmetic). Omits known_exact_size because CPdxRefDatabaseHeader models only the 40-byte read-only prefix, whereas base TPdxRefDatabase<T, 8u> is 0x38 (56) bytes (scalar deleting dtor 0x0033fe19 mov edx,0x38; CGameState ctor 0x002dd011..0x002dd150 embedded stride 0x38) and derived database subclasses such as CStarbase pool (0x00f42470, kStarbasePoolPtr 0x0335a338) extend past +0x38 to >= 0x78 bytes."
+      },
+      "evidence": [
+        {
+          "rva": "0x00a5be94",
+          "symbol": "SectorHopAllowUnassigned (kGalObjPoolPtr 0x0335a398)",
+          "detail": "0x00a5be9b mov r9d,[r12+0x24] (int32 max_id); 0x00a5bea0 inc r9d; 0x00a5beaa movsxd rbx,r9d; 0x00a5bee3 test r9d,r9d; 0x00a5bee6 jle (signed <= 0); 0x00a5c317 cmp eax,[r12+0x20]; 0x00a5c31c jae (uint32 capacity); 0x00a5c323 mov rax,[r12+0x18] (pointer64 slots)"
+        },
+        {
+          "rva": "0x002fc400",
+          "symbol": "CGameState::DailyUpdate (kShipPoolPtr 0x0335a1c8)",
+          "detail": "0x002fc41a and eax,0xffffff; 0x002fc41f cmp eax,[rdx+0x20]; 0x002fc422 jae 0x1402fc43d (unsigned uint32 capacity); 0x002fc429 mov rax,[rdx+0x18] (pointer64 slots)"
+        },
+        {
+          "rva": "0x00f70563",
+          "symbol": "CColonyManager::MonthlyUpdate serial loop (kColonyPoolPtr 0x0335a388)",
+          "detail": "0x00f7057a and eax,0xffffff; 0x00f7057f cmp eax,[rdx+0x20]; 0x00f70582 jae 0x140f7059d (uint32 capacity); 0x00f70586 mov rax,[rdx+0x18] (pointer64 slots); companion FreeColony 0x00f6f671..0x00f6f679 updates signed max_id [rdi+0x24] down to -1"
+        },
+        {
+          "rva": "0x00fe9422",
+          "symbol": "CCountry pool max_id bounds & bitmap sizing (kCountryPoolPtr 0x0335a1e8)",
+          "detail": "0x00fe9429 mov r14d,[rax+0x24] (int32 max_id); 0x00fe944a test eax,eax; 0x00fe944c js; 0x00fe9452 cmp eax,r14d; 0x00fe9455 jg (signed >); also 0x007d2111 mov edx,[rdi+0x24]; inc edx; 0x007d213a movsxd r8,edx"
+        },
+        {
+          "rva": "0x0033fe00",
+          "symbol": "TPdxRefDatabase<CShip, 8u>::`scalar deleting destructor' & CStarbase pool ctor",
+          "detail": "0x0033fe19 mov edx,0x38 (base TPdxRefDatabase sizeof = 56 bytes, CGameState 0x002dd039 mov dword ptr [rbx+0x24],0xffffffff); 0x00f42470..0x00f425ef constructs derived starbase pool >= 0x78 bytes at kStarbasePoolPtr 0x0335a338; ReserveSlots 0x003ad279 cmp edx,0xffffff; jae enforces capacity < 0x00FFFFFF"
+        }
+      ],
+      "consumers": [
+        "opt_daily",
+        "opt_s7m_colony"
+      ],
+      "consumer_contracts": {
+        "opt_daily": {
+          "required_fields": [
+            "slots",
+            "capacity",
+            "max_id"
+          ],
+          "functions": {
+            "resolve_galobj_pool_obj": [
+              "slots",
+              "capacity"
+            ],
+            "resolve_ship_pool_obj": [
+              "slots",
+              "capacity"
+            ],
+            "resolve_fleet_pool_obj": [
+              "slots",
+              "capacity"
+            ],
+            "resolve_country_pool_obj": [
+              "slots",
+              "capacity"
+            ],
+            "resolve_starbase_pool_obj": [
+              "slots",
+              "capacity"
+            ],
+            "resolve_focus_card_pool_obj": [
+              "slots",
+              "capacity"
+            ],
+            "read_galobj_pool_max_id": [
+              "max_id"
+            ],
+            "read_country_pool_max_id": [
+              "max_id"
+            ]
+          }
+        },
+        "opt_s7m_colony": {
+          "required_fields": [
+            "slots",
+            "capacity",
+            "max_id"
+          ],
+          "functions": {
+            "resolve_country_pool_entity": [
+              "slots",
+              "capacity"
+            ],
+            "resolve_colony_pool_entity": [
+              "slots",
+              "capacity"
+            ],
+            "resolve_pop_group_pool_entity": [
+              "slots",
+              "capacity"
+            ],
+            "run_stage1_parallel_precompute": [
+              "capacity",
+              "max_id"
+            ]
+          }
+        }
+      },
+      "candidate_consumers": [
+        "opt_s4_ai",
+        "opt_s4_daily",
+        "opt_s5_daily",
+        "opt_s7_interior",
+        "opt_s7m_border",
+        "opt_s7m_species_ethic",
+        "opt_s8a_popmod_lazy",
+        "opt_s8b_fleet_serial",
+        "opt_s8c_pop_daily",
+        "opt_s8d_storm_vis",
+        "opt_s9a_phase4_fleet",
+        "opt_s9d_sys3d_render"
+      ],
+      "exclusions_note": "Six additional Win64 v4.6.2 modules (opt_ai, opt_distmatrix, opt_micro, opt_s4_micro, opt_s7m_army, opt_s9c_ship_dmgmath) plus core_infra probe read +0x18/+0x20 via raw literals or kPoolCapacityOffset rather than kPoolSlotsOff/kPoolCapOff/kPoolMaxIdOff and are tracked for Phase 3."
+    },
+    {
+      "semantic_id": "clausewitz.CPdxRefDatabaseSlot",
+      "cpp_name": "CPdxRefDatabaseSlot",
+      "common_contract": "clausewitz.CPdxRefDatabaseSlot",
+      "status": "verified",
+      "min_readable_size": 16,
+      "known_exact_size": 16,
+      "alignment": 8,
+      "fields": [
+        {
+          "name": "object",
+          "semantic_id": "clausewitz.CPdxRefDatabaseSlot.object",
+          "offset": 8,
+          "type": "pointer64",
+          "access": "read"
+        }
+      ],
+      "provenance": {
+        "method": "static_disassembly_and_unit_parity",
+        "verified_against_target": "win64_v462_9281",
+        "summary": "Verified across Stellaris v4.6.2 (9281) PE64 slot allocation, free-list maintenance, and entity lookup disassembly: exact 16-byte slot stride (0x4000-byte initial allocation for 0x400 capacity; add reg,reg + [slots + reg*8 + 8] or shl reg,4 indexing) with 64-bit T* object pointer at +0x08. Prefix bytes +0x00 (uint32 freelist next index, 0x00FFFFFF sentinel) and +0x04 (uint32 freelist prev index, 0x00FFFFFF sentinel) are unread internal freelist links and intentionally omitted."
+      },
+      "evidence": [
+        {
+          "rva": "0x00f42497",
+          "symbol": "TPdxRefDatabase slot buffer initialization (0x00f42497..0x00f4252f)",
+          "detail": "0x00f42497 mov edx,0x4000 for capacity 0x400 (16 bytes/slot exact); 0x00f424ef add r8,r8; 0x00f424f2 mov dword ptr [rax+r8*8+4],0xffffff (freelist prev); 0x00f424ff mov qword ptr [rax+r8*8+8],rdi (+0x08 pointer64 object = nullptr); 0x00f42521 mov dword ptr [rax+r8*8],ecx (+0x00 freelist next)"
+        },
+        {
+          "rva": "0x00823c7c",
+          "symbol": "CCountry::UpdateSystemAccessCache (CGalacticObject/CFleet/CCountry/CStarbase lookups)",
+          "detail": "0x00823c7e add rcx,rcx; 0x00823c81 mov rax,[rdx+0x18]; 0x00823c85 mov r12,[rax+rcx*8+8] (stride 16, object at +0x08); identical indexing at 0x00823d55..0x00823d5c, 0x00823e4e..0x00823e55, and 0x00824143..0x0082414a"
+        },
+        {
+          "rva": "0x0060ed86",
+          "symbol": "CGalacticObject direct slot indexing",
+          "detail": "0x0060ed8a shl rdx,4 (explicit 16-byte slot stride); 0x0060ed8e mov rcx,[rbp+0x18]; 0x0060ed92 add rdx,rcx"
+        }
+      ],
+      "consumers": [
+        "opt_daily",
+        "opt_s7m_colony"
+      ],
+      "consumer_contracts": {
+        "opt_daily": {
+          "required_fields": [
+            "object"
+          ],
+          "functions": {
+            "resolve_galobj_pool_obj": [
+              "object"
+            ],
+            "resolve_ship_pool_obj": [
+              "object"
+            ],
+            "resolve_fleet_pool_obj": [
+              "object"
+            ],
+            "resolve_country_pool_obj": [
+              "object"
+            ],
+            "resolve_starbase_pool_obj": [
+              "object"
+            ],
+            "resolve_focus_card_pool_obj": [
+              "object"
+            ]
+          }
+        },
+        "opt_s7m_colony": {
+          "required_fields": [
+            "object"
+          ],
+          "functions": {
+            "resolve_country_pool_entity": [
+              "object"
+            ],
+            "resolve_colony_pool_entity": [
+              "object"
+            ],
+            "resolve_pop_group_pool_entity": [
+              "object"
+            ]
+          }
+        }
+      },
+      "candidate_consumers": [
+        "opt_s4_ai",
+        "opt_s4_daily",
+        "opt_s5_daily",
+        "opt_s7_interior",
+        "opt_s7m_border",
+        "opt_s7m_species_ethic",
+        "opt_s8b_fleet_serial",
+        "opt_s8c_pop_daily",
+        "opt_s8d_storm_vis",
+        "opt_s9a_phase4_fleet",
+        "opt_s9d_sys3d_render"
+      ],
+      "exclusions_note": "opt_s8a_popmod_lazy reads only CPdxRefDatabaseHeader.max_id (+0x24) without dereferencing slots; six additional raw/aliased slot readers (opt_ai, opt_distmatrix, opt_micro, opt_s4_micro, opt_s7m_army, opt_s9c_ship_dmgmath) are tracked for Phase 3."
     }
   ]
 }

@@ -45,6 +45,73 @@
           ]
         }
       ]
+    },
+    {
+      "semantic_id": "clausewitz.CPdxRefDatabaseHeader",
+      "kind": "container_header",
+      "ownership": "non_owning_readonly_view",
+      "summary": "Non-owning read-only Clausewitz TPdxRefDatabase<T, 8u> header semantic contract: 64-bit slot table pointer slots, unsigned 32-bit slot capacity, and signed 32-bit highest allocated slot index max_id (-1 when empty).",
+      "invariants": [
+        "Non-owning read-only view: wraps a raw pool base pointer with zero heap allocation and zero full-object sizeof assumption over TPdxRefDatabase<T, 8u> or derived database subclasses.",
+        "Unsigned capacity vs signed max_id preservation: capacity is an unsigned 32-bit integer (uint32) compared unsigned against low-24-bit slot indices, whereas max_id is a signed 32-bit integer (int32, -1 when empty) that must never be coerced to unsigned.",
+        "Null and empty safety: null pool pointers, null slot table pointers (slots == 0), out-of-range low-24-bit indices (idx >= capacity), and empty pools (max_id < 0) must preserve each caller's failure fallback without dereferencing invalid memory.",
+        "Target isolation: byte offsets and header layout must be independently proven per binary target and never auto-copied across Stellaris versions or CPU architectures."
+      ],
+      "required_fields": [
+        {
+          "name": "slots",
+          "semantic_id": "clausewitz.CPdxRefDatabaseHeader.slots",
+          "expected_types": [
+            "pointer64"
+          ],
+          "allowed_access": [
+            "read"
+          ]
+        },
+        {
+          "name": "capacity",
+          "semantic_id": "clausewitz.CPdxRefDatabaseHeader.capacity",
+          "expected_types": [
+            "uint32"
+          ],
+          "allowed_access": [
+            "read"
+          ]
+        },
+        {
+          "name": "max_id",
+          "semantic_id": "clausewitz.CPdxRefDatabaseHeader.max_id",
+          "expected_types": [
+            "int32"
+          ],
+          "allowed_access": [
+            "read"
+          ]
+        }
+      ]
+    },
+    {
+      "semantic_id": "clausewitz.CPdxRefDatabaseSlot",
+      "kind": "container_slot",
+      "ownership": "non_owning_readonly_view",
+      "summary": "Non-owning read-only Clausewitz TPdxRefDatabase<T, 8u> slot entry semantic contract: fixed-stride slot record exposing the 64-bit entity object pointer.",
+      "invariants": [
+        "Non-owning read-only slot view: reads only the verified object pointer field without mutating freelist links or extending entity lifetime.",
+        "Exact slot stride requirement: target slot layout must prove exact slot byte stride (known_exact_size) before indexing slots[idx].",
+        "Target isolation: slot stride and object pointer offset must be independently proven per binary target."
+      ],
+      "required_fields": [
+        {
+          "name": "object",
+          "semantic_id": "clausewitz.CPdxRefDatabaseSlot.object",
+          "expected_types": [
+            "pointer64"
+          ],
+          "allowed_access": [
+            "read"
+          ]
+        }
+      ]
     }
   ]
 }

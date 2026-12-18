@@ -18,6 +18,9 @@
 #include <new>
 #include <vector>
 
+#include "mts_sdk/ref_database_view.h"
+#include "win64_v462_9281/layouts.g.h"
+
 namespace mts {
 namespace s7m {
 
@@ -642,26 +645,43 @@ inline bool should_verify_now() noexcept {
 }
 
 // ============================================================================
-// Sparse CEntityPool Resolution (sized by pool->capacity, Lessons_Learned #4)
+// Sparse CEntityPool Resolution (mts::sdk::PdxRefDatabaseView::try_resolve)
 // ============================================================================
-template <size_t HandleOffset>
-inline uint8_t* resolve_pool_entity(const uint8_t* pool, void* null_obj, uint32_t handle) noexcept {
-    if (pool && handle != 0xFFFFFFFFu) {
-        const uint32_t idx = handle & 0x00FFFFFFu;
-        const uint32_t cap = *reinterpret_cast<const uint32_t*>(pool + colony_rva::kPoolCapOff);
-        if (idx < cap) {
-            const uint8_t* slots = *reinterpret_cast<const uint8_t* const*>(pool + colony_rva::kPoolSlotsOff);
-            if (slots) {
-                uint8_t* obj = *reinterpret_cast<uint8_t* const*>(slots + static_cast<size_t>(idx) * 16u + 8u);
-                if (obj && obj != static_cast<uint8_t*>(null_obj)) {
-                    if (*reinterpret_cast<const uint32_t*>(obj + HandleOffset) == handle) {
-                        return obj;
-                    }
-                }
-            }
-        }
-    }
-    return nullptr;
+using V462RefDbHeaderLayout = ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseHeaderLayout;
+using V462RefDbSlotLayout   = ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseSlotLayout;
+
+using V462CountryRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
+    V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CCountryLayout>;
+using V462ColonyRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
+    V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CColonyLayout>;
+using V462PopGroupRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
+    V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CPopGroupLayout>;
+
+inline uint8_t* resolve_country_pool_entity(
+    const uint8_t*                             pool,
+    const void*                                null_obj,
+    ::mts::sdk::PdxRef<::mts::sdk::CCountry>   handle) noexcept
+{
+    return ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CCountry, V462CountryRefDbLayout>::from_raw(pool)
+        .try_resolve(handle, null_obj);
+}
+
+inline uint8_t* resolve_colony_pool_entity(
+    const uint8_t*                            pool,
+    const void*                               null_obj,
+    ::mts::sdk::PdxRef<::mts::sdk::CColony>   handle) noexcept
+{
+    return ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CColony, V462ColonyRefDbLayout>::from_raw(pool)
+        .try_resolve(handle, null_obj);
+}
+
+inline uint8_t* resolve_pop_group_pool_entity(
+    const uint8_t*                              pool,
+    const void*                                 null_obj,
+    ::mts::sdk::PdxRef<::mts::sdk::CPopGroup>   handle) noexcept
+{
+    return ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CPopGroup, V462PopGroupRefDbLayout>::from_raw(pool)
+        .try_resolve(handle, null_obj);
 }
 
 inline bool entity_subobj_is_valid(const uint8_t* entity, size_t subobj_off) noexcept {
@@ -742,8 +762,8 @@ bool compute_colony_occ_fingerprint(
         }
     }
 
-    uint8_t* owner_country = resolve_pool_entity<colony_rva::kCountryHandleOff>(
-        country_pool, null_country, owner_h);
+    uint8_t* owner_country = resolve_country_pool_entity(
+        country_pool, null_country, ::mts::sdk::PdxRef<::mts::sdk::CCountry>::from_raw(owner_h));
     if (!owner_country || !entity_subobj_is_valid(owner_country, colony_rva::kCountryVtableSubObjOff)) {
         return false;
     }
@@ -773,7 +793,8 @@ bool compute_colony_occ_fingerprint(
     const int32_t pg_scan = (pg_cnt > 512) ? 512 : pg_cnt;
     for (int32_t i = 0; i < pg_scan; ++i) {
         const uint32_t pgh = pg_handles[i];
-        const uint8_t* pg  = resolve_pool_entity<colony_rva::kPopGroupHandleOff>(pg_pool, null_pg, pgh);
+        const uint8_t* pg  = resolve_pop_group_pool_entity(
+            pg_pool, null_pg, ::mts::sdk::PdxRef<::mts::sdk::CPopGroup>::from_raw(pgh));
         if (!pg) {
             col_hash = hash_combine64(col_hash, pgh);
             continue;
@@ -978,7 +999,8 @@ void stage1_worker_fn(void* raw_ctx, uint32_t /*worker_idx*/, uint32_t /*num_wor
 
             const int32_t scan_lim = (pg_cnt > 64) ? 64 : pg_cnt;
             for (int32_t p = 0; p < scan_lim; ++p) {
-                uint8_t* pg = resolve_pool_entity<colony_rva::kPopGroupHandleOff>(pg_pool, null_pg, pg_handles[p]);
+                uint8_t* pg = resolve_pop_group_pool_entity(
+                    pg_pool, null_pg, ::mts::sdk::PdxRef<::mts::sdk::CPopGroup>::from_raw(pg_handles[p]));
                 if (!pg || !entity_subobj_is_valid(pg, colony_rva::kPopGroupVtableSubObjOff)) continue;
 
                 const S7PopGroupEthicKey key = extract_pop_group_ethic_key(pg, 1u);
@@ -1025,7 +1047,9 @@ void run_stage1_parallel_precompute() noexcept {
         return;
     }
 
-    const uint32_t col_cap = *reinterpret_cast<const uint32_t*>(col_pool + colony_rva::kPoolCapOff);
+    const auto col_pool_view =
+        ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CColony, V462RefDbHeaderLayout>::from_raw(col_pool);
+    const uint32_t col_cap = col_pool_view.capacity();
     if (col_cap == 0u || col_cap > (1u << 20)) return;
 
     g_s7c.stage1_items.clear();
@@ -1041,7 +1065,8 @@ void run_stage1_parallel_precompute() noexcept {
     // Snapshot ordered active colonies [0..N-1] matching 0x00f70563..0x00f705ca 100% identically
     for (int32_t i = 0; i < mgr_cnt; ++i) {
         const uint32_t h   = handles[i];
-        uint8_t*       col = resolve_pool_entity<colony_rva::kColonyHandleOff>(col_pool, null_col, h);
+        uint8_t*       col = resolve_colony_pool_entity(
+            col_pool, null_col, ::mts::sdk::PdxRef<::mts::sdk::CColony>::from_raw(h));
         if (!col || !entity_subobj_is_valid(col, colony_rva::kColonyVtableSubObjOff)) continue;
 
         const uint32_t flags = *reinterpret_cast<const uint32_t*>(col + colony_rva::kColonyFlagsOff);
@@ -1096,7 +1121,9 @@ void run_stage1_parallel_precompute() noexcept {
 
     uint32_t country_dim = 128u;
     if (cntry_pool) {
-        const int32_t max_cid = *reinterpret_cast<const int32_t*>(cntry_pool + colony_rva::kPoolMaxIdOff);
+        const auto cntry_pool_view =
+            ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CCountry, V462RefDbHeaderLayout>::from_raw(cntry_pool);
+        const int32_t max_cid = cntry_pool_view.max_id();
         if (max_cid >= 0 && max_cid < 511) {
             country_dim = static_cast<uint32_t>(max_cid + 1);
         }
@@ -1346,7 +1373,8 @@ void __fastcall detour_calc_pop_ethic_weights(
     void* null_col        = get_null_colony();
 
     const uint32_t col_h  = *reinterpret_cast<const uint32_t*>(pg + colony_rva::kPopGroupColonyHandleOff);
-    const uint8_t* colony = resolve_pool_entity<colony_rva::kColonyHandleOff>(c_pool, null_col, col_h);
+    const uint8_t* colony = resolve_colony_pool_entity(
+        c_pool, null_col, ::mts::sdk::PdxRef<::mts::sdk::CColony>::from_raw(col_h));
     if (!colony) {
         ++st->ethic_fallbacks;
         g_s7c.orig_calc_ethic_weights(pop_group, out_weights_raw, out_total_weight, use_cached_country_attr);
@@ -1376,8 +1404,8 @@ void __fastcall detour_calc_pop_ethic_weights(
                 uint32_t owner_h = 0xFFFFFFFFu;
                 const uint32_t* p_owner = reinterpret_cast<PlanetGetHandleSretFn>(pvt[0x58u / 8u])(planet, &owner_h);
                 if (p_owner) owner_h = *p_owner;
-                owner_country = resolve_pool_entity<colony_rva::kCountryHandleOff>(
-                    get_country_pool(), get_null_country(), owner_h);
+                owner_country = resolve_country_pool_entity(
+                    get_country_pool(), get_null_country(), ::mts::sdk::PdxRef<::mts::sdk::CCountry>::from_raw(owner_h));
                 if (owner_country && !entity_subobj_is_valid(owner_country, colony_rva::kCountryVtableSubObjOff)) {
                     owner_country = nullptr;
                 }
@@ -1871,7 +1899,7 @@ void configure_s7m_colony_test_env(const S7ColonyTestEnv* env) noexcept {
     g_s7c.enable_stage1 = true;
     g_s7c.enable_gates  = true;
     g_s7c.enable_ethic  = true;
-    g_s7c.exe_base      = 0;
+    g_s7c.exe_base      = env->mock_exe_base;
     g_s7c.test_env      = *env;
     g_s7c.verify_limit  = env->verify_limit;
 
@@ -1930,7 +1958,8 @@ bool test_corrupt_cached_ethic_entry(const void* pop_group, uint8_t use_cached, 
         static_cast<const uint8_t*>(pop_group), use_cached);
     const uint8_t* c_pool = get_colony_pool();
     void* null_col        = get_null_colony();
-    const uint8_t* colony = resolve_pool_entity<colony_rva::kColonyHandleOff>(c_pool, null_col, key.colony_handle);
+    const uint8_t* colony = resolve_colony_pool_entity(
+        c_pool, null_col, ::mts::sdk::PdxRef<::mts::sdk::CColony>::from_raw(key.colony_handle));
     S7ColonyOccFingerprint fp{};
     if (!colony || !compute_colony_occ_fingerprint(colony, &fp, nullptr)) {
         return false;

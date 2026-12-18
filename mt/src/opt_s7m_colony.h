@@ -488,6 +488,7 @@ struct S7ColonyTestEnv {
     uint8_t   script_profiler_on      = 0;
     uint8_t   debug_log_flag_on       = 0;
     void*     global_ai_opinion_cache = nullptr;
+    uintptr_t mock_exe_base           = 0;
     uint32_t  worker_threads          = 4;
     uint64_t  verify_limit            = 0;
 

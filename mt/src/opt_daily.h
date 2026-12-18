@@ -340,4 +340,54 @@ size_t                         copy_opt_daily_deferred_ship_handles_for_test(::m
 DailyD2DispatchSnapshotForTest get_opt_daily_d2_dispatch_for_test() noexcept;
 void                           reset_opt_daily_d2_for_test() noexcept;
 
+// Hermetic unit-test entry points for Phase 2C D1/D4/D5 pool views (`mt/test/test_daily.cpp`).
+using DailySectorHopTestFn = uint16_t (__fastcall*)(
+    void* src, void* dst, uint16_t* out_err,
+    const uint32_t* p_country_id, void* const* pp_sector, const uint16_t* p_max_jumps);
+
+struct DailyD4TestCallbacks {
+    void     (__fastcall* orig_country_access)(void* country)                                                    = nullptr;
+    void     (__fastcall* fn_reserve_u16)(void* arr, int32_t new_cap)                                            = nullptr;
+    uint8_t  (__fastcall* fn_country_vis)(void* country, void* sys)                                              = nullptr;
+    int32_t  (__fastcall* fn_country_cloak_det)(void* cloak_mgr, uint32_t sys_handle)                            = nullptr;
+    uint8_t  (__fastcall* fn_fleet_cloaked)(void* fleet, void* country)                                          = nullptr;
+    uint8_t  (__fastcall* fn_country_hostile)(void* country_a, void* country_b)                                  = nullptr;
+    uint8_t  (__fastcall* fn_country_ally)(void* country_a, void* country_b)                                     = nullptr;
+    int32_t  (__fastcall* fn_country_rel_type)(void* country_a, void* country_b)                                 = nullptr;
+    void*    (__fastcall* fn_galobj_owner)(void* sys)                                                            = nullptr;
+    void*    (__fastcall* fn_country_intel)(void* country, void* sys)                                            = nullptr;
+    uint8_t  (__fastcall* fn_country_has_access)(void* country, int32_t access_type, void* owner, void* out_rsn) = nullptr;
+};
+
+struct DailyD5TestCallbacks {
+    void  (__fastcall* orig_focus_daily)(void* focus_mgr) = nullptr;
+    void  (__fastcall* fn_scope_vec_dtor)(void* vec)      = nullptr;
+    void* (__fastcall* fn_scope_empty_data)()             = nullptr;
+    void  (__fastcall* fn_scope_map_clear)(void* map)     = nullptr;
+    void  (__fastcall* fn_crt_free)(void* ptr)            = nullptr;
+};
+
+void configure_opt_daily_d1_for_test(
+    uintptr_t            mock_exe_base,
+    DailySectorHopTestFn orig_sector_allow,
+    DailySectorHopTestFn orig_sector_strict) noexcept;
+uint16_t invoke_opt_daily_sector_hop_allow_for_test(
+    void* src, void* dst, uint16_t* out_err,
+    const uint32_t* p_country_id, void* const* pp_sector, const uint16_t* p_max_jumps) noexcept;
+uint16_t invoke_opt_daily_sector_hop_strict_for_test(
+    void* src, void* dst, uint16_t* out_err,
+    const uint32_t* p_country_id, void* const* pp_sector, const uint16_t* p_max_jumps) noexcept;
+
+void configure_opt_daily_d4_for_test(
+    uintptr_t                   mock_exe_base,
+    const DailyD4TestCallbacks& cb) noexcept;
+void invoke_opt_daily_country_sys_access_for_test(void* country) noexcept;
+
+void configure_opt_daily_d5_for_test(
+    uintptr_t                   mock_exe_base,
+    const DailyD5TestCallbacks& cb,
+    uint32_t                    worker_threads) noexcept;
+void invoke_opt_daily_focus_daily_for_test(void* focus_mgr) noexcept;
+void reset_opt_daily_phase2c_for_test() noexcept;
+
 } // namespace mts

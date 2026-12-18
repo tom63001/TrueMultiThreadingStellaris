@@ -4,6 +4,8 @@
 
 #include "hook.h"
 #include "opt_s7m_colony.h"
+#include "mts_sdk/ref_database_view.h"
+#include "win64_v462_9281/layouts.g.h"
 
 #include <algorithm>
 #include <atomic>
@@ -11,7 +13,9 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <intrin.h>
 #include <limits>
+#include <type_traits>
 #include <vector>
 #include <windows.h>
 
@@ -1383,22 +1387,331 @@ void test_end_to_end_2stage_occ_prng_and_verify() {
     SetEnvironmentVariableW(L"MTS_OPT_S7_MONTHLY", nullptr);
 }
 
+// ============================================================================
+// 6. Phase 2C PdxRefDatabaseView<T, Layout> Contracts, PAGE_NOACCESS Proofs,
+//    and Real Stage-1 / Ethic Pool Boundaries (capacity, max_id, try_resolve)
+// ============================================================================
+extern "C" ULONG _tls_index;
+
+struct ScopedMockPeTlsSlotForColonyTest {
+    void**               orig_arr      = nullptr;
+    void*                custom_arr[8] = {};
+    std::vector<uint8_t> tls_block;
+    uint32_t             slot_idx      = 1u;
+    bool                 installed     = false;
+
+    explicit ScopedMockPeTlsSlotForColonyTest(uint8_t* mock_pe, uint32_t pe_tls_rva)
+        : tls_block(0x11000u, 0u)
+    {
+        orig_arr = reinterpret_cast<void**>(__readgsqword(0x58));
+        if (orig_arr != nullptr && _tls_index < 6u) {
+            for (ULONG i = 0; i <= _tls_index; ++i) {
+                custom_arr[i] = orig_arr[i];
+            }
+            slot_idx             = static_cast<uint32_t>(_tls_index + 1u);
+            custom_arr[slot_idx] = tls_block.data();
+            *reinterpret_cast<uint32_t*>(mock_pe + pe_tls_rva) = slot_idx;
+            __writegsqword(0x58, reinterpret_cast<uintptr_t>(custom_arr));
+            installed = true;
+        }
+    }
+
+    ~ScopedMockPeTlsSlotForColonyTest() noexcept {
+        if (installed) {
+            __writegsqword(0x58, reinterpret_cast<uintptr_t>(orig_arr));
+        }
+    }
+
+    ScopedMockPeTlsSlotForColonyTest(const ScopedMockPeTlsSlotForColonyTest&)            = delete;
+    ScopedMockPeTlsSlotForColonyTest& operator=(const ScopedMockPeTlsSlotForColonyTest&) = delete;
+};
+
+struct MockS7NativeOpinionCache {
+    uint32_t dim;
+    uint32_t pad;
+    int32_t* matrix;
+};
+
+const uint8_t* g_p2c_s7_tls_block_ptr       = nullptr;
+uint32_t       g_p2c_s7_observed_cache_dim  = 0u;
+
+void* __fastcall mock_p2c_coord_to_planet_with_tls_probe(void* coord_ptr) {
+    if (g_p2c_s7_tls_block_ptr) {
+        const auto* cache = *reinterpret_cast<const MockS7NativeOpinionCache* const*>(
+            g_p2c_s7_tls_block_ptr + mts::s7m::colony_rva::kPeTlsOpinionCachePtrOff);
+        if (cache != nullptr) {
+            g_p2c_s7_observed_cache_dim = cache->dim;
+        }
+    }
+    return SyntheticWorld::fn_coord_to_planet(coord_ptr);
+}
+
+void test_phase2c_ref_database_view_and_colony_pools() {
+    using namespace mts::s7m;
+    namespace v462 = ::mts::sdk::gen::win64_v462_9281;
+
+    using HeaderLayout   = v462::CPdxRefDatabaseHeaderLayout;
+    using SlotLayout     = v462::CPdxRefDatabaseSlotLayout;
+    using ColonyRef      = ::mts::sdk::PdxRef<::mts::sdk::CColony>;
+    using PopGroupRef    = ::mts::sdk::PdxRef<::mts::sdk::CPopGroup>;
+    using CountryRef     = ::mts::sdk::PdxRef<::mts::sdk::CCountry>;
+    using ColonyDbLay    = ::mts::sdk::PdxRefDatabaseLayout<HeaderLayout, SlotLayout, v462::CColonyLayout>;
+    using PopGroupDbLay  = ::mts::sdk::PdxRefDatabaseLayout<HeaderLayout, SlotLayout, v462::CPopGroupLayout>;
+    using CountryDbLay   = ::mts::sdk::PdxRefDatabaseLayout<HeaderLayout, SlotLayout, v462::CCountryLayout>;
+    using ColonyDbView   = ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CColony, ColonyDbLay>;
+    using PopGroupDbView = ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CPopGroup, PopGroupDbLay>;
+    using CountryDbView  = ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CCountry, CountryDbLay>;
+    using HeaderOnlyView = ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CColony, HeaderLayout>;
+
+    static_assert(sizeof(ColonyRef) == 4u && sizeof(PopGroupRef) == 4u && sizeof(CountryRef) == 4u);
+    static_assert(!std::is_convertible_v<ColonyRef, PopGroupRef> && !std::is_convertible_v<ColonyRef, CountryRef>);
+    static_assert(!HeaderLayout::kHasKnownExactSize && SlotLayout::kKnownExactSize == 16u);
+
+    // ------------------------------------------------------------------------
+    // 6A: Side-by-side PdxRefDatabaseView contract matrix & PAGE_NOACCESS proofs
+    // ------------------------------------------------------------------------
+    uint8_t* const noaccess_page = static_cast<uint8_t*>(
+        VirtualAlloc(nullptr, 0x1000u, MEM_RESERVE, PAGE_NOACCESS));
+    check(noaccess_page != nullptr, "Phase 2C: allocated PAGE_NOACCESS page for hardware short-circuit verification");
+    if (!noaccess_page) return;
+
+    alignas(16) uint8_t readable_sentinel[64] = {};
+    alignas(16) uint8_t col_0[64]             = {};
+    alignas(16) uint8_t col_5_v1[64]          = {};
+    alignas(16) uint8_t col_5_v2[64]          = {};
+    alignas(16) uint8_t col_msb[64]           = {};
+    *reinterpret_cast<uint32_t*>(col_0    + colony_rva::kColonyHandleOff) = 0x00000000u;
+    *reinterpret_cast<uint32_t*>(col_5_v1 + colony_rva::kColonyHandleOff) = 0x01000005u;
+    *reinterpret_cast<uint32_t*>(col_5_v2 + colony_rva::kColonyHandleOff) = 0x02000005u;
+    *reinterpret_cast<uint32_t*>(col_msb  + colony_rva::kColonyHandleOff) = 0x80000005u;
+
+    auto make_pool_buf = [](const SyntheticWorld::PoolSlot* slots, uint32_t cap, int32_t max_id) {
+        std::vector<uint8_t> buf(0x40u, 0u);
+        *reinterpret_cast<const SyntheticWorld::PoolSlot**>(buf.data() + colony_rva::kPoolSlotsOff) = slots;
+        *reinterpret_cast<uint32_t*>(buf.data() + colony_rva::kPoolCapOff)                          = cap;
+        *reinterpret_cast<int32_t*>(buf.data()  + colony_rva::kPoolMaxIdOff)                        = max_id;
+        return buf;
+    };
+
+    // Null pool, null slots, cap == 0 with PAGE_NOACCESS slots, unsigned capacity vs signed max_id
+    {
+        const auto null_v = ColonyDbView::from_raw(nullptr);
+        check(null_v.is_null() && !static_cast<bool>(null_v) &&
+              null_v.try_resolve(ColonyRef::from_raw(0x01000005u), readable_sentinel) == nullptr &&
+              null_v.resolve_or_null_object(ColonyRef::from_raw(0x01000005u), readable_sentinel) == readable_sentinel &&
+              null_v.resolve_or_null_object(ColonyRef::from_raw(0x01000005u), nullptr) == nullptr,
+              "Phase 2C: null pool preserves try_resolve(nullptr) vs resolve_or_null_object(sentinel/nullptr)");
+
+        const auto null_slots_buf = make_pool_buf(nullptr, 16u, 5);
+        const auto ns_v = ColonyDbView::from_raw(null_slots_buf.data());
+        check(ns_v.try_resolve(ColonyRef::from_raw(0x00000000u), readable_sentinel) == nullptr &&
+              ns_v.resolve_or_null_object(ColonyRef::from_raw(0x00000000u), readable_sentinel) == readable_sentinel,
+              "Phase 2C: null slots pointer rejected safely");
+
+        const auto zcap_buf = make_pool_buf(reinterpret_cast<const SyntheticWorld::PoolSlot*>(noaccess_page), 0u, -1);
+        const auto zcap_v   = ColonyDbView::from_raw(zcap_buf.data());
+        check(zcap_v.capacity() == 0u && zcap_v.max_id() == -1 &&
+              zcap_v.try_resolve(ColonyRef::from_raw(0x00000000u), readable_sentinel) == nullptr &&
+              zcap_v.resolve_or_null_object(ColonyRef::from_raw(0x00000000u), readable_sentinel) == readable_sentinel,
+              "Phase 2C: cap == 0 with PAGE_NOACCESS slots performs zero slot dereference");
+
+        const auto hi_cap_buf = make_pool_buf(nullptr, 0x80000000u, -1);
+        const auto hv = HeaderOnlyView::from_raw(hi_cap_buf.data());
+        check(hv.capacity() == 0x80000000u && hv.max_id() == -1,
+              "Phase 2C: bare HeaderLayout view preserves unsigned uint32_t capacity (0x80000000u) and signed int32_t max_id (-1)");
+    }
+
+    // PAGE_NOACCESS short-circuit contrast (0xFFFFFFFFu on PAGE_NOACCESS pool & non-null sentinel on PAGE_NOACCESS page)
+    {
+        const auto noaccess_pool_v = ColonyDbView::from_raw(noaccess_page);
+        check(noaccess_pool_v.try_resolve(ColonyRef::from_raw(0xFFFFFFFFu), readable_sentinel) == nullptr,
+              "Phase 2C: try_resolve(0xFFFFFFFFu) short-circuits BEFORE reading PAGE_NOACCESS pool base");
+
+        std::vector<SyntheticWorld::PoolSlot> slots(8u);
+        slots[0].ptr = col_0;
+        slots[2].ptr = noaccess_page;     // PAGE_NOACCESS sentinel!
+        slots[3].ptr = readable_sentinel; // readable zeroed sentinel
+        slots[5].ptr = col_5_v1;
+        const auto pool_buf = make_pool_buf(slots.data(), 8u, 5);
+        const auto view     = ColonyDbView::from_raw(pool_buf.data());
+
+        check(view.try_resolve(ColonyRef::from_raw(0x01000002u), noaccess_page) == nullptr,
+              "Phase 2C: try_resolve(h, sentinel) short-circuits when slot.object == PAGE_NOACCESS sentinel without reading handle");
+        check(view.resolve_or_null_object(ColonyRef::from_raw(0x01000003u), readable_sentinel) == readable_sentinel &&
+              view.resolve_or_null_object(ColonyRef::from_raw(0x01000003u), nullptr) == nullptr &&
+              view.try_resolve(ColonyRef::from_raw(0x00000003u), readable_sentinel) == nullptr,
+              "Phase 2C: sentinel contrast between try_resolve and resolve_or_null_object verified");
+
+        // OOB low-24 (idx == cap, idx > cap, 0x00FFFFFF), empty slot, exact 32-bit match, high-byte mismatch, slot reuse
+        check(view.try_resolve(ColonyRef::from_raw(0x01000008u), readable_sentinel) == nullptr &&
+              view.try_resolve(ColonyRef::from_raw(0x01000020u), readable_sentinel) == nullptr &&
+              view.try_resolve(ColonyRef::from_raw(0x00FFFFFFu), readable_sentinel) == nullptr &&
+              view.try_resolve(ColonyRef::from_raw(0x01000004u), readable_sentinel) == nullptr,
+              "Phase 2C: OOB low-24-bit indices and empty nullptr slot rejected");
+
+        check(view.try_resolve(ColonyRef::from_raw(0x00000000u), readable_sentinel) == col_0 &&
+              view.try_resolve(ColonyRef::from_raw(0x01000005u), readable_sentinel) == col_5_v1 &&
+              view.try_resolve(ColonyRef::from_raw(0x02000005u), readable_sentinel) == nullptr,
+              "Phase 2C: exact 32-bit handle match (0x00000000, 0x01000005) and high-byte mismatch rejection");
+
+        slots[5].ptr = col_msb;
+        check(view.try_resolve(ColonyRef::from_raw(0x80000005u), readable_sentinel) == col_msb &&
+              view.try_resolve(ColonyRef::from_raw(0x01000005u), readable_sentinel) == nullptr,
+              "Phase 2C: MSB-set handle 0x80000005 resolves verbatim");
+
+        slots[5].ptr = col_5_v2;
+        check(view.try_resolve(ColonyRef::from_raw(0x01000005u), readable_sentinel) == nullptr &&
+              view.try_resolve(ColonyRef::from_raw(0x02000005u), readable_sentinel) == col_5_v2,
+              "Phase 2C: slot reuse invalidates stale handle 0x01000005 and resolves new handle 0x02000005");
+    }
+
+    // Verify PopGroupDbView & CountryDbView offsets (+0x10 and +0x20) directly too
+    {
+        alignas(16) uint8_t pg_obj[64] = {};
+        alignas(16) uint8_t cn_obj[64] = {};
+        *reinterpret_cast<uint32_t*>(pg_obj + colony_rva::kPopGroupHandleOff) = 0x03000001u;
+        *reinterpret_cast<uint32_t*>(cn_obj + colony_rva::kCountryHandleOff)  = 0x04000001u;
+        SyntheticWorld::PoolSlot pg_slots[2] = { {}, { 0u, pg_obj } };
+        SyntheticWorld::PoolSlot cn_slots[2] = { {}, { 0u, cn_obj } };
+        const auto pg_pool_b = make_pool_buf(pg_slots, 2u, 1);
+        const auto cn_pool_b = make_pool_buf(cn_slots, 2u, 1);
+        check(PopGroupDbView::from_raw(pg_pool_b.data()).try_resolve(PopGroupRef::from_raw(0x03000001u), nullptr) == pg_obj &&
+              CountryDbView::from_raw(cn_pool_b.data()).try_resolve(CountryRef::from_raw(0x04000001u), nullptr) == cn_obj,
+              "Phase 2C: PopGroup (+0x10) and Country (+0x20) layout views resolve exact handles");
+    }
+
+    VirtualFree(noaccess_page, 0, MEM_RELEASE);
+
+    // ------------------------------------------------------------------------
+    // 6B: Production run_stage1_parallel_precompute & detour_calc_pop_ethic_weights
+    //     boundaries: col_pool.capacity(), cntry_pool.max_id() (-1, 0, 9, 510, 511, 32767, 32768),
+    //     stale handle / destruction invalidation, and pool swap re-fetch
+    // ------------------------------------------------------------------------
+    constexpr size_t kMockPeSpan = 0x03500000u;
+    uint8_t* const mock_pe = static_cast<uint8_t*>(
+        VirtualAlloc(nullptr, kMockPeSpan, MEM_RESERVE, PAGE_NOACCESS));
+    check(mock_pe != nullptr, "Phase 2C: reserved sparse mock PE image for Stage-1 TLS country_dim probe");
+    if (!mock_pe) return;
+
+    auto commit_rva = [&](uint32_t rva) -> bool {
+        const uintptr_t page = (reinterpret_cast<uintptr_t>(mock_pe) + rva) & ~uintptr_t{0xFFFu};
+        return VirtualAlloc(reinterpret_cast<void*>(page), 0x2000u, MEM_COMMIT, PAGE_READWRITE) != nullptr;
+    };
+    const bool pe_ok = commit_rva(colony_rva::kPeTlsIndex) && commit_rva(colony_rva::kGlobalAiOpinionCache);
+    check(pe_ok, "Phase 2C: committed mock kPeTlsIndex & kGlobalAiOpinionCache pages");
+    if (!pe_ok) {
+        VirtualFree(mock_pe, 0, MEM_RELEASE);
+        return;
+    }
+
+    {
+        ScopedMockPeTlsSlotForColonyTest tls_scope(mock_pe, colony_rva::kPeTlsIndex);
+        check(tls_scope.installed, "Phase 2C: installed temporary mock PE TLS slot for S7ScopedWorkerTlsGuard");
+        g_p2c_s7_tls_block_ptr = tls_scope.tls_block.data();
+
+        auto probe_stage1_for_pool_hdr = [&](uint32_t col_cap_override, int32_t max_cid_override, bool null_cntry_pool,
+                                             uint64_t* out_inspected) -> uint32_t {
+            SyntheticWorld w;
+            build_synthetic_world(w, false);
+            *reinterpret_cast<uint32_t*>(w.colony_pool.data() + colony_rva::kPoolCapOff)   = col_cap_override;
+            *reinterpret_cast<int32_t*>(w.country_pool.data() + colony_rva::kPoolMaxIdOff) = max_cid_override;
+            g_active_world = &w;
+
+            S7ColonyTestEnv env = make_test_env(w, 1u, 0u); // 1 thread -> stage1_worker_fn runs inline on current thread
+            if (null_cntry_pool) {
+                env.country_pool_ptr = nullptr;
+            }
+            env.fn_planet_get_coord = &mock_p2c_coord_to_planet_with_tls_probe;
+            env.mock_exe_base       = reinterpret_cast<uintptr_t>(mock_pe);
+            configure_s7m_colony_test_env(&env);
+
+            g_p2c_s7_observed_cache_dim = 0u;
+            const uint32_t date_ticks = 240000u;
+            test_invoke_colony_mgr_monthly(w.colony_mgr.data(), &date_ticks, w.rand_arr_1000);
+            if (out_inspected) {
+                *out_inspected = get_s7m_colony_stats().stage1_colonies_inspected;
+            }
+            configure_s7m_colony_test_env(nullptr);
+            g_active_world = nullptr;
+            return g_p2c_s7_observed_cache_dim;
+        };
+
+        // col_pool_view.capacity() guard rails: 0 and (1u << 20) + 1 skip Stage 1 cleanly
+        uint64_t inspected_0 = 999u, inspected_big = 999u, inspected_ok = 0u;
+        probe_stage1_for_pool_hdr(0u, 9, false, &inspected_0);
+        probe_stage1_for_pool_hdr((1u << 20) + 1u, 9, false, &inspected_big);
+        const uint32_t dim_9 = probe_stage1_for_pool_hdr(128u, 9, false, &inspected_ok);
+        check(inspected_0 == 0u && inspected_big == 0u && inspected_ok == 48u && dim_9 == 10u,
+              "Phase 2C: Stage-1 col_pool_view.capacity() enforces [1, 1<<20] bounds and max_cid==9 sets country_dim==10");
+
+        // cntry_pool_view.max_id() signed boundaries:
+        //   -1 -> default 128; 0 -> 1; 510 -> 511; 511 -> default 128; 32767 -> 128; 32768 -> 128
+        check(probe_stage1_for_pool_hdr(128u, -1,    false, nullptr) == 128u &&
+              probe_stage1_for_pool_hdr(128u, 0,     false, nullptr) == 1u   &&
+              probe_stage1_for_pool_hdr(128u, 510,   false, nullptr) == 511u &&
+              probe_stage1_for_pool_hdr(128u, 511,   false, nullptr) == 128u &&
+              probe_stage1_for_pool_hdr(128u, 32767, false, nullptr) == 128u &&
+              probe_stage1_for_pool_hdr(128u, 32768, false, nullptr) == 128u,
+              "Phase 2C: Stage-1 cntry_pool_view.max_id() signed boundaries (-1->128, 0->1, 510->511, 511->128, 32767->128, 32768->128) exact");
+
+        uint64_t inspected_null_cntry = 0u;
+        const uint32_t dim_null_cntry = probe_stage1_for_pool_hdr(128u, 9, true, &inspected_null_cntry);
+        check(inspected_null_cntry == 48u && dim_null_cntry == 0u,
+              "Phase 2C: Stage-1 null country_pool safely skips max_id() dereference and aborts OCC prewarm cleanly");
+
+        g_p2c_s7_tls_block_ptr = nullptr;
+    }
+
+    // Colony destruction / slot reuse invalidation & pool swap re-fetch on detour_calc_pop_ethic_weights
+    {
+        SyntheticWorld w;
+        build_synthetic_world(w, false);
+        g_active_world = &w;
+        S7ColonyTestEnv env = make_test_env(w, 2u, 0u);
+        configure_s7m_colony_test_env(&env);
+
+        uint8_t* pg0 = w.pop_groups[0].data();
+        struct RawArr { void* vt; int64_t* data; int32_t cap; int32_t sz; } out1{}, out2{};
+        int64_t tot1 = 0, tot2 = 0;
+        test_invoke_calc_pop_ethic_weights(pg0, &out1, &tot1, 1u);
+        const uint64_t fb_before = get_s7m_colony_stats().ethic_fallbacks;
+        check(tot1 > 0 && fb_before == 0u, "Phase 2C: live colony handle resolves cleanly in detour_calc_pop_ethic_weights");
+
+        // Recycle colony 0's slot (slot 0: 0x02000000 -> 0x05000000) without updating pg0->colony_handle -> must invalidate and fallback!
+        *reinterpret_cast<uint32_t*>(w.colonies[0].data() + colony_rva::kColonyHandleOff) = 0x05000000u;
+        test_invoke_calc_pop_ethic_weights(pg0, &out2, &tot2, 1u);
+        const uint64_t fb_after = get_s7m_colony_stats().ethic_fallbacks;
+        check(fb_after == fb_before + 1u,
+              "Phase 2C: colony slot generation bump invalidates pg->colony_handle and triggers clean fallback");
+
+        std::free(out1.data);
+        std::free(out2.data);
+        configure_s7m_colony_test_env(nullptr);
+        shutdown_s7m_colony(false);
+        g_active_world = nullptr;
+    }
+
+    VirtualFree(mock_pe, 0, MEM_RELEASE);
+}
+
 } // namespace
 
 int main() {
     std::printf("=== test_s7m_colony (Stage 7A Slice 3: S7M5 2-Stage Colony & Ethic OCC) ===\n");
     std::fflush(stdout);
 
-    std::printf("[1/5] test_verify_table_and_live_pe64...\n"); std::fflush(stdout);
+    std::printf("[1/6] test_verify_table_and_live_pe64...\n"); std::fflush(stdout);
     test_verify_table_and_live_pe64();
-    std::printf("[2/5] test_pure_predicates_and_sparse_weights...\n"); std::fflush(stdout);
+    std::printf("[2/6] test_pure_predicates_and_sparse_weights...\n"); std::fflush(stdout);
     test_pure_predicates_and_sparse_weights();
-    std::printf("[3/5] test_topology_guard_and_pool...\n"); std::fflush(stdout);
+    std::printf("[3/6] test_topology_guard_and_pool...\n"); std::fflush(stdout);
     test_topology_guard_and_pool();
-    std::printf("[4/5] test_concurrent_16thread_ethic_occ_cache...\n"); std::fflush(stdout);
+    std::printf("[4/6] test_concurrent_16thread_ethic_occ_cache...\n"); std::fflush(stdout);
     test_concurrent_16thread_ethic_occ_cache();
-    std::printf("[5/5] test_end_to_end_2stage_occ_prng_and_verify...\n"); std::fflush(stdout);
+    std::printf("[5/6] test_end_to_end_2stage_occ_prng_and_verify...\n"); std::fflush(stdout);
     test_end_to_end_2stage_occ_prng_and_verify();
+    std::printf("[6/6] test_phase2c_ref_database_view_and_colony_pools...\n"); std::fflush(stdout);
+    test_phase2c_ref_database_view_and_colony_pools();
 
     std::printf("=== Summary: %d passed, %d failed ===\n", g_pass, g_fail);
     std::fflush(stdout);

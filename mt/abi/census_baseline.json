@@ -7764,6 +7764,237 @@
       ],
       "function": "detour_update_ship_par_top",
       "reason": "Phase 2A S4M4 kStaticShipPtrArr CPdxArrayHeader lazy read-only migration (mts::sdk::PdxArrayConstView)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/opt_daily.cpp",
+      "forbid_all_raw_offsets": true,
+      "function": "resolve_galobj_pool_obj",
+      "reason": "Phase 2C CGalacticObject pool lookup migration (mts::sdk::PdxRefDatabaseView::resolve_or_null_object)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/opt_daily.cpp",
+      "forbid_all_raw_offsets": true,
+      "function": "resolve_ship_pool_obj",
+      "reason": "Phase 2C CShip pool lookup migration (mts::sdk::PdxRefDatabaseView::resolve_or_null_object)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/opt_daily.cpp",
+      "forbid_all_raw_offsets": true,
+      "function": "resolve_fleet_pool_obj",
+      "reason": "Phase 2C CFleet pool lookup migration (mts::sdk::PdxRefDatabaseView::resolve_or_null_object)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/opt_daily.cpp",
+      "forbid_all_raw_offsets": true,
+      "function": "resolve_country_pool_obj",
+      "reason": "Phase 2C CCountry pool lookup migration (mts::sdk::PdxRefDatabaseView::resolve_or_null_object)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/opt_daily.cpp",
+      "forbid_all_raw_offsets": true,
+      "function": "resolve_starbase_pool_obj",
+      "reason": "Phase 2C CStarbase pool lookup migration replacing resolve_pool_obj<0x20u> (mts::sdk::PdxRefDatabaseView::resolve_or_null_object)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/opt_daily.cpp",
+      "forbid_all_raw_offsets": true,
+      "function": "resolve_focus_card_pool_obj",
+      "reason": "Phase 2C CCountryFocusCard pool lookup migration (mts::sdk::PdxRefDatabaseView::resolve_or_null_object)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/opt_daily.cpp",
+      "forbid_all_raw_offsets": true,
+      "function": "read_galobj_pool_max_id",
+      "reason": "Phase 2C CGalacticObject pool signed max_id migration (mts::sdk::PdxRefDatabaseView::max_id)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/opt_daily.cpp",
+      "forbid_all_raw_offsets": true,
+      "function": "read_country_pool_max_id",
+      "reason": "Phase 2C CCountry pool signed max_id migration (mts::sdk::PdxRefDatabaseView::max_id)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/opt_daily.cpp",
+      "forbid_patterns": [
+        "\\bkPool(?:Slots|Cap|MaxId)Off\\b",
+        "\\bgal_pool\\b"
+      ],
+      "forbid_raw_offsets": [
+        24,
+        32,
+        36
+      ],
+      "function": "detour_sector_hop",
+      "reason": "Phase 2C D1 detour_sector_hop pool max_id migration (mts::sdk::PdxRefDatabaseView::max_id)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/opt_daily.cpp",
+      "forbid_patterns": [
+        "\\bkPool(?:Slots|Cap|MaxId)Off\\b",
+        "\\bship_pool\\b",
+        "\\bresolve_pool_obj\\b"
+      ],
+      "forbid_raw_offsets": [
+        24,
+        36
+      ],
+      "function": "flush_deferred_ships",
+      "reason": "Phase 2C D2 flush_deferred_ships CShip pool lookup migration (mts::sdk::PdxRefDatabaseView::resolve_or_null_object)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/opt_daily.cpp",
+      "forbid_patterns": [
+        "\\bkPool(?:Slots|Cap|MaxId)Off\\b",
+        "\\b(?:fleet|ship)_pool\\b",
+        "\\bresolve_pool_obj\\b"
+      ],
+      "forbid_raw_offsets": [
+        32,
+        36,
+        48
+      ],
+      "function": "detour_ship_recalc",
+      "reason": "Phase 2C D2 detour_ship_recalc CFleet pool lookup migration (mts::sdk::PdxRefDatabaseView::resolve_or_null_object)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/opt_daily.cpp",
+      "forbid_patterns": [
+        "\\bkPool(?:Slots|Cap|MaxId)Off\\b",
+        "\\b(?:gal|fleet|country|sb)_pool\\b",
+        "\\bresolve_pool_obj\\b"
+      ],
+      "forbid_raw_offsets": [
+        24,
+        32
+      ],
+      "function": "detour_country_sys_access",
+      "reason": "Phase 2C D4 detour_country_sys_access CGalacticObject/CFleet/CCountry/CStarbase pool lookup migration"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/opt_daily.cpp",
+      "forbid_patterns": [
+        "\\bkPool(?:Slots|Cap|MaxId)Off\\b",
+        "\\b(?:card|country)_pool\\b",
+        "\\bresolve_pool_obj\\b"
+      ],
+      "function": "detour_focus_daily",
+      "reason": "Phase 2C D5 detour_focus_daily CCountryFocusCard lookup and CCountry pool max_id migration"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/opt_daily.cpp",
+      "forbid_patterns": [
+        "\\bkPoolMaxIdOff\\b"
+      ],
+      "forbid_raw_offsets": [
+        36
+      ],
+      "function": "sector_hop_bfs_core",
+      "reason": "Phase 2C D1 sector_hop_bfs_core header max_id migration preserving hoisted inner-loop pool_cap/pool_slots for Phase 2D"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/opt_s7m_colony.cpp",
+      "forbid_all_raw_offsets": true,
+      "function": "resolve_country_pool_entity",
+      "reason": "Phase 2C S7M5 CCountry pool lookup migration (mts::sdk::PdxRefDatabaseView::try_resolve)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/opt_s7m_colony.cpp",
+      "forbid_all_raw_offsets": true,
+      "function": "resolve_colony_pool_entity",
+      "reason": "Phase 2C S7M5 CColony pool lookup migration (mts::sdk::PdxRefDatabaseView::try_resolve)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/opt_s7m_colony.cpp",
+      "forbid_all_raw_offsets": true,
+      "function": "resolve_pop_group_pool_entity",
+      "reason": "Phase 2C S7M5 CPopGroup pool lookup migration (mts::sdk::PdxRefDatabaseView::try_resolve)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/opt_s7m_colony.cpp",
+      "forbid_patterns": [
+        "\\bkPool(?:Slots|Cap|MaxId)Off\\b",
+        "\\b(?:pg|country|col)_pool\\b",
+        "\\bresolve_pool_entity\\b"
+      ],
+      "forbid_raw_offsets": [
+        24,
+        36
+      ],
+      "function": "compute_colony_occ_fingerprint",
+      "reason": "Phase 2C S7M5 compute_colony_occ_fingerprint CCountry/CPopGroup pool lookup migration"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/opt_s7m_colony.cpp",
+      "forbid_patterns": [
+        "\\bkPool(?:Slots|Cap|MaxId)Off\\b",
+        "\\b(?:pg|country|col)_pool\\b",
+        "\\bresolve_pool_entity\\b"
+      ],
+      "forbid_raw_offsets": [
+        24,
+        36
+      ],
+      "function": "stage1_worker_fn",
+      "reason": "Phase 2C S7M5 stage1_worker_fn CPopGroup pool lookup migration"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/opt_s7m_colony.cpp",
+      "forbid_patterns": [
+        "\\bkPool(?:Slots|Cap|MaxId)Off\\b",
+        "\\b(?:col|cntry|country|pg)_pool\\b",
+        "\\bresolve_pool_entity\\b"
+      ],
+      "forbid_raw_offsets": [
+        24,
+        32,
+        36
+      ],
+      "function": "run_stage1_parallel_precompute",
+      "reason": "Phase 2C S7M5 run_stage1_parallel_precompute capacity(), max_id(), and CColony pool lookup migration"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/opt_s7m_colony.cpp",
+      "forbid_patterns": [
+        "\\bkPool(?:Slots|Cap|MaxId)Off\\b",
+        "\\b(?:c|col|country|pg)_pool\\b",
+        "\\bget_country_pool\\b",
+        "\\bresolve_pool_entity\\b"
+      ],
+      "forbid_raw_offsets": [
+        24,
+        32,
+        36
+      ],
+      "function": "detour_calc_pop_ethic_weights",
+      "reason": "Phase 2C S7M5 detour_calc_pop_ethic_weights CColony/CCountry pool lookup migration"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/opt_s7m_colony.cpp",
+      "forbid_all_raw_offsets": true,
+      "function": "test_corrupt_cached_ethic_entry",
+      "reason": "Phase 2C S7M5 test_corrupt_cached_ethic_entry CColony pool lookup migration"
     }
   ],
   "files": {

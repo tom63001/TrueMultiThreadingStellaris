@@ -1,0 +1,490 @@
+{
+  "schema_version": 1,
+  "target_id": "win64_v462_9281",
+  "domain": "entities",
+  "records": [
+    {
+      "semantic_id": "stellaris.CGalacticObject",
+      "cpp_name": "CGalacticObject",
+      "status": "verified",
+      "min_readable_size": 12,
+      "alignment": 8,
+      "fields": [
+        {
+          "name": "handle",
+          "semantic_id": "stellaris.CGalacticObject.handle",
+          "offset": 8,
+          "type": "uint32",
+          "access": "read"
+        }
+      ],
+      "provenance": {
+        "method": "static_disassembly_and_unit_parity",
+        "verified_against_target": "win64_v462_9281",
+        "summary": "Verified 32-bit TPdxReferenceObject<CGalacticObject> self-handle at +0x08 across SectorHopAllowUnassigned and CCountry::UpdateSystemAccessCache against kGalObjPoolPtr (0x0335a398) and kNullGalObjPtr (0x03359b80)."
+      },
+      "evidence": [
+        {
+          "rva": "0x00a5c30b",
+          "symbol": "SectorHopAllowUnassigned neighbor lookup (kGalObjPoolPtr 0x0335a398)",
+          "detail": "0x00a5c328 mov rdx,[rax+rcx*8+8]; 0x00a5c32d test rdx,rdx; 0x00a5c330 je; 0x00a5c332 cmp dword ptr [rdx+8],ebx (uint32 handle at +0x08)"
+        },
+        {
+          "rva": "0x00823c60",
+          "symbol": "CCountry::UpdateSystemAccessCache system loop (kGalObjPoolPtr 0x0335a398)",
+          "detail": "0x00823c8f cmp dword ptr [r12+8],r8d (pool handle match); 0x00823caf mov eax,dword ptr [r12+8]; and eax,0xffffff (system index); 0x008240e1 mov r9d,dword ptr [r12+8] (restricted system comparison)"
+        }
+      ],
+      "consumers": [
+        "opt_daily"
+      ],
+      "consumer_contracts": {
+        "opt_daily": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_galobj_pool_obj": [
+              "handle"
+            ]
+          }
+        }
+      },
+      "candidate_consumers": [
+        "opt_ai",
+        "opt_distmatrix",
+        "opt_micro",
+        "opt_s4_ai",
+        "opt_s4_daily",
+        "opt_s4_micro",
+        "opt_s5_daily",
+        "opt_s7_interior",
+        "opt_s7m_border",
+        "opt_s8b_fleet_serial",
+        "opt_s8d_storm_vis",
+        "opt_s9a_phase4_fleet",
+        "opt_s9d_sys3d_render"
+      ]
+    },
+    {
+      "semantic_id": "stellaris.CShip",
+      "cpp_name": "CShip",
+      "status": "verified",
+      "min_readable_size": 28,
+      "alignment": 8,
+      "fields": [
+        {
+          "name": "handle",
+          "semantic_id": "stellaris.CShip.handle",
+          "offset": 24,
+          "type": "uint32",
+          "access": "read"
+        }
+      ],
+      "provenance": {
+        "method": "static_disassembly_and_unit_parity",
+        "verified_against_target": "win64_v462_9281",
+        "summary": "Verified 32-bit TPdxReferenceObject<CShip> self-handle at +0x18 (24) across CGameState::DailyUpdate ship loop, CShip::GetRef helper, and ship batch update against kShipPoolPtr (0x0335a1c8) and kNullShipPtr (0x033587a8)."
+      },
+      "evidence": [
+        {
+          "rva": "0x002fc400",
+          "symbol": "CGameState::DailyUpdate serial CShip loop (kShipPoolPtr 0x0335a1c8)",
+          "detail": "0x002fc42d mov rbx,[rax+rcx*8+8]; 0x002fc432 test rbx,rbx; 0x002fc437 cmp dword ptr [rbx+0x18],r8d; 0x002fc43d mov rbx,[0x033587a8] (kNullShipPtr)"
+        },
+        {
+          "rva": "0x0033ea70",
+          "symbol": "CShip::GetRef helper (called at 0x002fc475 and 0x002fc4ac)",
+          "detail": "0x0033ea76 test rdx,rdx; 0x0033ea85 mov eax,dword ptr [rdx+0x18]; 0x0033ea88 mov dword ptr [rcx],eax"
+        },
+        {
+          "rva": "0x00366b5e",
+          "symbol": "CShip batch update lookup (kShipPoolPtr 0x0335a1c8)",
+          "detail": "0x00366b8f mov rsi,[rsi+rax*8+8]; 0x00366b99 cmp dword ptr [rsi+0x18],r8d"
+        }
+      ],
+      "consumers": [
+        "opt_daily"
+      ],
+      "consumer_contracts": {
+        "opt_daily": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_ship_pool_obj": [
+              "handle"
+            ]
+          }
+        }
+      },
+      "candidate_consumers": [
+        "opt_micro",
+        "opt_s4_micro",
+        "opt_s5_daily",
+        "opt_s8b_fleet_serial",
+        "opt_s9a_phase4_fleet",
+        "opt_s9b_weapon_target",
+        "opt_s9c_ship_dmgmath",
+        "opt_s9d_sys3d_render"
+      ]
+    },
+    {
+      "semantic_id": "stellaris.CFleet",
+      "cpp_name": "CFleet",
+      "status": "verified",
+      "min_readable_size": 52,
+      "alignment": 8,
+      "fields": [
+        {
+          "name": "handle",
+          "semantic_id": "stellaris.CFleet.handle",
+          "offset": 48,
+          "type": "uint32",
+          "access": "read"
+        }
+      ],
+      "provenance": {
+        "method": "static_disassembly_and_unit_parity",
+        "verified_against_target": "win64_v462_9281",
+        "summary": "Verified 32-bit TPdxReferenceObject<CFleet> self-handle at +0x30 (48) across CShip::RecalculateStats and both fleet loops in CCountry::UpdateSystemAccessCache against kFleetPoolPtr (0x03357ba0) and kNullFleetPtr (0x03358130)."
+      },
+      "evidence": [
+        {
+          "rva": "0x00dd90e6",
+          "symbol": "CShip::RecalculateStats fleet resolution (kFleetPoolPtr 0x03357ba0)",
+          "detail": "0x00dd911a mov r8d,[rsi+0xa58] (ship->fleet_handle); 0x00dd9137 mov rbx,[rax+rcx*8+8]; 0x00dd9141 cmp dword ptr [rbx+0x30],r8d; 0x00dd9147 mov rbx,[0x03358130] (kNullFleetPtr)"
+        },
+        {
+          "rva": "0x00823d35",
+          "symbol": "CCountry::UpdateSystemAccessCache hostile fleet scans (kFleetPoolPtr 0x03357ba0)",
+          "detail": "0x00823d5c mov rbx,[rbx+rcx*8+8]; 0x00823d66 cmp dword ptr [rbx+0x30],edx; second loop 0x00823f73..0x00823f7d cmp dword ptr [rbx+0x30],edx"
+        }
+      ],
+      "consumers": [
+        "opt_daily"
+      ],
+      "consumer_contracts": {
+        "opt_daily": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_fleet_pool_obj": [
+              "handle"
+            ]
+          }
+        }
+      },
+      "candidate_consumers": [
+        "opt_micro",
+        "opt_s4_daily",
+        "opt_s4_micro",
+        "opt_s5_daily",
+        "opt_s8b_fleet_serial",
+        "opt_s9a_phase4_fleet",
+        "opt_s9b_weapon_target",
+        "opt_s9d_sys3d_render"
+      ]
+    },
+    {
+      "semantic_id": "stellaris.CCountry",
+      "cpp_name": "CCountry",
+      "status": "verified",
+      "min_readable_size": 36,
+      "alignment": 8,
+      "fields": [
+        {
+          "name": "handle",
+          "semantic_id": "stellaris.CCountry.handle",
+          "offset": 32,
+          "type": "uint32",
+          "access": "read"
+        }
+      ],
+      "provenance": {
+        "method": "static_disassembly_and_unit_parity",
+        "verified_against_target": "win64_v462_9281",
+        "summary": "Verified 32-bit TPdxReferenceObject<CCountry> self-handle at +0x20 (32) across CCountry::UpdateSystemAccessCache, CCountryFocusManager::DailyUpdate, CGalacticObject::GetOwner, and GetPopGroupOwnerCountry against kCountryPoolPtr (0x0335a1e8) and kNullCountryPtr (0x03358118)."
+      },
+      "evidence": [
+        {
+          "rva": "0x00823e26",
+          "symbol": "CCountry::UpdateSystemAccessCache fleet-owner lookups (kCountryPoolPtr 0x0335a1e8)",
+          "detail": "0x00823e55 mov rdi,[rcx+rdx*8+8]; 0x00823e5f cmp dword ptr [rdi+0x20],r8d; second branch 0x0082406f..0x00824079 cmp dword ptr [rcx+0x20],r8d"
+        },
+        {
+          "rva": "0x00a7c6e5",
+          "symbol": "CCountryFocusManager::DailyUpdate event scope country handle read",
+          "detail": "0x00a7c6e5 mov rax,[r13+8] (focus_mgr->country); 0x00a7c6e9 mov ecx,dword ptr [rax+0x20] (country->handle); 0x00a7c6f5 mov [rsp+0x30],ecx"
+        },
+        {
+          "rva": "0x0073d017",
+          "symbol": "GetPopGroupOwnerCountry & CGalacticObject::GetOwner (kCountryPoolPtr 0x0335a1e8)",
+          "detail": "0x0073d032 mov rcx,[rcx+rdx*8+8]; 0x0073d03c cmp dword ptr [rcx+0x20],eax; also 0x00970d53 cmp dword ptr [rax+0x20],r8d"
+        }
+      ],
+      "consumers": [
+        "opt_daily",
+        "opt_s7m_colony"
+      ],
+      "consumer_contracts": {
+        "opt_daily": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_country_pool_obj": [
+              "handle"
+            ]
+          }
+        },
+        "opt_s7m_colony": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_country_pool_entity": [
+              "handle"
+            ]
+          }
+        }
+      },
+      "candidate_consumers": [
+        "opt_ai",
+        "opt_micro",
+        "opt_s4_ai",
+        "opt_s4_daily",
+        "opt_s4_micro",
+        "opt_s5_daily",
+        "opt_s7_interior",
+        "opt_s7m_army",
+        "opt_s7m_border",
+        "opt_s8b_fleet_serial",
+        "opt_s8c_pop_daily",
+        "opt_s8d_storm_vis"
+      ]
+    },
+    {
+      "semantic_id": "stellaris.CStarbase",
+      "cpp_name": "CStarbase",
+      "status": "verified",
+      "min_readable_size": 36,
+      "alignment": 8,
+      "fields": [
+        {
+          "name": "handle",
+          "semantic_id": "stellaris.CStarbase.handle",
+          "offset": 32,
+          "type": "uint32",
+          "access": "read"
+        }
+      ],
+      "provenance": {
+        "method": "static_disassembly_and_unit_parity",
+        "verified_against_target": "win64_v462_9281",
+        "summary": "Verified 32-bit TPdxReferenceObject<CStarbase> self-handle at +0x20 (32) in CCountry::UpdateSystemAccessCache (confirming opt_daily.cpp:1211 resolve_pool_obj<0x20u>) and two independent starbase helpers against kStarbasePoolPtr (0x0335a338) and kNullStarbasePtr (0x03357f10)."
+      },
+      "evidence": [
+        {
+          "rva": "0x00824120",
+          "symbol": "CCountry::UpdateSystemAccessCache starbase bit-4 check (kStarbasePoolPtr 0x0335a338)",
+          "detail": "0x0082412c mov r8d,[r12+0x12f8] (sys->starbase_handle); 0x0082414a mov rax,[rax+rcx*8+8]; 0x00824154 cmp dword ptr [rax+0x20],r8d; 0x0082415a mov rax,[0x03357f10] (kNullStarbasePtr)"
+        },
+        {
+          "rva": "0x00f42a70",
+          "symbol": "CStarbaseManager lookup helper & starbase dirty helper (kStarbasePoolPtr 0x0335a338)",
+          "detail": "0x00f42a9d mov rcx,[rax+rcx*8+8]; 0x00f42aa7 cmp dword ptr [rcx+0x20],ebx; also 0x00e386fc..0x00e38706 cmp dword ptr [rbx+0x20],r8d"
+        }
+      ],
+      "consumers": [
+        "opt_daily"
+      ],
+      "consumer_contracts": {
+        "opt_daily": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_starbase_pool_obj": [
+              "handle"
+            ]
+          }
+        }
+      },
+      "candidate_consumers": [
+        "opt_s4_ai",
+        "opt_s5_daily"
+      ]
+    },
+    {
+      "semantic_id": "stellaris.CCountryFocusCard",
+      "cpp_name": "CCountryFocusCard",
+      "status": "verified",
+      "min_readable_size": 20,
+      "alignment": 8,
+      "fields": [
+        {
+          "name": "handle",
+          "semantic_id": "stellaris.CCountryFocusCard.handle",
+          "offset": 16,
+          "type": "uint32",
+          "access": "read"
+        }
+      ],
+      "provenance": {
+        "method": "static_disassembly_and_unit_parity",
+        "verified_against_target": "win64_v462_9281",
+        "summary": "Verified 32-bit TPdxReferenceObject<CCountryFocusCard> self-handle at +0x10 (16) across CCountryFocusManager::DailyUpdate and its card-completion helper against kFocusCardPoolPtr (0x0335a180) and kNullFocusCardPtr (0x03359858)."
+      },
+      "evidence": [
+        {
+          "rva": "0x00a7c712",
+          "symbol": "CCountryFocusManager::DailyUpdate active card loop (kFocusCardPoolPtr 0x0335a180)",
+          "detail": "0x00a7c74e mov rdi,[rax+rcx*8+8]; 0x00a7c753 test rdi,rdi; 0x00a7c758 cmp dword ptr [rdi+0x10],r8d; 0x00a7c75e mov rdi,rdx (kNullFocusCardPtr 0x03359858)"
+        },
+        {
+          "rva": "0x00a7ceac",
+          "symbol": "CCountryFocusManager::OnCardCompleted helper (kFocusCardPoolPtr 0x0335a180)",
+          "detail": "0x00a7ced2 mov rdi,[rax+rcx*8+8]; 0x00a7cedc cmp dword ptr [rdi+0x10],ebx; 0x00a7cee1 mov rdi,[0x03359858]"
+        }
+      ],
+      "consumers": [
+        "opt_daily"
+      ],
+      "consumer_contracts": {
+        "opt_daily": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_focus_card_pool_obj": [
+              "handle"
+            ]
+          }
+        }
+      },
+      "candidate_consumers": []
+    },
+    {
+      "semantic_id": "stellaris.CColony",
+      "cpp_name": "CColony",
+      "status": "verified",
+      "min_readable_size": 20,
+      "alignment": 8,
+      "fields": [
+        {
+          "name": "handle",
+          "semantic_id": "stellaris.CColony.handle",
+          "offset": 16,
+          "type": "uint32",
+          "access": "read"
+        }
+      ],
+      "provenance": {
+        "method": "static_disassembly_and_unit_parity",
+        "verified_against_target": "win64_v462_9281",
+        "summary": "Verified 32-bit TPdxReferenceObject<CColony> self-handle at +0x10 (16) across CColonyManager::MonthlyUpdate serial commit loop, CColony::MonthlyUpdateSerial, CColony::UpdateMigration, and GetPopGroupOwnerCountry against kColonyPoolPtr (0x0335a388) and kNullColonyPtr (0x03359b88); .rdata string at 0x025cf770 (colony.cpp) and [colony+0x10f8] -> 0x00deb860 -> CPlanet* confirm pool 0x0335a388 stores CColony (sizeof 0x1278)."
+      },
+      "evidence": [
+        {
+          "rva": "0x00f70563",
+          "symbol": "CColonyManager::MonthlyUpdate serial commit loop (kColonyPoolPtr 0x0335a388)",
+          "detail": "0x00f7058d mov rbx,[rax+rcx*8+8]; 0x00f70592 test rbx,rbx; 0x00f70597 cmp dword ptr [rbx+0x10],r8d; 0x00f7059d mov rbx,[0x03359b88] (kNullColonyPtr)"
+        },
+        {
+          "rva": "0x00eeb920",
+          "symbol": "CColony::MonthlyUpdateSerial & CColony::UpdateMigration (kColonyPoolPtr 0x0335a388)",
+          "detail": "0x00eeb920 mov ecx,dword ptr [rdi+0x10] (direct colony->handle read); 0x00ee3990..0x00ee399a cmp dword ptr [rbx+0x10],ecx (migration destination colony lookup)"
+        },
+        {
+          "rva": "0x0073cfa0",
+          "symbol": "GetPopGroupOwnerCountry colony lookup (kColonyPoolPtr 0x0335a388)",
+          "detail": "0x0073cfb0 mov r8d,[rcx+0x1a8] (pop_group->colony_handle); 0x0073cfcd mov rcx,[rax+rcx*8+8]; 0x0073cfd7 cmp dword ptr [rcx+0x10],r8d"
+        }
+      ],
+      "consumers": [
+        "opt_s7m_colony"
+      ],
+      "consumer_contracts": {
+        "opt_s7m_colony": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_colony_pool_entity": [
+              "handle"
+            ]
+          }
+        }
+      },
+      "candidate_consumers": [
+        "opt_s4_daily",
+        "opt_s7m_species_ethic",
+        "opt_s8c_pop_daily",
+        "opt_s8d_storm_vis"
+      ],
+      "exclusions_note": "opt_s4_daily, opt_s7m_species_ethic, and opt_s8d_storm_vis reference pool 0x0335a388 / sentinel 0x03359b88 under the historical alias kPlanetPoolPtr / kNullPlanetPtr."
+    },
+    {
+      "semantic_id": "stellaris.CPopGroup",
+      "cpp_name": "CPopGroup",
+      "status": "verified",
+      "min_readable_size": 20,
+      "alignment": 8,
+      "fields": [
+        {
+          "name": "handle",
+          "semantic_id": "stellaris.CPopGroup.handle",
+          "offset": 16,
+          "type": "uint32",
+          "access": "read"
+        }
+      ],
+      "provenance": {
+        "method": "static_disassembly_and_unit_parity",
+        "verified_against_target": "win64_v462_9281",
+        "summary": "Verified 32-bit TPdxReferenceObject<CPopGroup> self-handle at +0x10 (16) across CColony::UpdateMigration, colony pop-group update/modifier loops, and TPdxRefDatabase<CPopGroup, 8u>::DestroyObject against kPopGroupPoolPtr (0x0335a1d0) and kNullPopGroupPtr (0x03358888)."
+      },
+      "evidence": [
+        {
+          "rva": "0x00ee3920",
+          "symbol": "CColony::UpdateMigration source pop-group lookup (kPopGroupPoolPtr 0x0335a1d0)",
+          "detail": "0x00ee392c mov r8d,[rbp-4]; 0x00ee3946 mov rdi,[rax+rcx*8+8]; 0x00ee3950 cmp dword ptr [rdi+0x10],r8d; 0x00ee3956 mov rdi,[0x03358888] (kNullPopGroupPtr)"
+        },
+        {
+          "rva": "0x0075f0c0",
+          "symbol": "Colony pop-group loops (0x0075f0c0 & 0x00760fee, kPopGroupPoolPtr 0x0335a1d0)",
+          "detail": "0x0075f0e5 mov rcx,[rax+rcx*8+8]; 0x0075f0ef cmp dword ptr [rcx+0x10],r8d; also 0x0076101e..0x00761028 cmp dword ptr [rax+0x10],edx"
+        },
+        {
+          "rva": "0x0033e7a6",
+          "symbol": "TPdxRefDatabase<CPopGroup, 8u>::DestroyObject (kPopGroupPoolPtr 0x0335a1d0)",
+          "detail": "0x0033e7de cmp dword ptr [r14+0x10],edx; 0x0033e811 mov ebx,dword ptr [r14+0x10]; 0x0033e818 or ebx,0xffffff (preserves high-8-bit generation tag across 0x870-byte memset)"
+        }
+      ],
+      "consumers": [
+        "opt_s7m_colony"
+      ],
+      "consumer_contracts": {
+        "opt_s7m_colony": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_pop_group_pool_entity": [
+              "handle"
+            ]
+          }
+        }
+      },
+      "candidate_consumers": [
+        "opt_s7m_army",
+        "opt_s7m_species_ethic",
+        "opt_s8a_popmod_lazy",
+        "opt_s8c_pop_daily",
+        "opt_s8d_storm_vis"
+      ]
+    }
+  ]
+}

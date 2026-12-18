@@ -17,6 +17,9 @@
 #include <new>
 #include <vector>
 
+#include "mts_sdk/ref_database_view.h"
+#include "win64_v462_9281/layouts.g.h"
+
 namespace mts {
 
 namespace {
@@ -453,28 +456,86 @@ inline uint64_t qpc_freq() noexcept {
 }
 
 // ============================================================================
-// Exact Stellaris CEntityPool Lookup Helpers
+// Exact Stellaris CEntityPool Lookup Helpers (mts::sdk::PdxRefDatabaseView)
 // ============================================================================
-template <size_t HandleOffset>
-inline void* resolve_pool_obj(const uint8_t* pool, void* null_obj, uint32_t handle) noexcept {
-    if (pool) {
-        const uint32_t idx = handle & 0x00FFFFFFu;
-        const uint32_t cap = *reinterpret_cast<const uint32_t*>(pool + daily_rva::kPoolCapOff);
-        if (idx < cap) {
-            const uint8_t* slots = *reinterpret_cast<const uint8_t* const*>(pool + daily_rva::kPoolSlotsOff);
-            if (slots) {
-                void* obj = *reinterpret_cast<void* const*>(slots + static_cast<size_t>(idx) * 16u + 8u);
-                if (obj) {
-                    const uint32_t obj_h = *reinterpret_cast<const uint32_t*>(
-                        static_cast<const uint8_t*>(obj) + HandleOffset);
-                    if (obj_h == handle) {
-                        return obj;
-                    }
-                }
-            }
-        }
-    }
-    return null_obj;
+using V462RefDbHeaderLayout = ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseHeaderLayout;
+using V462RefDbSlotLayout   = ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseSlotLayout;
+
+using V462GalObjRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
+    V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CGalacticObjectLayout>;
+using V462ShipRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
+    V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CShipLayout>;
+using V462FleetRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
+    V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CFleetLayout>;
+using V462CountryRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
+    V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CCountryLayout>;
+using V462StarbaseRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
+    V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CStarbaseLayout>;
+using V462FocusCardRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
+    V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CCountryFocusCardLayout>;
+
+__forceinline void* resolve_galobj_pool_obj(
+    const uint8_t*                                   pool,
+    void*                                            null_obj,
+    ::mts::sdk::PdxRef<::mts::sdk::CGalacticObject>  handle) noexcept
+{
+    return ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CGalacticObject, V462GalObjRefDbLayout>::from_raw(pool)
+        .resolve_or_null_object(handle, null_obj);
+}
+
+__forceinline void* resolve_ship_pool_obj(
+    const uint8_t*                          pool,
+    void*                                   null_obj,
+    ::mts::sdk::PdxRef<::mts::sdk::CShip>   handle) noexcept
+{
+    return ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CShip, V462ShipRefDbLayout>::from_raw(pool)
+        .resolve_or_null_object(handle, null_obj);
+}
+
+__forceinline void* resolve_fleet_pool_obj(
+    const uint8_t*                           pool,
+    void*                                    null_obj,
+    ::mts::sdk::PdxRef<::mts::sdk::CFleet>   handle) noexcept
+{
+    return ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CFleet, V462FleetRefDbLayout>::from_raw(pool)
+        .resolve_or_null_object(handle, null_obj);
+}
+
+__forceinline void* resolve_country_pool_obj(
+    const uint8_t*                             pool,
+    void*                                      null_obj,
+    ::mts::sdk::PdxRef<::mts::sdk::CCountry>   handle) noexcept
+{
+    return ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CCountry, V462CountryRefDbLayout>::from_raw(pool)
+        .resolve_or_null_object(handle, null_obj);
+}
+
+__forceinline void* resolve_starbase_pool_obj(
+    const uint8_t*                              pool,
+    void*                                       null_obj,
+    ::mts::sdk::PdxRef<::mts::sdk::CStarbase>   handle) noexcept
+{
+    return ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CStarbase, V462StarbaseRefDbLayout>::from_raw(pool)
+        .resolve_or_null_object(handle, null_obj);
+}
+
+__forceinline void* resolve_focus_card_pool_obj(
+    const uint8_t*                                      pool,
+    void*                                               null_obj,
+    ::mts::sdk::PdxRef<::mts::sdk::CCountryFocusCard>   handle) noexcept
+{
+    return ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CCountryFocusCard, V462FocusCardRefDbLayout>::from_raw(pool)
+        .resolve_or_null_object(handle, null_obj);
+}
+
+__forceinline int32_t read_galobj_pool_max_id(const uint8_t* gal_pool) noexcept {
+    return ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CGalacticObject, V462RefDbHeaderLayout>::from_raw(gal_pool)
+        .max_id();
+}
+
+__forceinline int32_t read_country_pool_max_id(const uint8_t* country_pool) noexcept {
+    return ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CCountry, V462RefDbHeaderLayout>::from_raw(country_pool)
+        .max_id();
 }
 
 inline uint8_t* read_global_ptr(uint32_t rva) noexcept {
@@ -560,7 +621,7 @@ uint16_t __fastcall detour_sector_hop(
         return orig(src, dst, out_err, p_country_id, pp_sector, p_max_jumps);
     }
 
-    const int32_t max_id = *reinterpret_cast<const int32_t*>(gal_pool + daily_rva::kPoolMaxIdOff);
+    const int32_t max_id = read_galobj_pool_max_id(gal_pool);
     const int32_t num_sys = max_id + 1;
     // Vanilla uses signed int16_t node IDs (0..32767); fall back if ever exceeded.
     if (num_sys <= 0 || num_sys > 32767) {
@@ -662,8 +723,8 @@ void flush_deferred_ships() noexcept {
     }
     using ShipIsValidFn = uint8_t (__fastcall*)(void*);
     for (size_t i = 0; i < raw_n; ++i) {
-        void* const s = resolve_pool_obj<daily_rva::kShipHandleOff>(
-            ship_pool, null_ship, g_daily.deferred_ship_handles[i].raw());
+        void* const s = resolve_ship_pool_obj(
+            ship_pool, null_ship, g_daily.deferred_ship_handles[i]);
         if (s != nullptr && s != null_ship) {
             auto* const vtbl = *reinterpret_cast<void* const* const*>(s);
             if (vtbl != nullptr && reinterpret_cast<ShipIsValidFn>(vtbl[4])(s) != 0u) {
@@ -738,7 +799,8 @@ void __fastcall detour_ship_recalc(void* ship, uint8_t autogen_design) {
             const uint32_t fleet_h    = *reinterpret_cast<const uint32_t*>(
                 static_cast<const uint8_t*>(ship) + daily_rva::kShipFleetHandleOff);
             const uint8_t* fleet = static_cast<const uint8_t*>(
-                resolve_pool_obj<daily_rva::kFleetHandleOff>(fleet_pool, null_fleet, fleet_h));
+                resolve_fleet_pool_obj(
+                    fleet_pool, null_fleet, ::mts::sdk::PdxRef<::mts::sdk::CFleet>::from_raw(fleet_h)));
             const bool fleet_repairing = (fleet != nullptr) &&
                 (((*reinterpret_cast<const uint32_t*>(fleet + daily_rva::kFleetFlagsOff)) & (1u << 18)) != 0u);
             if (!fleet_repairing) {
@@ -1060,7 +1122,8 @@ void __fastcall detour_country_sys_access(void* country) {
                 const uint32_t h   = blocked_ptr[i];
                 const uint32_t idx = h & 0x00FFFFFFu;
                 if (idx < static_cast<uint32_t>(dim)) {
-                    void* obj = resolve_pool_obj<daily_rva::kGalObjHandleOff>(gal_pool, null_gal, h);
+                    void* obj = resolve_galobj_pool_obj(
+                        gal_pool, null_gal, ::mts::sdk::PdxRef<::mts::sdk::CGalacticObject>::from_raw(h));
                     if (obj != null_gal && *reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(obj) + daily_rva::kGalObjHandleOff) == h) {
                         t_access_bits.blocked_gen[idx] = gen;
                     }
@@ -1077,7 +1140,8 @@ void __fastcall detour_country_sys_access(void* country) {
                 const uint32_t h   = restrict_ptr[i];
                 const uint32_t idx = h & 0x00FFFFFFu;
                 if (idx < static_cast<uint32_t>(dim)) {
-                    void* obj = resolve_pool_obj<daily_rva::kGalObjHandleOff>(gal_pool, null_gal, h);
+                    void* obj = resolve_galobj_pool_obj(
+                        gal_pool, null_gal, ::mts::sdk::PdxRef<::mts::sdk::CGalacticObject>::from_raw(h));
                     if (obj != null_gal && *reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(obj) + daily_rva::kGalObjHandleOff) == h) {
                         t_access_bits.restricted_gen[idx] = gen;
                     }
@@ -1103,7 +1167,8 @@ void __fastcall detour_country_sys_access(void* country) {
         // Software prefetch CGalacticObject (5,592 B stride > 4 KB) 4 systems ahead
         if (i + 4 < sys_count) {
             const uint32_t pf_h = sys_handles[i + 4];
-            void* pf_sys = resolve_pool_obj<daily_rva::kGalObjHandleOff>(gal_pool, null_gal, pf_h);
+            void* pf_sys = resolve_galobj_pool_obj(
+                gal_pool, null_gal, ::mts::sdk::PdxRef<::mts::sdk::CGalacticObject>::from_raw(pf_h));
             if (pf_sys) {
                 const char* p = static_cast<const char*>(pf_sys);
                 _mm_prefetch(p,          _MM_HINT_T0); // vtable + handle
@@ -1113,7 +1178,8 @@ void __fastcall detour_country_sys_access(void* country) {
             }
         }
 
-        void* sys = resolve_pool_obj<daily_rva::kGalObjHandleOff>(gal_pool, null_gal, sys_handles[i]);
+        void* sys = resolve_galobj_pool_obj(
+            gal_pool, null_gal, ::mts::sdk::PdxRef<::mts::sdk::CGalacticObject>::from_raw(sys_handles[i]));
         if (!galobj_is_valid(sys)) continue;
 
         auto* const s_bytes = static_cast<uint8_t*>(sys);
@@ -1126,7 +1192,8 @@ void __fastcall detour_country_sys_access(void* country) {
         // Bit 0: exact 0x00823680(country, sys)
         uint16_t flags = 0;
         const uint32_t sys_owner_h = *reinterpret_cast<const uint32_t*>(s_bytes + daily_rva::kGalObjOwnerHandleOff);
-        void* sys_owner_resolved = resolve_pool_obj<daily_rva::kCountryHandleOff>(country_pool, null_country, sys_owner_h);
+        void* sys_owner_resolved = resolve_country_pool_obj(
+            country_pool, null_country, ::mts::sdk::PdxRef<::mts::sdk::CCountry>::from_raw(sys_owner_h));
         if (sys_owner_resolved != country && t_access_bits.blocked_gen[sys_idx] == gen) {
             flags |= 1u;
         }
@@ -1148,11 +1215,13 @@ void __fastcall detour_country_sys_access(void* country) {
                 const int32_t   f_cnt = *reinterpret_cast<const int32_t*>(s_bytes + daily_rva::kGalObjFleetsCountOff);
                 void* found_fleet = null_fleet;
                 for (int32_t fi = 0; fi < f_cnt; ++fi) {
-                    void* flt = resolve_pool_obj<daily_rva::kFleetHandleOff>(fleet_pool, null_fleet, f_arr[fi]);
+                    void* flt = resolve_fleet_pool_obj(
+                        fleet_pool, null_fleet, ::mts::sdk::PdxRef<::mts::sdk::CFleet>::from_raw(f_arr[fi]));
                     const auto* fb = static_cast<const uint8_t*>(flt);
                     if (!fleet_passes_hostile_filter(fb, country, cloak_det)) continue;
                     const uint32_t fo_h = *reinterpret_cast<const uint32_t*>(fb + daily_rva::kFleetOwnerHandleOff);
-                    void* fowner = resolve_pool_obj<daily_rva::kCountryHandleOff>(country_pool, null_country, fo_h);
+                    void* fowner = resolve_country_pool_obj(
+                        country_pool, null_country, ::mts::sdk::PdxRef<::mts::sdk::CCountry>::from_raw(fo_h));
                     if (fowner == country) continue;
                     if (g_daily.fn_country_hostile(fowner, country)) {
                         found_fleet = flt;
@@ -1179,11 +1248,13 @@ void __fastcall detour_country_sys_access(void* country) {
                     const int32_t   f_cnt = *reinterpret_cast<const int32_t*>(s_bytes + daily_rva::kGalObjFleetsCountOff);
                     void* found_fleet = null_fleet;
                     for (int32_t fi = 0; fi < f_cnt; ++fi) {
-                        void* flt = resolve_pool_obj<daily_rva::kFleetHandleOff>(fleet_pool, null_fleet, f_arr[fi]);
+                        void* flt = resolve_fleet_pool_obj(
+                            fleet_pool, null_fleet, ::mts::sdk::PdxRef<::mts::sdk::CFleet>::from_raw(f_arr[fi]));
                         const auto* fb = static_cast<const uint8_t*>(flt);
                         if (!fleet_passes_hostile_filter(fb, country, cloak_det)) continue;
                         const uint32_t fo_h = *reinterpret_cast<const uint32_t*>(fb + daily_rva::kFleetOwnerHandleOff);
-                        void* fowner = resolve_pool_obj<daily_rva::kCountryHandleOff>(country_pool, null_country, fo_h);
+                        void* fowner = resolve_country_pool_obj(
+                            country_pool, null_country, ::mts::sdk::PdxRef<::mts::sdk::CCountry>::from_raw(fo_h));
                         if (g_daily.fn_country_rel_type(fowner, country) == 3) {
                             found_fleet = flt;
                             break;
@@ -1214,7 +1285,8 @@ void __fastcall detour_country_sys_access(void* country) {
         // Bit 4: starbase type flag bit 3 (0x00824120..0x0082417b)
         const uint32_t sb_h = *reinterpret_cast<const uint32_t*>(s_bytes + daily_rva::kGalObjStarbaseHandleOff);
         const uint8_t* sb = static_cast<const uint8_t*>(
-            resolve_pool_obj<0x20u>(sb_pool, null_sb, sb_h));
+            resolve_starbase_pool_obj(
+                sb_pool, null_sb, ::mts::sdk::PdxRef<::mts::sdk::CStarbase>::from_raw(sb_h)));
         if (sb) {
             const uint8_t* sb_type = *reinterpret_cast<const uint8_t* const*>(sb + 0x338u);
             if (sb_type && ((*reinterpret_cast<const uint32_t*>(sb_type + 0x80u) >> 3) & 1u)) {
@@ -1480,7 +1552,8 @@ void __fastcall detour_focus_daily(void* focus_mgr) {
 
     for (int32_t i = 0; i < active_cnt; ++i) {
         const uint8_t* card = static_cast<const uint8_t*>(
-            resolve_pool_obj<daily_rva::kFocusCardHandleOff>(card_pool, null_card, handles[i]));
+            resolve_focus_card_pool_obj(
+                card_pool, null_card, ::mts::sdk::PdxRef<::mts::sdk::CCountryFocusCard>::from_raw(handles[i])));
         if (!card) continue;
         const uint8_t comp = *reinterpret_cast<const uint8_t*>(card + daily_rva::kFocusCardCompletedOff);
         if (comp != 0u) {
@@ -1508,7 +1581,7 @@ void __fastcall detour_focus_daily(void* focus_mgr) {
     const uint8_t* country_pool = read_global_ptr(daily_rva::kCountryPoolPtr);
     uint32_t country_dim = 0;
     if (country_pool) {
-        const int32_t max_c = *reinterpret_cast<const int32_t*>(country_pool + daily_rva::kPoolMaxIdOff);
+        const int32_t max_c = read_country_pool_max_id(country_pool);
         if (max_c >= 0 && max_c < 512) {
             country_dim = static_cast<uint32_t>(max_c + 1);
         }
@@ -1576,7 +1649,7 @@ uint16_t sector_hop_bfs_core(
     uint64_t*           stat_bfs_run,
     uint64_t*           stat_nodes_vis)
 {
-    const int32_t max_id  = *reinterpret_cast<const int32_t*>(env.gal_pool + daily_rva::kPoolMaxIdOff);
+    const int32_t max_id  = read_galobj_pool_max_id(env.gal_pool);
     const int32_t num_sys = max_id + 1;
 
     const auto* src_b = static_cast<const uint8_t*>(src);
@@ -2241,6 +2314,126 @@ void reset_opt_daily_d2_for_test() noexcept {
     g_daily.exe_base             = 0;
     g_daily.enable_ship          = false;
     g_daily.enabled              = false;
+}
+
+void configure_opt_daily_d1_for_test(
+    uintptr_t            mock_exe_base,
+    DailySectorHopTestFn orig_sector_allow,
+    DailySectorHopTestFn orig_sector_strict) noexcept
+{
+    g_daily.enabled            = true;
+    g_daily.enable_sector      = true;
+    g_daily.verify_enabled     = false;
+    g_daily.exe_base           = mock_exe_base;
+    g_daily.orig_sector_allow  = orig_sector_allow;
+    g_daily.orig_sector_strict = orig_sector_strict;
+    for (uint32_t i = 0; i < kMaxDailyStatSlots; ++i) {
+        g_daily_thread_stats[i].sector_calls             = 0;
+        g_daily_thread_stats[i].sector_self_hits         = 0;
+        g_daily_thread_stats[i].sector_pred_rejects      = 0;
+        g_daily_thread_stats[i].sector_hop_lb_rejects    = 0;
+        g_daily_thread_stats[i].sector_bfs_runs          = 0;
+        g_daily_thread_stats[i].sector_bfs_nodes_visited = 0;
+    }
+}
+
+uint16_t invoke_opt_daily_sector_hop_allow_for_test(
+    void* src, void* dst, uint16_t* out_err,
+    const uint32_t* p_country_id, void* const* pp_sector, const uint16_t* p_max_jumps) noexcept
+{
+    return detour_sector_hop<true>(src, dst, out_err, p_country_id, pp_sector, p_max_jumps);
+}
+
+uint16_t invoke_opt_daily_sector_hop_strict_for_test(
+    void* src, void* dst, uint16_t* out_err,
+    const uint32_t* p_country_id, void* const* pp_sector, const uint16_t* p_max_jumps) noexcept
+{
+    return detour_sector_hop<false>(src, dst, out_err, p_country_id, pp_sector, p_max_jumps);
+}
+
+void configure_opt_daily_d4_for_test(
+    uintptr_t                   mock_exe_base,
+    const DailyD4TestCallbacks& cb) noexcept
+{
+    g_daily.enabled               = true;
+    g_daily.enable_access         = true;
+    g_daily.verify_enabled        = false;
+    g_daily.exe_base              = mock_exe_base;
+    g_daily.orig_country_access   = cb.orig_country_access;
+    g_daily.fn_reserve_u16        = cb.fn_reserve_u16;
+    g_daily.fn_country_vis        = cb.fn_country_vis;
+    g_daily.fn_country_cloak_det  = cb.fn_country_cloak_det;
+    g_daily.fn_fleet_cloaked      = cb.fn_fleet_cloaked;
+    g_daily.fn_country_hostile    = cb.fn_country_hostile;
+    g_daily.fn_country_ally       = cb.fn_country_ally;
+    g_daily.fn_country_rel_type   = cb.fn_country_rel_type;
+    g_daily.fn_galobj_owner       = cb.fn_galobj_owner;
+    g_daily.fn_country_intel      = cb.fn_country_intel;
+    g_daily.fn_country_has_access = cb.fn_country_has_access;
+    for (uint32_t i = 0; i < kMaxDailyStatSlots; ++i) {
+        g_daily_thread_stats[i].access_calls            = 0;
+        g_daily_thread_stats[i].access_owner_cache_hits = 0;
+        g_daily_thread_stats[i].access_owner_cache_miss = 0;
+    }
+}
+
+void invoke_opt_daily_country_sys_access_for_test(void* country) noexcept {
+    detour_country_sys_access(country);
+}
+
+void configure_opt_daily_d5_for_test(
+    uintptr_t                   mock_exe_base,
+    const DailyD5TestCallbacks& cb,
+    uint32_t                    worker_threads) noexcept
+{
+    g_daily.pool.reset_for_test(worker_threads > 0u ? worker_threads : 1u);
+    g_daily.enabled             = true;
+    g_daily.enable_focus        = true;
+    g_daily.verify_enabled      = false;
+    g_daily.exe_base            = mock_exe_base;
+    g_daily.orig_focus_daily    = cb.orig_focus_daily;
+    g_daily.fn_scope_vec_dtor   = cb.fn_scope_vec_dtor;
+    g_daily.fn_scope_empty_data = cb.fn_scope_empty_data;
+    g_daily.fn_scope_map_clear  = cb.fn_scope_map_clear;
+    g_daily.fn_crt_free         = cb.fn_crt_free;
+    for (uint32_t i = 0; i < kMaxDailyStatSlots; ++i) {
+        g_daily_thread_stats[i].focus_calls             = 0;
+        g_daily_thread_stats[i].focus_parallel_fast     = 0;
+        g_daily_thread_stats[i].focus_fallback_finished = 0;
+        g_daily_thread_stats[i].focus_cards_evaluated   = 0;
+    }
+}
+
+void invoke_opt_daily_focus_daily_for_test(void* focus_mgr) noexcept {
+    detour_focus_daily(focus_mgr);
+}
+
+void reset_opt_daily_phase2c_for_test() noexcept {
+    g_daily.pool.reset_for_test(1u);
+    g_daily.orig_sector_allow     = nullptr;
+    g_daily.orig_sector_strict    = nullptr;
+    g_daily.orig_country_access   = nullptr;
+    g_daily.orig_focus_daily      = nullptr;
+    g_daily.fn_reserve_u16        = nullptr;
+    g_daily.fn_country_vis        = nullptr;
+    g_daily.fn_country_cloak_det  = nullptr;
+    g_daily.fn_fleet_cloaked      = nullptr;
+    g_daily.fn_country_hostile    = nullptr;
+    g_daily.fn_country_ally       = nullptr;
+    g_daily.fn_country_rel_type   = nullptr;
+    g_daily.fn_galobj_owner       = nullptr;
+    g_daily.fn_country_intel      = nullptr;
+    g_daily.fn_country_has_access = nullptr;
+    g_daily.fn_scope_vec_dtor     = nullptr;
+    g_daily.fn_scope_empty_data   = nullptr;
+    g_daily.fn_scope_map_clear    = nullptr;
+    g_daily.fn_crt_free           = nullptr;
+    g_daily.exe_base              = 0;
+    g_daily.enable_sector         = false;
+    g_daily.enable_access         = false;
+    g_daily.enable_focus          = false;
+    g_daily.verify_enabled        = false;
+    g_daily.enabled               = false;
 }
 
 } // namespace mts
