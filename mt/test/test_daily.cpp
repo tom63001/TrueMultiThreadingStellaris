@@ -12,10 +12,12 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <immintrin.h>
 #include <limits>
 #include <queue>
 #include <random>
 #include <set>
+#include <type_traits>
 #include <vector>
 #include <windows.h>
 
@@ -689,6 +691,639 @@ void test_daily_atomic_rollback() {
     VirtualFree(mock_pe, 0, MEM_RELEASE);
 }
 
+// ============================================================================
+// Test 8: Phase 2B mts::sdk::PdxRef<T> Invariants & Production D2 Queue Parity
+// ============================================================================
+struct MockD2Ship {
+    uint8_t bytes[0x1400];
+
+    void init(void* const* vtbl, uint32_t ship_handle, uint32_t fleet_handle) {
+        std::memset(bytes, 0, sizeof(bytes));
+        *reinterpret_cast<void* const**>(bytes)                                       = vtbl;
+        *reinterpret_cast<uint32_t*>(bytes + mts::daily_rva::kShipHandleOff)          = ship_handle;
+        *reinterpret_cast<uint32_t*>(bytes + mts::daily_rva::kShipFleetHandleOff)     = fleet_handle;
+    }
+
+    void set_vtable(void* const* vtbl) {
+        *reinterpret_cast<void* const**>(bytes) = vtbl;
+    }
+
+    void set_handle(uint32_t ship_handle) {
+        *reinterpret_cast<uint32_t*>(bytes + mts::daily_rva::kShipHandleOff) = ship_handle;
+    }
+};
+
+struct MockD2Fleet {
+    uint8_t bytes[0x1380];
+
+    void init(uint32_t fleet_handle, uint32_t flags) {
+        std::memset(bytes, 0, sizeof(bytes));
+        *reinterpret_cast<uint32_t*>(bytes + mts::daily_rva::kFleetHandleOff) = fleet_handle;
+        *reinterpret_cast<uint32_t*>(bytes + mts::daily_rva::kFleetFlagsOff)  = flags;
+    }
+};
+
+struct D2RecalcCallRecord {
+    void*   ship;
+    uint8_t autogen;
+    DWORD   tid;
+};
+
+SRWLOCK                         g_d2_test_lock = SRWLOCK_INIT;
+std::vector<D2RecalcCallRecord> g_d2_recalc_calls;
+std::atomic<uint32_t>           g_d2_pfor_pre_calls{0};
+std::atomic<size_t>             g_d2_recalc_count_at_pfor_pre{0};
+std::atomic<uint32_t>           g_d2_post_flush_calls{0};
+std::atomic<size_t>             g_d2_recalc_count_at_post_flush{0};
+std::atomic<uint32_t>           g_d2_poison_vtbl_calls{0};
+std::atomic<uint32_t>           g_d2_recalc_pause_iters{0};
+
+uint8_t __fastcall mock_d2_ship_valid_true(void* /*ship*/) {
+    return 1u;
+}
+
+uint8_t __fastcall mock_d2_ship_valid_false(void* /*ship*/) {
+    return 0u;
+}
+
+uint8_t __fastcall mock_d2_ship_valid_poison(void* /*ship*/) {
+    g_d2_poison_vtbl_calls.fetch_add(1u, std::memory_order_relaxed);
+    return 0u;
+}
+
+void* const kMockD2ValidShipVtbl[8] = {
+    nullptr, nullptr, nullptr, nullptr,
+    reinterpret_cast<void*>(&mock_d2_ship_valid_true),
+    nullptr, nullptr, nullptr
+};
+
+void* const kMockD2InvalidShipVtbl[8] = {
+    nullptr, nullptr, nullptr, nullptr,
+    reinterpret_cast<void*>(&mock_d2_ship_valid_false),
+    nullptr, nullptr, nullptr
+};
+
+void* const kMockD2PoisonShipVtbl[8] = {
+    nullptr, nullptr, nullptr, nullptr,
+    reinterpret_cast<void*>(&mock_d2_ship_valid_poison),
+    nullptr, nullptr, nullptr
+};
+
+void reset_d2_call_log() {
+    AcquireSRWLockExclusive(&g_d2_test_lock);
+    g_d2_recalc_calls.clear();
+    ReleaseSRWLockExclusive(&g_d2_test_lock);
+    g_d2_pfor_pre_calls.store(0u, std::memory_order_relaxed);
+    g_d2_recalc_count_at_pfor_pre.store(0u, std::memory_order_relaxed);
+    g_d2_post_flush_calls.store(0u, std::memory_order_relaxed);
+    g_d2_recalc_count_at_post_flush.store(0u, std::memory_order_relaxed);
+    g_d2_poison_vtbl_calls.store(0u, std::memory_order_relaxed);
+    g_d2_recalc_pause_iters.store(0u, std::memory_order_relaxed);
+}
+
+void __fastcall mock_orig_ship_pfor_pre(void* /*ctx*/, uint32_t /*edx_val*/, uint32_t /*count*/, uint32_t /*r9_val*/) {
+    AcquireSRWLockExclusive(&g_d2_test_lock);
+    const size_t cur_recalcs = g_d2_recalc_calls.size();
+    ReleaseSRWLockExclusive(&g_d2_test_lock);
+    g_d2_recalc_count_at_pfor_pre.store(cur_recalcs, std::memory_order_relaxed);
+    g_d2_pfor_pre_calls.fetch_add(1u, std::memory_order_relaxed);
+}
+
+void __fastcall mock_orig_ship_recalc(void* ship, uint8_t autogen_design) {
+    const uint32_t pauses = g_d2_recalc_pause_iters.load(std::memory_order_relaxed);
+    for (uint32_t p = 0; p < pauses; ++p) {
+        _mm_pause();
+    }
+    const DWORD tid = GetCurrentThreadId();
+    AcquireSRWLockExclusive(&g_d2_test_lock);
+    g_d2_recalc_calls.push_back(D2RecalcCallRecord{ship, autogen_design, tid});
+    ReleaseSRWLockExclusive(&g_d2_test_lock);
+}
+
+void __fastcall mock_orig_ship_post_flush(void* /*arr*/) {
+    AcquireSRWLockExclusive(&g_d2_test_lock);
+    const size_t cur_recalcs = g_d2_recalc_calls.size();
+    ReleaseSRWLockExclusive(&g_d2_test_lock);
+    g_d2_recalc_count_at_post_flush.store(cur_recalcs, std::memory_order_relaxed);
+    g_d2_post_flush_calls.fetch_add(1u, std::memory_order_relaxed);
+}
+
+void test_phase2b_pdx_ref_and_d2_queue() {
+    std::printf("[Test 8] Phase 2B mts::sdk::PdxRef<T> invariants & production D2 deferred ship queue...\n");
+
+    using ShipRef    = ::mts::sdk::PdxRef<::mts::sdk::CShip>;
+    using CountryRef = ::mts::sdk::PdxRef<::mts::sdk::CCountry>;
+
+    // 8A: Layout, triviality & type-system invariants
+    static_assert(sizeof(ShipRef) == 4u && alignof(ShipRef) == 4u);
+    static_assert(sizeof(CountryRef) == 4u && alignof(CountryRef) == 4u);
+    static_assert(std::is_trivially_copyable_v<ShipRef> && std::is_standard_layout_v<ShipRef>);
+    static_assert(std::is_trivially_copyable_v<CountryRef> && std::is_standard_layout_v<CountryRef>);
+    static_assert(std::is_same_v<ShipRef::entity_type, ::mts::sdk::CShip>);
+    static_assert(std::is_same_v<CountryRef::entity_type, ::mts::sdk::CCountry>);
+    static_assert(std::is_same_v<ShipRef::raw_type, uint32_t>);
+    static_assert(!std::is_convertible_v<ShipRef, CountryRef>);
+    static_assert(!std::is_convertible_v<CountryRef, ShipRef>);
+    static_assert(!std::is_constructible_v<ShipRef, CountryRef>);
+    static_assert(!std::is_constructible_v<CountryRef, ShipRef>);
+    static_assert(!std::is_assignable_v<ShipRef&, CountryRef>);
+    static_assert(!std::is_assignable_v<CountryRef&, ShipRef>);
+    static_assert(!std::is_convertible_v<uint32_t, ShipRef>);
+    static_assert(!std::is_convertible_v<ShipRef, uint32_t>);
+    static_assert(!std::is_constructible_v<bool, ShipRef>);
+    static_assert(ShipRef{}.raw() == 0u);
+    static_assert(ShipRef::from_raw(0x80000005u).raw() == 0x80000005u);
+    static_assert(ShipRef::from_raw(0xFFFFFFFFu) == ShipRef{0xFFFFFFFFu});
+    static_assert(ShipRef::from_raw(0x0100002Au) != ShipRef::from_raw(0x0200002Au));
+
+    volatile size_t ship_ref_sz      = sizeof(ShipRef);
+    volatile size_t ship_ref_align   = alignof(ShipRef);
+    volatile bool   ship_ref_trivial = std::is_trivially_copyable_v<ShipRef> && std::is_standard_layout_v<ShipRef>;
+    CHECK(ship_ref_sz == 4u && ship_ref_align == 4u,
+          "PdxRef<CShip> is exact 4-byte / 4-aligned 32-bit value");
+    CHECK(ship_ref_trivial,
+          "PdxRef<CShip> is trivially copyable and standard layout");
+
+    // 8B: Exact raw 32-bit bit-pattern round-trip & 4-byte memcmp parity (zero normalization)
+    const uint32_t kPatterns[] = {
+        0x00000000u,
+        0x80000000u,
+        0x80000005u,
+        0x0000002Au,
+        0x0100002Au,
+        0x7F00002Au,
+        0x8000002Au,
+        0xFF00002Au,
+        0xFFFFFFFFu,
+        0x00FFFFFFu,
+        0xDEADBEEFu,
+        0x7FFFFFFFu,
+    };
+    bool all_roundtrip_ok = true;
+    for (uint32_t pat : kPatterns) {
+        const ShipRef    sr_from = ShipRef::from_raw(pat);
+        const ShipRef    sr_ctor{pat};
+        const CountryRef cr_from = CountryRef::from_raw(pat);
+        ShipRef          sr_copy{};
+        std::memcpy(&sr_copy, &pat, sizeof(uint32_t));
+        if (sr_from.raw() != pat || sr_ctor.raw() != pat || cr_from.raw() != pat ||
+            !(sr_from == sr_ctor) || !(sr_copy == sr_from) ||
+            std::memcmp(&sr_from, &pat, sizeof(uint32_t)) != 0 ||
+            std::memcmp(&cr_from, &pat, sizeof(uint32_t)) != 0)
+        {
+            all_roundtrip_ok = false;
+        }
+    }
+    CHECK(all_roundtrip_ok,
+          "All 12 edge-case 32-bit bit patterns (0, MSB-set, same-low-24/distinct-high-8, 0xFFFFFFFF, 0x00FFFFFF, 0xDEADBEEF) round-trip bit-identically");
+
+    const uint32_t kSameLow24[] = {
+        0x0000002Au, 0x0100002Au, 0x7F00002Au, 0x8000002Au, 0xFF00002Au
+    };
+    bool distinct_hi_ok = true;
+    for (size_t i = 0; i < _countof(kSameLow24); ++i) {
+        for (size_t j = 0; j < _countof(kSameLow24); ++j) {
+            const ShipRef a = ShipRef::from_raw(kSameLow24[i]);
+            const ShipRef b = ShipRef::from_raw(kSameLow24[j]);
+            if ((i == j) ? (a != b) : (a == b)) {
+                distinct_hi_ok = false;
+            }
+        }
+    }
+    CHECK(distinct_hi_ok,
+          "Same low 24-bit slot with distinct high 8-bit values remain strictly distinct in PdxRef<CShip>");
+
+    // 8C: Sparse mock PE image + exact Win64 _ReturnAddress() callsite thunks for production D2 detours
+    constexpr size_t kMockPeSpan = 0x03400000u;
+    uint8_t* const mock_pe = static_cast<uint8_t*>(
+        VirtualAlloc(nullptr, kMockPeSpan, MEM_RESERVE, PAGE_NOACCESS));
+    CHECK(mock_pe != nullptr, "VirtualAlloc MEM_RESERVE mock_pe for D2 deferred ship tests");
+    if (!mock_pe) return;
+
+    auto commit_pages = [&](uint32_t rva, DWORD prot) -> bool {
+        const uintptr_t page = (reinterpret_cast<uintptr_t>(mock_pe) + rva) & ~uintptr_t{0xFFFu};
+        return VirtualAlloc(reinterpret_cast<void*>(page), 0x2000u, MEM_COMMIT, prot) != nullptr;
+    };
+
+    const bool commit_ok =
+        commit_pages(mts::daily_rva::kRetAddrShipDailyRecalc - 0x20u, PAGE_EXECUTE_READWRITE) &&
+        commit_pages(mts::daily_rva::kRetAddrShipLoopEnd     - 0x20u, PAGE_EXECUTE_READWRITE) &&
+        commit_pages(mts::daily_rva::kFleetPoolPtr,                   PAGE_READWRITE) &&
+        commit_pages(mts::daily_rva::kNullFleetPtr,                   PAGE_READWRITE) &&
+        commit_pages(mts::daily_rva::kNullShipPtr,                    PAGE_READWRITE) &&
+        commit_pages(mts::daily_rva::kShipPoolPtr,                    PAGE_READWRITE);
+    CHECK(commit_ok, "Committed sparse code & global pages for D2 harness");
+    if (!commit_ok) {
+        VirtualFree(mock_pe, 0, MEM_RELEASE);
+        return;
+    }
+
+    // Emit Win64 __fastcall call-at-exact-return-RVA thunks:
+    //   RecalcStub(void* ship [rcx], uint8_t autogen [rdx], DailyShipRecalcStatsTestFn fn [r8]):
+    //     [ret_rva - 7]: 48 83 EC 28   sub rsp, 28h
+    //     [ret_rva - 3]: 41 FF D0      call r8        ; pushes RIP = mock_pe + ret_rva
+    //     [ret_rva + 0]: 48 83 C4 28   add rsp, 28h
+    //     [ret_rva + 4]: C3            ret
+    using CallRecalcAtRvaFn    = void (__fastcall*)(void* ship, uint8_t autogen, mts::DailyShipRecalcStatsTestFn fn);
+    using CallPostFlushAtRvaFn = void (__fastcall*)(void* arr, mts::DailyShipPostLoopFlushTestFn fn);
+
+    auto emit_recalc_stub = [&](uint32_t ret_rva) -> CallRecalcAtRvaFn {
+        uint8_t* const p = mock_pe + ret_rva - 7u;
+        const uint8_t code[12] = {
+            0x48, 0x83, 0xEC, 0x28,
+            0x41, 0xFF, 0xD0,
+            0x48, 0x83, 0xC4, 0x28,
+            0xC3
+        };
+        std::memcpy(p, code, sizeof(code));
+        return reinterpret_cast<CallRecalcAtRvaFn>(p);
+    };
+
+    //   PostFlushStub(void* arr [rcx], DailyShipPostLoopFlushTestFn fn [rdx]):
+    //     [ret_rva - 6]: 48 83 EC 28   sub rsp, 28h
+    //     [ret_rva - 2]: FF D2         call rdx       ; pushes RIP = mock_pe + ret_rva
+    //     [ret_rva + 0]: 48 83 C4 28   add rsp, 28h
+    //     [ret_rva + 4]: C3            ret
+    auto emit_post_flush_stub = [&](uint32_t ret_rva) -> CallPostFlushAtRvaFn {
+        uint8_t* const p = mock_pe + ret_rva - 6u;
+        const uint8_t code[11] = {
+            0x48, 0x83, 0xEC, 0x28,
+            0xFF, 0xD2,
+            0x48, 0x83, 0xC4, 0x28,
+            0xC3
+        };
+        std::memcpy(p, code, sizeof(code));
+        return reinterpret_cast<CallPostFlushAtRvaFn>(p);
+    };
+
+    const CallRecalcAtRvaFn    call_recalc_daily = emit_recalc_stub(mts::daily_rva::kRetAddrShipDailyRecalc);
+    const CallRecalcAtRvaFn    call_recalc_other = emit_recalc_stub(mts::daily_rva::kRetAddrShipDailyRecalc + 0x40u);
+    const CallPostFlushAtRvaFn call_flush_end    = emit_post_flush_stub(mts::daily_rva::kRetAddrShipLoopEnd);
+    const CallPostFlushAtRvaFn call_flush_other  = emit_post_flush_stub(mts::daily_rva::kRetAddrShipLoopEnd + 0x40u);
+    FlushInstructionCache(GetCurrentProcess(), mock_pe, kMockPeSpan);
+
+    const mts::DailyShipRecalcStatsTestFn   detour_recalc     = mts::get_opt_daily_ship_recalc_detour_for_test();
+    const mts::DailyShipPostLoopFlushTestFn detour_post_flush = mts::get_opt_daily_ship_post_flush_detour_for_test();
+
+    // Shared mock pools & null sentinel objects wired into mock_pe globals
+    MockD2Ship  null_ship_obj{};
+    MockD2Fleet null_fleet_obj{};
+    null_ship_obj.init(kMockD2ValidShipVtbl, 0xFFFFFFFFu, 0xFFFFFFFFu);
+    null_fleet_obj.init(0xFFFFFFFFu, 0u);
+
+    constexpr uint32_t kFleetCap = 8u;
+    std::vector<MockPoolSlot> fleet_slots(kFleetCap, MockPoolSlot{0u, nullptr});
+    MockD2Fleet fleet_normal{};
+    MockD2Fleet fleet_repairing{};
+    const uint32_t kFleetNormalH    = 0x01000001u;
+    const uint32_t kFleetRepairingH = 0x01000002u;
+    fleet_normal.init(kFleetNormalH, 0xFFFFFFFFu & ~(1u << 18)); // all bits EXCEPT bit 18 set
+    fleet_repairing.init(kFleetRepairingH, (1u << 18));          // bit 18 set -> repairing fleet
+    fleet_slots[1].ptr = &fleet_normal;
+    fleet_slots[2].ptr = &fleet_repairing;
+
+    MockEntityPool fleet_pool{};
+    fleet_pool.init(fleet_slots.data(), kFleetCap, static_cast<int32_t>(kFleetCap - 1u));
+
+    constexpr uint32_t kShipCap = 128u;
+    std::vector<MockPoolSlot> ship_slots(kShipCap, MockPoolSlot{0u, nullptr});
+    MockEntityPool ship_pool{};
+    ship_pool.init(ship_slots.data(), kShipCap, static_cast<int32_t>(kShipCap - 1u));
+
+    *reinterpret_cast<uint8_t**>(mock_pe + mts::daily_rva::kFleetPoolPtr) = fleet_pool.bytes;
+    *reinterpret_cast<void**>(mock_pe + mts::daily_rva::kNullFleetPtr)    = &null_fleet_obj;
+    *reinterpret_cast<uint8_t**>(mock_pe + mts::daily_rva::kShipPoolPtr)  = ship_pool.bytes;
+    *reinterpret_cast<void**>(mock_pe + mts::daily_rva::kNullShipPtr)     = &null_ship_obj;
+
+    const uintptr_t mock_base = reinterpret_cast<uintptr_t>(mock_pe);
+
+    // ------------------------------------------------------------------------
+    // 8.1: Enqueue order & duplicate preservation [H_A, H_B, H_A, H_C]
+    // ------------------------------------------------------------------------
+    {
+        std::fill(ship_slots.begin(), ship_slots.end(), MockPoolSlot{0u, nullptr});
+        MockD2Ship ship_a{}, ship_b{}, ship_c{};
+        const uint32_t h_a = 0x01000005u;
+        const uint32_t h_b = 0x03000009u;
+        const uint32_t h_c = 0x07000012u;
+        ship_a.init(kMockD2ValidShipVtbl, h_a, kFleetNormalH);
+        ship_b.init(kMockD2ValidShipVtbl, h_b, kFleetNormalH);
+        ship_c.init(kMockD2ValidShipVtbl, h_c, kFleetNormalH);
+        ship_slots[5].ptr    = &ship_a;
+        ship_slots[9].ptr    = &ship_b;
+        ship_slots[0x12].ptr = &ship_c;
+
+        reset_d2_call_log();
+        mts::configure_opt_daily_d2_for_test(
+            mock_base, &mock_orig_ship_pfor_pre, &mock_orig_ship_recalc, &mock_orig_ship_post_flush, 2u);
+
+        mts::invoke_opt_daily_ship_pfor_pre_for_test(nullptr, 0u, 16u, 0u);
+        CHECK(mts::is_opt_daily_ship_defer_active_for_test() && g_d2_pfor_pre_calls.load() == 1u,
+              "detour_ship_pfor_pre invokes orig_ship_pfor_pre and opens D2 defer window");
+
+        call_recalc_daily(&ship_a, 0u, detour_recalc);
+        call_recalc_daily(&ship_b, 0u, detour_recalc);
+        call_recalc_daily(&ship_a, 0u, detour_recalc);
+        call_recalc_daily(&ship_c, 0u, detour_recalc);
+        CHECK(g_d2_recalc_calls.empty(),
+              "Deferred non-repairing ships do not run orig_ship_recalc before flush");
+
+        ShipRef queued[8] = {};
+        const size_t qn = mts::copy_opt_daily_deferred_ship_handles_for_test(queued, _countof(queued));
+        CHECK(qn == 4u &&
+              queued[0] == ShipRef::from_raw(h_a) &&
+              queued[1] == ShipRef::from_raw(h_b) &&
+              queued[2] == ShipRef::from_raw(h_a) &&
+              queued[3] == ShipRef::from_raw(h_c),
+              "g_daily.deferred_ship_handles stores exact [H_A, H_B, H_A, H_C] as PdxRef<CShip>");
+
+        // Non-matching post-flush return address must NOT flush
+        call_flush_other(nullptr, detour_post_flush);
+        CHECK(mts::is_opt_daily_ship_defer_active_for_test() && g_d2_recalc_calls.empty() &&
+              g_d2_post_flush_calls.load() == 1u,
+              "detour_ship_post_flush ignores non-matching _ReturnAddress()");
+
+        // Matching post-flush return address flushes BEFORE orig_ship_post_flush runs
+        call_flush_end(nullptr, detour_post_flush);
+        CHECK(!mts::is_opt_daily_ship_defer_active_for_test() &&
+              mts::copy_opt_daily_deferred_ship_handles_for_test(nullptr, 0u) == 0u,
+              "detour_ship_post_flush @ kRetAddrShipLoopEnd closes defer window and clears queue");
+        CHECK(g_d2_recalc_count_at_post_flush.load() == 4u &&
+              g_d2_recalc_calls.size() == 4u &&
+              g_d2_recalc_calls[0].ship == &ship_a && g_d2_recalc_calls[0].autogen == 0u &&
+              g_d2_recalc_calls[1].ship == &ship_b && g_d2_recalc_calls[1].autogen == 0u &&
+              g_d2_recalc_calls[2].ship == &ship_a && g_d2_recalc_calls[2].autogen == 0u &&
+              g_d2_recalc_calls[3].ship == &ship_c && g_d2_recalc_calls[3].autogen == 0u,
+              "flush_deferred_ships preserves exact [A, B, A, C] order and duplicates prior to orig_ship_post_flush");
+
+        const mts::DailyStatsSnapshot st = mts::get_opt_daily_stats();
+        CHECK(st.ship_batches == 1u && st.ship_deferred == 4u && st.ship_inline_repairing == 0u,
+              "D2 stats record 1 batch and 4 deferred ships");
+    }
+
+    // ------------------------------------------------------------------------
+    // 8.2: Zero pointer caching & commit-time re-resolution across object relocation
+    // ------------------------------------------------------------------------
+    {
+        std::fill(ship_slots.begin(), ship_slots.end(), MockPoolSlot{0u, nullptr});
+        MockD2Ship ship_v1{}, ship_v2{};
+        const uint32_t h_reloc = 0x0500000Bu;
+        ship_v1.init(kMockD2ValidShipVtbl, h_reloc, kFleetNormalH);
+        ship_v2.init(kMockD2ValidShipVtbl, h_reloc, kFleetNormalH);
+        ship_slots[0x0B].ptr = &ship_v1;
+
+        reset_d2_call_log();
+        mts::configure_opt_daily_d2_for_test(
+            mock_base, &mock_orig_ship_pfor_pre, &mock_orig_ship_recalc, &mock_orig_ship_post_flush, 1u);
+        mts::invoke_opt_daily_ship_pfor_pre_for_test(nullptr, 0u, 4u, 0u);
+        call_recalc_daily(&ship_v1, 0u, detour_recalc);
+
+        // Relocate slot 0x0B to ship_v2 and poison ship_v1 before flush
+        ship_slots[0x0B].ptr = &ship_v2;
+        std::memset(&ship_v1, 0xCC, sizeof(ship_v1));
+        ship_v1.set_vtable(kMockD2PoisonShipVtbl);
+        ship_v1.set_handle(0xBAD0BAD0u);
+
+        call_flush_end(nullptr, detour_post_flush);
+        CHECK(g_d2_poison_vtbl_calls.load() == 0u &&
+              g_d2_recalc_calls.size() == 1u &&
+              g_d2_recalc_calls[0].ship == &ship_v2,
+              "Commit-time re-resolution resolves relocated ship_v2 by handle and never touches ship_v1");
+    }
+
+    // ------------------------------------------------------------------------
+    // 8.3: Zero handle (0x00000000u) & MSB-set handle (0x80000003u) parity
+    // ------------------------------------------------------------------------
+    {
+        std::fill(ship_slots.begin(), ship_slots.end(), MockPoolSlot{0u, nullptr});
+        MockD2Ship ship_zero{}, ship_msb{};
+        ship_zero.init(kMockD2ValidShipVtbl, 0x00000000u, kFleetNormalH);
+        ship_msb.init(kMockD2ValidShipVtbl,  0x80000003u, kFleetNormalH);
+        ship_slots[0].ptr = &ship_zero;
+        ship_slots[3].ptr = &ship_msb;
+
+        reset_d2_call_log();
+        mts::configure_opt_daily_d2_for_test(
+            mock_base, &mock_orig_ship_pfor_pre, &mock_orig_ship_recalc, &mock_orig_ship_post_flush, 1u);
+        mts::invoke_opt_daily_ship_pfor_pre_for_test(nullptr, 0u, 4u, 0u);
+        call_recalc_daily(&ship_zero, 0u, detour_recalc);
+        call_recalc_daily(&ship_msb,  0u, detour_recalc);
+
+        ShipRef q[4] = {ShipRef::from_raw(0xAAAAAAAAu), ShipRef::from_raw(0xBBBBBBBBu)};
+        const size_t qn = mts::copy_opt_daily_deferred_ship_handles_for_test(q, _countof(q));
+        CHECK(qn == 2u && q[0].raw() == 0x00000000u && q[1].raw() == 0x80000003u,
+              "Zero handle 0x00000000u and MSB-set handle 0x80000003u enqueue verbatim without sentinel rejection");
+
+        call_flush_end(nullptr, detour_post_flush);
+        CHECK(g_d2_recalc_calls.size() == 2u &&
+              g_d2_recalc_calls[0].ship == &ship_zero &&
+              g_d2_recalc_calls[1].ship == &ship_msb,
+              "Zero handle 0x00000000u (slot 0) and MSB handle 0x80000003u (slot 3) both resolve and flush cleanly");
+    }
+
+    // ------------------------------------------------------------------------
+    // 8.4: All invalidation & stale handle cases at flush
+    // ------------------------------------------------------------------------
+    {
+        std::fill(ship_slots.begin(), ship_slots.end(), MockPoolSlot{0u, nullptr});
+        MockD2Ship ship_sentinel_ff{};
+        MockD2Ship ship_recycled{};
+        MockD2Ship ship_freed_null{};
+        MockD2Ship ship_became_nullobj{};
+        MockD2Ship ship_null_vtbl{};
+        MockD2Ship ship_vtbl4_false{};
+        MockD2Ship ship_survivor{};
+
+        ship_sentinel_ff.init(kMockD2ValidShipVtbl,   0xFFFFFFFFu, kFleetNormalH); // idx 0xFFFFFF >= cap
+        ship_recycled.init(kMockD2ValidShipVtbl,      0x01000002u, kFleetNormalH); // slot 2 gen 1 -> gen 2
+        ship_freed_null.init(kMockD2ValidShipVtbl,    0x01000004u, kFleetNormalH); // slot 4 -> nullptr
+        ship_became_nullobj.init(kMockD2ValidShipVtbl,0x01000005u, kFleetNormalH); // slot 5 -> &null_ship_obj
+        ship_null_vtbl.init(kMockD2ValidShipVtbl,     0x01000006u, kFleetNormalH); // slot 6 -> vtbl == nullptr
+        ship_vtbl4_false.init(kMockD2ValidShipVtbl,   0x01000007u, kFleetNormalH); // slot 7 -> vtbl[4] == 0
+        ship_survivor.init(kMockD2ValidShipVtbl,      0x04000008u, kFleetNormalH); // slot 8 -> valid survivor
+
+        ship_slots[2].ptr = &ship_recycled;
+        ship_slots[4].ptr = &ship_freed_null;
+        ship_slots[5].ptr = &ship_became_nullobj;
+        ship_slots[6].ptr = &ship_null_vtbl;
+        ship_slots[7].ptr = &ship_vtbl4_false;
+        ship_slots[8].ptr = &ship_survivor;
+
+        reset_d2_call_log();
+        mts::configure_opt_daily_d2_for_test(
+            mock_base, &mock_orig_ship_pfor_pre, &mock_orig_ship_recalc, &mock_orig_ship_post_flush, 1u);
+        mts::invoke_opt_daily_ship_pfor_pre_for_test(nullptr, 0u, 16u, 0u);
+
+        call_recalc_daily(&ship_sentinel_ff,    0u, detour_recalc);
+        call_recalc_daily(&ship_recycled,       0u, detour_recalc);
+        call_recalc_daily(&ship_freed_null,     0u, detour_recalc);
+        call_recalc_daily(&ship_became_nullobj, 0u, detour_recalc);
+        call_recalc_daily(&ship_null_vtbl,      0u, detour_recalc);
+        call_recalc_daily(&ship_vtbl4_false,    0u, detour_recalc);
+        call_recalc_daily(&ship_survivor,       0u, detour_recalc);
+
+        ShipRef q[8] = {};
+        const size_t qn = mts::copy_opt_daily_deferred_ship_handles_for_test(q, _countof(q));
+        CHECK(qn == 7u && q[0].raw() == 0xFFFFFFFFu && q[1].raw() == 0x01000002u,
+              "0xFFFFFFFFu and soon-to-be-stale handles are stored verbatim in PdxRef<CShip> queue prior to flush");
+
+        // Simulate mid-loop ship destruction / slot recycling before post-loop flush
+        ship_recycled.set_handle(0x02000002u);       // recycled to generation 2 at same low-24 slot 2
+        ship_slots[4].ptr = nullptr;                 // slot cleared to nullptr
+        ship_slots[5].ptr = &null_ship_obj;          // slot points to null_ship sentinel
+        ship_null_vtbl.set_vtable(nullptr);          // vtable zeroed
+        ship_vtbl4_false.set_vtable(kMockD2InvalidShipVtbl); // IsValid() returns 0
+
+        call_flush_end(nullptr, detour_post_flush);
+        CHECK(g_d2_recalc_calls.size() == 1u && g_d2_recalc_calls[0].ship == &ship_survivor,
+              "All 6 invalid/stale handle cases (0xFFFFFFFF, recycled gen, nullptr slot, null_ship slot, null vtbl, vtbl[4]==0) skipped cleanly; survivor runs");
+
+        // Also verify all-invalid batch leaves ship_batches unchanged
+        mts::invoke_opt_daily_ship_pfor_pre_for_test(nullptr, 0u, 4u, 0u);
+        call_recalc_daily(&ship_sentinel_ff, 0u, detour_recalc);
+        call_flush_end(nullptr, detour_post_flush);
+        const mts::DailyStatsSnapshot st = mts::get_opt_daily_stats();
+        CHECK(st.ship_batches == 1u && st.ship_deferred == 1u &&
+              mts::copy_opt_daily_deferred_ship_handles_for_test(nullptr, 0u) == 0u,
+              "All-invalid flush clears queue cleanly without recording an empty batch");
+    }
+
+    // ------------------------------------------------------------------------
+    // 8.5: Repairing fleet ([fleet + 0x1268] bit 18) inline gate & non-defer gates
+    // ------------------------------------------------------------------------
+    {
+        std::fill(ship_slots.begin(), ship_slots.end(), MockPoolSlot{0u, nullptr});
+        MockD2Ship ship_rep{}, ship_norm{};
+        ship_rep.init(kMockD2ValidShipVtbl,  0x01000010u, kFleetRepairingH);
+        ship_norm.init(kMockD2ValidShipVtbl, 0x01000011u, kFleetNormalH);
+        ship_slots[0x10].ptr = &ship_rep;
+        ship_slots[0x11].ptr = &ship_norm;
+
+        reset_d2_call_log();
+        mts::configure_opt_daily_d2_for_test(
+            mock_base, &mock_orig_ship_pfor_pre, &mock_orig_ship_recalc, &mock_orig_ship_post_flush, 1u);
+        mts::invoke_opt_daily_ship_pfor_pre_for_test(nullptr, 0u, 8u, 0u);
+
+        // Repairing fleet (bit 18 set) -> immediate inline execution, NOT queued!
+        call_recalc_daily(&ship_rep, 0u, detour_recalc);
+        CHECK(g_d2_recalc_calls.size() == 1u && g_d2_recalc_calls[0].ship == &ship_rep &&
+              mts::copy_opt_daily_deferred_ship_handles_for_test(nullptr, 0u) == 0u,
+              "Repairing-fleet ship (bit 18 set) runs inline immediately and does NOT enqueue");
+
+        // autogen_design == 1 -> immediate inline execution, NOT queued!
+        call_recalc_daily(&ship_norm, 1u, detour_recalc);
+        // Non-matching _ReturnAddress() -> immediate inline execution, NOT queued!
+        call_recalc_other(&ship_norm, 0u, detour_recalc);
+        CHECK(g_d2_recalc_calls.size() == 3u && g_d2_recalc_calls[1].autogen == 1u &&
+              mts::copy_opt_daily_deferred_ship_handles_for_test(nullptr, 0u) == 0u,
+              "autogen_design!=0 and non-daily _ReturnAddress() bypass deferral immediately");
+
+        // Normal fleet @ kRetAddrShipDailyRecalc -> deferred until flush
+        call_recalc_daily(&ship_norm, 0u, detour_recalc);
+        CHECK(mts::copy_opt_daily_deferred_ship_handles_for_test(nullptr, 0u) == 1u,
+              "Non-repairing fleet ship defers cleanly");
+        call_flush_end(nullptr, detour_post_flush);
+
+        const mts::DailyStatsSnapshot st = mts::get_opt_daily_stats();
+        CHECK(st.ship_inline_repairing == 1u && st.ship_deferred == 1u && g_d2_recalc_calls.size() == 4u,
+              "ship_inline_repairing increments only for bit-18 repairing fleet");
+    }
+
+    // ------------------------------------------------------------------------
+    // 8.6: < 64 inline flush (17), >= 64 parallel batch flush (96 across 4 threads),
+    //      and detour_ship_pfor_pre abnormal re-entry self-healing flush
+    // ------------------------------------------------------------------------
+    {
+        std::fill(ship_slots.begin(), ship_slots.end(), MockPoolSlot{0u, nullptr});
+        constexpr size_t kParallelCount = 96u;
+        std::vector<MockD2Ship> batch_ships(kParallelCount);
+        for (size_t i = 0; i < kParallelCount; ++i) {
+            const uint32_t h = (static_cast<uint32_t>((i & 0xFFu) + 1u) << 24) | static_cast<uint32_t>(i);
+            batch_ships[i].init(kMockD2ValidShipVtbl, h, kFleetNormalH);
+            ship_slots[i].ptr = &batch_ships[i];
+        }
+
+        reset_d2_call_log();
+        mts::configure_opt_daily_d2_for_test(
+            mock_base, &mock_orig_ship_pfor_pre, &mock_orig_ship_recalc, &mock_orig_ship_post_flush, 4u);
+
+        // First: < 64 inline batch (17 ships)
+        constexpr size_t kInlineCount = 17u;
+        mts::invoke_opt_daily_ship_pfor_pre_for_test(nullptr, 0u, static_cast<uint32_t>(kInlineCount), 0u);
+        for (size_t i = 0; i < kInlineCount; ++i) {
+            call_recalc_daily(&batch_ships[i], 0u, detour_recalc);
+        }
+        call_flush_end(nullptr, detour_post_flush);
+        bool inline_exact_order = (g_d2_recalc_calls.size() == kInlineCount);
+        for (size_t i = 0; inline_exact_order && i < kInlineCount; ++i) {
+            if (g_d2_recalc_calls[i].ship != &batch_ships[i]) inline_exact_order = false;
+        }
+        CHECK(inline_exact_order, "< 64 batch (17 ships) runs inline in exact 0..16 ascending order");
+
+        // Warm up persistent DailyWorkerPool threads once with a 64-ship batch so CreateThread startup is complete
+        reset_d2_call_log();
+        mts::invoke_opt_daily_ship_pfor_pre_for_test(nullptr, 0u, 64u, 0u);
+        for (size_t i = 0; i < 64u; ++i) {
+            call_recalc_daily(&batch_ships[i], 0u, detour_recalc);
+        }
+        call_flush_end(nullptr, detour_post_flush);
+        CHECK(g_d2_recalc_calls.size() == 64u, "64-ship threshold boundary triggers parallel worker pool warm-up cleanly");
+
+        // Second: >= 64 parallel batch (96 ships across 4 warm worker threads)
+        reset_d2_call_log();
+        g_d2_recalc_pause_iters.store(512u, std::memory_order_relaxed);
+        mts::invoke_opt_daily_ship_pfor_pre_for_test(nullptr, 0u, static_cast<uint32_t>(kParallelCount), 0u);
+        for (size_t i = 0; i < kParallelCount; ++i) {
+            call_recalc_daily(&batch_ships[i], 0u, detour_recalc);
+        }
+        CHECK(mts::copy_opt_daily_deferred_ship_handles_for_test(nullptr, 0u) == kParallelCount,
+              "96 PdxRef<CShip> handles queued for parallel flush");
+        call_flush_end(nullptr, detour_post_flush);
+
+        std::vector<uint32_t> hits(kParallelCount, 0u);
+        std::set<DWORD>       worker_tids;
+        for (const auto& rec : g_d2_recalc_calls) {
+            worker_tids.insert(rec.tid);
+            const ptrdiff_t idx = static_cast<MockD2Ship*>(rec.ship) - batch_ships.data();
+            if (idx >= 0 && static_cast<size_t>(idx) < kParallelCount && rec.autogen == 0u) {
+                ++hits[static_cast<size_t>(idx)];
+            }
+        }
+        bool all_96_exact_once = (g_d2_recalc_calls.size() == kParallelCount);
+        for (size_t i = 0; i < kParallelCount; ++i) {
+            if (hits[i] != 1u) all_96_exact_once = false;
+        }
+        CHECK(all_96_exact_once,
+              ">= 64 parallel flush (96 ships, 4T) executes every ship exactly once");
+        CHECK(worker_tids.size() >= 2u,
+              ">= 64 parallel flush (96 ships, 4T) distributes chunks across multiple worker threads");
+
+        // Third: Abnormal re-entry self-healing guard in detour_ship_pfor_pre
+        reset_d2_call_log();
+        mts::invoke_opt_daily_ship_pfor_pre_for_test(nullptr, 0u, 8u, 0u);
+        call_recalc_daily(&batch_ships[0], 0u, detour_recalc);
+        call_recalc_daily(&batch_ships[1], 0u, detour_recalc);
+        call_recalc_daily(&batch_ships[2], 0u, detour_recalc);
+        CHECK(mts::is_opt_daily_ship_defer_active_for_test() &&
+              mts::copy_opt_daily_deferred_ship_handles_for_test(nullptr, 0u) == 3u,
+              "3 ships left pending before simulated abnormal re-entry");
+
+        // Re-entering detour_ship_pfor_pre without hitting post-flush MUST flush the 3 pending ships BEFORE orig_ship_pfor_pre
+        mts::invoke_opt_daily_ship_pfor_pre_for_test(nullptr, 0u, 8u, 0u);
+        CHECK(g_d2_recalc_count_at_pfor_pre.load() == 3u &&
+              g_d2_recalc_calls.size() == 3u &&
+              g_d2_recalc_calls[0].ship == &batch_ships[0] &&
+              g_d2_recalc_calls[1].ship == &batch_ships[1] &&
+              g_d2_recalc_calls[2].ship == &batch_ships[2] &&
+              mts::is_opt_daily_ship_defer_active_for_test() &&
+              mts::copy_opt_daily_deferred_ship_handles_for_test(nullptr, 0u) == 0u,
+              "detour_ship_pfor_pre self-healing guard flushes pending ships prior to orig_ship_pfor_pre and opens fresh window");
+    }
+
+    mts::reset_opt_daily_d2_for_test();
+    VirtualFree(mock_pe, 0, MEM_RELEASE);
+}
+
 } // namespace
 
 int main() {
@@ -700,6 +1335,7 @@ int main() {
     test_worker_pool_stress();
     test_5k_galaxy_and_avx2_bench();
     test_daily_atomic_rollback();
+    test_phase2b_pdx_ref_and_d2_queue();
 
     std::printf("\n=== Summary: %d PASS, %d FAIL ===\n", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;

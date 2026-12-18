@@ -216,6 +216,21 @@ public:
         started_.store(false, std::memory_order_release);
     }
 
+    void reset_for_test(uint32_t total_threads) noexcept {
+        shutdown(false);
+        AcquireSRWLockExclusive(&lock_);
+        stopping_        = false;
+        active_total_    = 1u;
+        gen_.store(0u, std::memory_order_relaxed);
+        remaining_.store(0u, std::memory_order_relaxed);
+        sleeping_count_.store(0u, std::memory_order_relaxed);
+        job_fn_          = nullptr;
+        job_ctx_         = nullptr;
+        job_num_workers_ = 1u;
+        configure(total_threads, 0u, false);
+        ReleaseSRWLockExclusive(&lock_);
+    }
+
 private:
     struct WorkerArg {
         DailyWorkerPool* pool;
@@ -342,11 +357,11 @@ struct DailyState {
     CrtFreeFn           fn_crt_free           = nullptr;
 
     // D2 Ship batch state (accessed exclusively on main thread during DailyUpdate)
-    // Stores uint32_t handles (not raw CShip* pointers) and re-resolves safely at flush to prevent UAF!
-    bool                  ship_defer_active = false;
-    DWORD                 ship_defer_tid    = 0;
-    std::vector<uint32_t> deferred_ship_handles;
-    std::vector<void*>    resolved_ships;
+    // Stores typed 32-bit PdxRef<CShip> handles (not raw CShip* pointers) and re-resolves safely at flush to prevent UAF!
+    bool                                               ship_defer_active = false;
+    DWORD                                              ship_defer_tid    = 0;
+    std::vector<::mts::sdk::PdxRef<::mts::sdk::CShip>> deferred_ship_handles;
+    std::vector<void*>                                 resolved_ships;
 
     // Shadow-verify counters (cold: only touched when MTS_DAILY_VERIFY=1)
     std::atomic<uint64_t> verify_checks{0};
@@ -642,7 +657,7 @@ void flush_deferred_ships() noexcept {
     using ShipIsValidFn = uint8_t (__fastcall*)(void*);
     for (size_t i = 0; i < raw_n; ++i) {
         void* const s = resolve_pool_obj<daily_rva::kShipHandleOff>(
-            ship_pool, null_ship, g_daily.deferred_ship_handles[i]);
+            ship_pool, null_ship, g_daily.deferred_ship_handles[i].raw());
         if (s != nullptr && s != null_ship) {
             auto* const vtbl = *reinterpret_cast<void* const* const*>(s);
             if (vtbl != nullptr && reinterpret_cast<ShipIsValidFn>(vtbl[4])(s) != 0u) {
@@ -723,7 +738,8 @@ void __fastcall detour_ship_recalc(void* ship, uint8_t autogen_design) {
             if (!fleet_repairing) {
                 const uint32_t ship_h = *reinterpret_cast<const uint32_t*>(
                     static_cast<const uint8_t*>(ship) + daily_rva::kShipHandleOff);
-                g_daily.deferred_ship_handles.push_back(ship_h);
+                g_daily.deferred_ship_handles.push_back(
+                    ::mts::sdk::PdxRef<::mts::sdk::CShip>::from_raw(ship_h));
                 return;
             }
             ++get_daily_thread_stats()->ship_inline_repairing;
@@ -2125,6 +2141,85 @@ void append_opt_daily_json(char* buf, size_t buf_cap, size_t* pos) {
         static_cast<unsigned long long>(s.focus_cards_evaluated),
         static_cast<unsigned long long>(s.verify_checks),
         static_cast<unsigned long long>(s.verify_mismatches));
+}
+
+// Hermetic unit-test entry points for Phase 2B D2 deferred ship queue (`mt/test/test_daily.cpp`).
+void configure_opt_daily_d2_for_test(
+    uintptr_t                    mock_exe_base,
+    DailyShipPForPreTestFn       orig_ship_pfor_pre,
+    DailyShipRecalcStatsTestFn   orig_ship_recalc,
+    DailyShipPostLoopFlushTestFn orig_ship_post_flush,
+    uint32_t                     worker_threads) noexcept
+{
+    g_daily.pool.reset_for_test(worker_threads);
+    g_daily.enabled              = true;
+    g_daily.installed            = false;
+    g_daily.enable_ship          = true;
+    g_daily.exe_base             = mock_exe_base;
+    g_daily.orig_ship_pfor_pre   = orig_ship_pfor_pre;
+    g_daily.orig_ship_recalc     = orig_ship_recalc;
+    g_daily.orig_ship_post_flush = orig_ship_post_flush;
+    g_daily.ship_defer_active    = false;
+    g_daily.ship_defer_tid       = 0;
+    g_daily.deferred_ship_handles.clear();
+    g_daily.resolved_ships.clear();
+
+    for (uint32_t i = 0; i < kMaxDailyStatSlots; ++i) {
+        g_daily_thread_stats[i].ship_batches          = 0;
+        g_daily_thread_stats[i].ship_deferred         = 0;
+        g_daily_thread_stats[i].ship_inline_repairing = 0;
+        g_daily_thread_stats[i].ship_parallel_us      = 0;
+    }
+}
+
+void invoke_opt_daily_ship_pfor_pre_for_test(
+    void* ctx, uint32_t edx_val, uint32_t count, uint32_t r9_val) noexcept
+{
+    detour_ship_pfor_pre(ctx, edx_val, count, r9_val);
+}
+
+DailyShipRecalcStatsTestFn get_opt_daily_ship_recalc_detour_for_test() noexcept {
+    return &detour_ship_recalc;
+}
+
+DailyShipPostLoopFlushTestFn get_opt_daily_ship_post_flush_detour_for_test() noexcept {
+    return &detour_ship_post_flush;
+}
+
+void flush_opt_daily_deferred_ships_for_test() noexcept {
+    flush_deferred_ships();
+}
+
+bool is_opt_daily_ship_defer_active_for_test() noexcept {
+    return g_daily.ship_defer_active;
+}
+
+size_t copy_opt_daily_deferred_ship_handles_for_test(
+    ::mts::sdk::PdxRef<::mts::sdk::CShip>* out_buf,
+    size_t max_out) noexcept
+{
+    const size_t n = g_daily.deferred_ship_handles.size();
+    if (out_buf != nullptr && max_out > 0u) {
+        const size_t to_copy = (n < max_out) ? n : max_out;
+        for (size_t i = 0; i < to_copy; ++i) {
+            out_buf[i] = g_daily.deferred_ship_handles[i];
+        }
+    }
+    return n;
+}
+
+void reset_opt_daily_d2_for_test() noexcept {
+    g_daily.ship_defer_active = false;
+    g_daily.ship_defer_tid    = 0;
+    g_daily.deferred_ship_handles.clear();
+    g_daily.resolved_ships.clear();
+    g_daily.pool.reset_for_test(1u);
+    g_daily.orig_ship_pfor_pre   = nullptr;
+    g_daily.orig_ship_recalc     = nullptr;
+    g_daily.orig_ship_post_flush = nullptr;
+    g_daily.exe_base             = 0;
+    g_daily.enable_ship          = false;
+    g_daily.enabled              = false;
 }
 
 } // namespace mts

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "mt_module.h"
+#include "mts_sdk/pdx_ref.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -306,5 +307,25 @@ void               append_opt_daily_json(char* buf, size_t buf_cap, size_t* pos)
 
 const DailyHookSpec* get_stellaris_daily_hook_specs(size_t* out_count);
 DailyStatsSnapshot   get_opt_daily_stats();
+
+// Hermetic unit-test entry points for Phase 2B D2 deferred ship queue (`mt/test/test_daily.cpp`).
+using DailyShipPForPreTestFn       = void (__fastcall*)(void* ctx, uint32_t edx_val, uint32_t count, uint32_t r9_val);
+using DailyShipRecalcStatsTestFn   = void (__fastcall*)(void* ship, uint8_t autogen_design);
+using DailyShipPostLoopFlushTestFn = void (__fastcall*)(void* arr);
+
+void configure_opt_daily_d2_for_test(
+    uintptr_t                    mock_exe_base,
+    DailyShipPForPreTestFn       orig_ship_pfor_pre,
+    DailyShipRecalcStatsTestFn   orig_ship_recalc,
+    DailyShipPostLoopFlushTestFn orig_ship_post_flush,
+    uint32_t                     worker_threads) noexcept;
+
+void                         invoke_opt_daily_ship_pfor_pre_for_test(void* ctx, uint32_t edx_val, uint32_t count, uint32_t r9_val) noexcept;
+DailyShipRecalcStatsTestFn   get_opt_daily_ship_recalc_detour_for_test() noexcept;
+DailyShipPostLoopFlushTestFn get_opt_daily_ship_post_flush_detour_for_test() noexcept;
+void                         flush_opt_daily_deferred_ships_for_test() noexcept;
+bool                         is_opt_daily_ship_defer_active_for_test() noexcept;
+size_t                       copy_opt_daily_deferred_ship_handles_for_test(::mts::sdk::PdxRef<::mts::sdk::CShip>* out_buf, size_t max_out) noexcept;
+void                         reset_opt_daily_d2_for_test() noexcept;
 
 } // namespace mts
