@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -736,7 +737,109 @@ std::atomic<size_t>             g_d2_recalc_count_at_pfor_pre{0};
 std::atomic<uint32_t>           g_d2_post_flush_calls{0};
 std::atomic<size_t>             g_d2_recalc_count_at_post_flush{0};
 std::atomic<uint32_t>           g_d2_poison_vtbl_calls{0};
-std::atomic<uint32_t>           g_d2_recalc_pause_iters{0};
+
+struct D2TwoWorkerBarrier {
+    SRWLOCK            lock     = SRWLOCK_INIT;
+    CONDITION_VARIABLE cv       = CONDITION_VARIABLE_INIT;
+    std::atomic<int>   arrived_distinct_tids{0};
+    bool               armed     = false;
+    bool               released  = false;
+    bool               timed_out = false;
+    DWORD              first_tid  = 0u;
+    DWORD              second_tid = 0u;
+    LONGLONG           deadline_qpc = 0;
+    LONGLONG           qpc_freq     = 10000000;
+
+    void arm(uint32_t timeout_ms) noexcept {
+        LARGE_INTEGER f{}, now{};
+        QueryPerformanceFrequency(&f);
+        QueryPerformanceCounter(&now);
+        const LONGLONG safe_freq = (f.QuadPart > 0) ? f.QuadPart : 10000000LL;
+        AcquireSRWLockExclusive(&lock);
+        qpc_freq   = safe_freq;
+        deadline_qpc = now.QuadPart + (safe_freq * static_cast<LONGLONG>(timeout_ms)) / 1000LL;
+        arrived_distinct_tids.store(0, std::memory_order_relaxed);
+        first_tid  = 0u;
+        second_tid = 0u;
+        timed_out  = false;
+        released   = false;
+        armed      = true;
+        ReleaseSRWLockExclusive(&lock);
+    }
+
+    void disarm() noexcept {
+        AcquireSRWLockExclusive(&lock);
+        armed    = false;
+        released = true;
+        WakeAllConditionVariable(&cv);
+        ReleaseSRWLockExclusive(&lock);
+    }
+
+    void arrive_and_wait_bounded() noexcept {
+        const DWORD my_tid = GetCurrentThreadId();
+        AcquireSRWLockExclusive(&lock);
+        if (armed && !released) {
+            const int cur = arrived_distinct_tids.load(std::memory_order_relaxed);
+            if (cur == 0) {
+                first_tid = my_tid;
+                arrived_distinct_tids.store(1, std::memory_order_release);
+            } else if (cur == 1 && my_tid != first_tid) {
+                second_tid = my_tid;
+                arrived_distinct_tids.store(2, std::memory_order_release);
+                released = true;
+                WakeAllConditionVariable(&cv);
+            }
+
+            while (!released) {
+                LARGE_INTEGER now{};
+                QueryPerformanceCounter(&now);
+                const LONGLONG rem_ticks = deadline_qpc - now.QuadPart;
+                if (rem_ticks <= 0) {
+                    timed_out = true;
+                    released  = true;
+                    WakeAllConditionVariable(&cv);
+                    break;
+                }
+                const LONGLONG rem_ms_ll = (rem_ticks * 1000LL + qpc_freq - 1LL) / qpc_freq;
+                const DWORD wait_ms = (rem_ms_ll > 500LL) ? 500u : static_cast<DWORD>(rem_ms_ll);
+                SleepConditionVariableSRW(&cv, &lock, wait_ms, 0);
+            }
+        }
+        ReleaseSRWLockExclusive(&lock);
+    }
+};
+
+struct ScopedD2BarrierArm {
+    D2TwoWorkerBarrier& barrier;
+    ScopedD2BarrierArm(D2TwoWorkerBarrier& b, uint32_t timeout_ms) noexcept : barrier(b) {
+        barrier.arm(timeout_ms);
+    }
+    ~ScopedD2BarrierArm() {
+        barrier.disarm();
+    }
+    ScopedD2BarrierArm(const ScopedD2BarrierArm&)            = delete;
+    ScopedD2BarrierArm& operator=(const ScopedD2BarrierArm&) = delete;
+};
+
+D2TwoWorkerBarrier g_d2_barrier{};
+
+struct ProcessAffinityInfo {
+    DWORD_PTR proc_mask = 0;
+    DWORD_PTR sys_mask  = 0;
+    uint32_t  lp_count  = 1u;
+    bool      queried   = false;
+};
+
+ProcessAffinityInfo query_process_affinity_info() noexcept {
+    ProcessAffinityInfo info{};
+    if (GetProcessAffinityMask(GetCurrentProcess(), &info.proc_mask, &info.sys_mask) &&
+        info.proc_mask != 0)
+    {
+        info.queried  = true;
+        info.lp_count = static_cast<uint32_t>(std::popcount(static_cast<uint64_t>(info.proc_mask)));
+    }
+    return info;
+}
 
 uint8_t __fastcall mock_d2_ship_valid_true(void* /*ship*/) {
     return 1u;
@@ -778,7 +881,6 @@ void reset_d2_call_log() {
     g_d2_post_flush_calls.store(0u, std::memory_order_relaxed);
     g_d2_recalc_count_at_post_flush.store(0u, std::memory_order_relaxed);
     g_d2_poison_vtbl_calls.store(0u, std::memory_order_relaxed);
-    g_d2_recalc_pause_iters.store(0u, std::memory_order_relaxed);
 }
 
 void __fastcall mock_orig_ship_pfor_pre(void* /*ctx*/, uint32_t /*edx_val*/, uint32_t /*count*/, uint32_t /*r9_val*/) {
@@ -790,10 +892,14 @@ void __fastcall mock_orig_ship_pfor_pre(void* /*ctx*/, uint32_t /*edx_val*/, uin
 }
 
 void __fastcall mock_orig_ship_recalc(void* ship, uint8_t autogen_design) {
-    const uint32_t pauses = g_d2_recalc_pause_iters.load(std::memory_order_relaxed);
-    for (uint32_t p = 0; p < pauses; ++p) {
-        _mm_pause();
-    }
+    const DWORD tid = GetCurrentThreadId();
+    AcquireSRWLockExclusive(&g_d2_test_lock);
+    g_d2_recalc_calls.push_back(D2RecalcCallRecord{ship, autogen_design, tid});
+    ReleaseSRWLockExclusive(&g_d2_test_lock);
+}
+
+void __fastcall mock_orig_ship_recalc_barrier(void* ship, uint8_t autogen_design) {
+    g_d2_barrier.arrive_and_wait_bounded();
     const DWORD tid = GetCurrentThreadId();
     AcquireSRWLockExclusive(&g_d2_test_lock);
     g_d2_recalc_calls.push_back(D2RecalcCallRecord{ship, autogen_design, tid});
@@ -1230,75 +1336,178 @@ void test_phase2b_pdx_ref_and_d2_queue() {
     }
 
     // ------------------------------------------------------------------------
-    // 8.6: < 64 inline flush (17), >= 64 parallel batch flush (96 across 4 threads),
-    //      and detour_ship_pfor_pre abnormal re-entry self-healing flush
+    // 8.6: Deterministic D2 dispatch thresholds (63 inline vs 64/96 worker-pool),
+    //      exact-once execution, and abnormal re-entry self-healing flush
     // ------------------------------------------------------------------------
     {
         std::fill(ship_slots.begin(), ship_slots.end(), MockPoolSlot{0u, nullptr});
-        constexpr size_t kParallelCount = 96u;
-        std::vector<MockD2Ship> batch_ships(kParallelCount);
-        for (size_t i = 0; i < kParallelCount; ++i) {
+        constexpr size_t kInlineBoundaryCount   = 63u;
+        constexpr size_t kPoolBoundaryCount     = 64u;
+        constexpr size_t kMultiChunkPoolCount   = 96u;
+        std::vector<MockD2Ship> batch_ships(kMultiChunkPoolCount);
+        for (size_t i = 0; i < kMultiChunkPoolCount; ++i) {
             const uint32_t h = (static_cast<uint32_t>((i & 0xFFu) + 1u) << 24) | static_cast<uint32_t>(i);
             batch_ships[i].init(kMockD2ValidShipVtbl, h, kFleetNormalH);
             ship_slots[i].ptr = &batch_ships[i];
         }
 
+        auto verify_exact_once = [&](size_t expected_count) -> bool {
+            if (g_d2_recalc_calls.size() != expected_count) return false;
+            std::vector<uint32_t> hits(expected_count, 0u);
+            for (const auto& rec : g_d2_recalc_calls) {
+                if (rec.autogen != 0u) return false;
+                const ptrdiff_t idx = static_cast<MockD2Ship*>(rec.ship) - batch_ships.data();
+                if (idx < 0 || static_cast<size_t>(idx) >= expected_count) return false;
+                ++hits[static_cast<size_t>(idx)];
+            }
+            for (size_t i = 0; i < expected_count; ++i) {
+                if (hits[i] != 1u) return false;
+            }
+            return true;
+        };
+
+        auto verify_inline_fifo = [&](size_t expected_count, DWORD expected_tid) -> bool {
+            if (!verify_exact_once(expected_count)) return false;
+            for (size_t i = 0; i < expected_count; ++i) {
+                if (g_d2_recalc_calls[i].ship != &batch_ships[i] ||
+                    g_d2_recalc_calls[i].tid  != expected_tid)
+                {
+                    return false;
+                }
+            }
+            return true;
+        };
+
+        const DWORD caller_tid = GetCurrentThreadId();
         reset_d2_call_log();
         mts::configure_opt_daily_d2_for_test(
             mock_base, &mock_orig_ship_pfor_pre, &mock_orig_ship_recalc, &mock_orig_ship_post_flush, 4u);
 
-        // First: < 64 inline batch (17 ships)
-        constexpr size_t kInlineCount = 17u;
-        mts::invoke_opt_daily_ship_pfor_pre_for_test(nullptr, 0u, static_cast<uint32_t>(kInlineCount), 0u);
-        for (size_t i = 0; i < kInlineCount; ++i) {
+        const mts::DailyD2DispatchSnapshotForTest d0 = mts::get_opt_daily_d2_dispatch_for_test();
+        CHECK(d0.ship_batches == 0u && d0.d2_inline_flushes == 0u &&
+              d0.d2_parallel_flushes == 0u && !d0.pool_started,
+              "Fresh D2 test configuration starts with zero inline/parallel flushes and cold worker pool");
+
+        // (a) 63 ships (< 64 threshold boundary): inline branch, exact FIFO [0..62], exact-once
+        mts::invoke_opt_daily_ship_pfor_pre_for_test(nullptr, 0u, static_cast<uint32_t>(kInlineBoundaryCount), 0u);
+        for (size_t i = 0; i < kInlineBoundaryCount; ++i) {
             call_recalc_daily(&batch_ships[i], 0u, detour_recalc);
         }
         call_flush_end(nullptr, detour_post_flush);
-        bool inline_exact_order = (g_d2_recalc_calls.size() == kInlineCount);
-        for (size_t i = 0; inline_exact_order && i < kInlineCount; ++i) {
-            if (g_d2_recalc_calls[i].ship != &batch_ships[i]) inline_exact_order = false;
-        }
-        CHECK(inline_exact_order, "< 64 batch (17 ships) runs inline in exact 0..16 ascending order");
+        const mts::DailyD2DispatchSnapshotForTest d63 = mts::get_opt_daily_d2_dispatch_for_test();
+        CHECK(d63.d2_inline_flushes == d0.d2_inline_flushes + 1u &&
+              d63.d2_parallel_flushes == d0.d2_parallel_flushes &&
+              !d63.pool_started,
+              "63-ship (< 64) D2 flush takes inline branch (d2_inline_flushes +1, d2_parallel_flushes +0)");
+        CHECK(verify_inline_fifo(kInlineBoundaryCount, caller_tid),
+              "63-ship (< 64) inline flush processes every ship exact-once in exact FIFO order [0..62]");
 
-        // Warm up persistent DailyWorkerPool threads once with a 64-ship batch so CreateThread startup is complete
+        // (b) 64 ships (>= 64 threshold boundary): worker-pool branch (want_workers == 2), exact-once
         reset_d2_call_log();
-        mts::invoke_opt_daily_ship_pfor_pre_for_test(nullptr, 0u, 64u, 0u);
-        for (size_t i = 0; i < 64u; ++i) {
+        mts::invoke_opt_daily_ship_pfor_pre_for_test(nullptr, 0u, static_cast<uint32_t>(kPoolBoundaryCount), 0u);
+        for (size_t i = 0; i < kPoolBoundaryCount; ++i) {
             call_recalc_daily(&batch_ships[i], 0u, detour_recalc);
         }
         call_flush_end(nullptr, detour_post_flush);
-        CHECK(g_d2_recalc_calls.size() == 64u, "64-ship threshold boundary triggers parallel worker pool warm-up cleanly");
+        const mts::DailyD2DispatchSnapshotForTest d64 = mts::get_opt_daily_d2_dispatch_for_test();
+        CHECK(d64.d2_parallel_flushes == d63.d2_parallel_flushes + 1u &&
+              d64.d2_inline_flushes == d63.d2_inline_flushes &&
+              d64.pool_started &&
+              d64.pool_active_threads == 4u &&
+              d64.last_pool_active_workers == 2u &&
+              d64.last_job_was_ship_recalc,
+              "64-ship (>= 64) D2 flush takes worker-pool branch (d2_parallel_flushes +1, want_workers == 2)");
+        CHECK(verify_exact_once(kPoolBoundaryCount),
+              "64-ship (>= 64) worker-pool flush processes every ship [0..63] exact-once");
 
-        // Second: >= 64 parallel batch (96 ships across 4 warm worker threads)
+        // (c) 96 ships (>= 64 multi-chunk batch): exact enqueue order, worker-pool branch (want_workers == 3), exact-once
         reset_d2_call_log();
-        g_d2_recalc_pause_iters.store(512u, std::memory_order_relaxed);
-        mts::invoke_opt_daily_ship_pfor_pre_for_test(nullptr, 0u, static_cast<uint32_t>(kParallelCount), 0u);
-        for (size_t i = 0; i < kParallelCount; ++i) {
+        mts::invoke_opt_daily_ship_pfor_pre_for_test(nullptr, 0u, static_cast<uint32_t>(kMultiChunkPoolCount), 0u);
+        for (size_t i = 0; i < kMultiChunkPoolCount; ++i) {
             call_recalc_daily(&batch_ships[i], 0u, detour_recalc);
         }
-        CHECK(mts::copy_opt_daily_deferred_ship_handles_for_test(nullptr, 0u) == kParallelCount,
-              "96 PdxRef<CShip> handles queued for parallel flush");
+        std::vector<ShipRef> queued_96(kMultiChunkPoolCount);
+        const size_t q96_n = mts::copy_opt_daily_deferred_ship_handles_for_test(queued_96.data(), queued_96.size());
+        bool q96_exact_fifo = (q96_n == kMultiChunkPoolCount);
+        for (size_t i = 0; q96_exact_fifo && i < kMultiChunkPoolCount; ++i) {
+            const uint32_t expected_h = (static_cast<uint32_t>((i & 0xFFu) + 1u) << 24) | static_cast<uint32_t>(i);
+            if (queued_96[i] != ShipRef::from_raw(expected_h)) q96_exact_fifo = false;
+        }
+        CHECK(q96_exact_fifo,
+              "96 PdxRef<CShip> handles queued in exact enqueue order [0..95] prior to parallel flush");
         call_flush_end(nullptr, detour_post_flush);
+        const mts::DailyD2DispatchSnapshotForTest d96 = mts::get_opt_daily_d2_dispatch_for_test();
+        CHECK(d96.d2_parallel_flushes == d64.d2_parallel_flushes + 1u &&
+              d96.d2_inline_flushes == d64.d2_inline_flushes &&
+              d96.last_pool_active_workers == 3u &&
+              d96.last_job_was_ship_recalc,
+              "96-ship (>= 64) D2 flush takes worker-pool branch (d2_parallel_flushes +1, want_workers == 3)");
+        CHECK(verify_exact_once(kMultiChunkPoolCount),
+              "96-ship (>= 64) worker-pool flush processes every ship [0..95] exact-once");
 
-        std::vector<uint32_t> hits(kParallelCount, 0u);
-        std::set<DWORD>       worker_tids;
+        // (d) 63 ships (< 64) with warm worker pool: still takes inline branch without waking pool
+        reset_d2_call_log();
+        mts::invoke_opt_daily_ship_pfor_pre_for_test(nullptr, 0u, static_cast<uint32_t>(kInlineBoundaryCount), 0u);
+        for (size_t i = 0; i < kInlineBoundaryCount; ++i) {
+            call_recalc_daily(&batch_ships[i], 0u, detour_recalc);
+        }
+        call_flush_end(nullptr, detour_post_flush);
+        const mts::DailyD2DispatchSnapshotForTest d63_warm = mts::get_opt_daily_d2_dispatch_for_test();
+        CHECK(d63_warm.d2_inline_flushes == d96.d2_inline_flushes + 1u &&
+              d63_warm.d2_parallel_flushes == d96.d2_parallel_flushes &&
+              verify_inline_fifo(kInlineBoundaryCount, caller_tid),
+              "Warm-pool 63-ship (< 64) flush still takes inline branch in exact FIFO order [0..62]");
+
+        // (e) >= 64 duplicate preservation & invalid-handle filtering (66 raw -> 64 valid -> worker-pool branch)
+        MockD2Ship stale_gen_ship7{}, sentinel_ff_ship{};
+        stale_gen_ship7.init(kMockD2PoisonShipVtbl, 0xFF000007u, kFleetNormalH); // slot 7 has gen 0x08 in batch_ships[7]
+        sentinel_ff_ship.init(kMockD2PoisonShipVtbl, 0xFFFFFFFFu, kFleetNormalH);
+        reset_d2_call_log();
+        mts::invoke_opt_daily_ship_pfor_pre_for_test(nullptr, 0u, 66u, 0u);
+        call_recalc_daily(&batch_ships[0],   0u, detour_recalc); // ship 0 (#1)
+        call_recalc_daily(&sentinel_ff_ship, 0u, detour_recalc); // invalid sentinel -> filtered out
+        call_recalc_daily(&batch_ships[0],   0u, detour_recalc); // ship 0 (#2 duplicate)
+        for (size_t i = 1; i <= 60u; ++i) {
+            call_recalc_daily(&batch_ships[i], 0u, detour_recalc); // ships 1..60 (60 valid, incl. ship 7 #1)
+        }
+        call_recalc_daily(&stale_gen_ship7,  0u, detour_recalc); // stale gen on slot 7 -> filtered out
+        call_recalc_daily(&batch_ships[7],   0u, detour_recalc); // ship 7 (#2 duplicate)
+        call_recalc_daily(&batch_ships[7],   0u, detour_recalc); // ship 7 (#3 duplicate)
+
+        std::vector<ShipRef> queued_66(66u);
+        const size_t q66_n = mts::copy_opt_daily_deferred_ship_handles_for_test(queued_66.data(), queued_66.size());
+        CHECK(q66_n == 66u &&
+              queued_66[0].raw()  == 0x01000000u &&
+              queued_66[1].raw()  == 0xFFFFFFFFu &&
+              queued_66[2].raw()  == 0x01000000u &&
+              queued_66[63].raw() == 0xFF000007u &&
+              queued_66[64].raw() == 0x08000007u &&
+              queued_66[65].raw() == 0x08000007u,
+              "66-entry mixed duplicate + invalid/stale batch preserves exact enqueue sequence in deferred_ship_handles");
+
+        call_flush_end(nullptr, detour_post_flush);
+        const mts::DailyD2DispatchSnapshotForTest d64_dup = mts::get_opt_daily_d2_dispatch_for_test();
+        std::vector<uint32_t> dup_hits(61u, 0u);
+        bool dup_calls_clean = (g_d2_recalc_calls.size() == 64u && g_d2_poison_vtbl_calls.load() == 0u);
         for (const auto& rec : g_d2_recalc_calls) {
-            worker_tids.insert(rec.tid);
             const ptrdiff_t idx = static_cast<MockD2Ship*>(rec.ship) - batch_ships.data();
-            if (idx >= 0 && static_cast<size_t>(idx) < kParallelCount && rec.autogen == 0u) {
-                ++hits[static_cast<size_t>(idx)];
+            if (rec.autogen != 0u || idx < 0 || static_cast<size_t>(idx) > 60u) {
+                dup_calls_clean = false;
+            } else {
+                ++dup_hits[static_cast<size_t>(idx)];
             }
         }
-        bool all_96_exact_once = (g_d2_recalc_calls.size() == kParallelCount);
-        for (size_t i = 0; i < kParallelCount; ++i) {
-            if (hits[i] != 1u) all_96_exact_once = false;
+        bool dup_mult_exact = dup_calls_clean && (dup_hits[0] == 2u) && (dup_hits[7] == 3u);
+        for (size_t i = 1; dup_mult_exact && i <= 60u; ++i) {
+            if (i != 7u && dup_hits[i] != 1u) dup_mult_exact = false;
         }
-        CHECK(all_96_exact_once,
-              ">= 64 parallel flush (96 ships, 4T) executes every ship exactly once");
-        CHECK(worker_tids.size() >= 2u,
-              ">= 64 parallel flush (96 ships, 4T) distributes chunks across multiple worker threads");
+        CHECK(d64_dup.d2_parallel_flushes == d63_warm.d2_parallel_flushes + 1u &&
+              d64_dup.d2_inline_flushes == d63_warm.d2_inline_flushes &&
+              d64_dup.last_pool_active_workers == 2u &&
+              dup_mult_exact,
+              "66->64 post-filter batch takes >=64 worker-pool branch (want_workers == 2), skips 2 invalid handles, and preserves exact duplicate counts (ship0=2x, ship7=3x)");
 
-        // Third: Abnormal re-entry self-healing guard in detour_ship_pfor_pre
+        // (f) Abnormal re-entry self-healing guard in detour_ship_pfor_pre
         reset_d2_call_log();
         mts::invoke_opt_daily_ship_pfor_pre_for_test(nullptr, 0u, 8u, 0u);
         call_recalc_daily(&batch_ships[0], 0u, detour_recalc);
@@ -1310,14 +1519,83 @@ void test_phase2b_pdx_ref_and_d2_queue() {
 
         // Re-entering detour_ship_pfor_pre without hitting post-flush MUST flush the 3 pending ships BEFORE orig_ship_pfor_pre
         mts::invoke_opt_daily_ship_pfor_pre_for_test(nullptr, 0u, 8u, 0u);
+        const mts::DailyD2DispatchSnapshotForTest d_heal = mts::get_opt_daily_d2_dispatch_for_test();
         CHECK(g_d2_recalc_count_at_pfor_pre.load() == 3u &&
               g_d2_recalc_calls.size() == 3u &&
               g_d2_recalc_calls[0].ship == &batch_ships[0] &&
               g_d2_recalc_calls[1].ship == &batch_ships[1] &&
               g_d2_recalc_calls[2].ship == &batch_ships[2] &&
+              d_heal.d2_inline_flushes == d64_dup.d2_inline_flushes + 1u &&
+              d_heal.d2_parallel_flushes == d64_dup.d2_parallel_flushes &&
               mts::is_opt_daily_ship_defer_active_for_test() &&
               mts::copy_opt_daily_deferred_ship_handles_for_test(nullptr, 0u) == 0u,
-              "detour_ship_pfor_pre self-healing guard flushes pending ships prior to orig_ship_pfor_pre and opens fresh window");
+              "detour_ship_pfor_pre self-healing guard flushes pending ships inline prior to orig_ship_pfor_pre and opens fresh window");
+    }
+
+    // ------------------------------------------------------------------------
+    // 8.7: Bounded-timeout (500 ms) multi-worker concurrent participation barrier
+    //      (runs when process affinity has >= 2 logical processors; skips cleanly on 1 LP)
+    // ------------------------------------------------------------------------
+    {
+        const ProcessAffinityInfo aff = query_process_affinity_info();
+        if (aff.lp_count < 2u) {
+            std::printf("  [INFO] Process affinity restricted to %u logical processor (mask=0x%llX); "
+                        "skipping >=2 concurrent worker barrier sub-test.\n",
+                        aff.lp_count, static_cast<unsigned long long>(aff.proc_mask));
+        } else {
+            std::fill(ship_slots.begin(), ship_slots.end(), MockPoolSlot{0u, nullptr});
+            constexpr size_t kBarrierShips = 96u;
+            std::vector<MockD2Ship> barrier_ships(kBarrierShips);
+            for (size_t i = 0; i < kBarrierShips; ++i) {
+                const uint32_t h = (static_cast<uint32_t>((i & 0xFFu) + 1u) << 24) | static_cast<uint32_t>(i);
+                barrier_ships[i].init(kMockD2ValidShipVtbl, h, kFleetNormalH);
+                ship_slots[i].ptr = &barrier_ships[i];
+            }
+
+            g_d2_barrier.disarm();
+            reset_d2_call_log();
+            mts::configure_opt_daily_d2_for_test(
+                mock_base, &mock_orig_ship_pfor_pre, &mock_orig_ship_recalc_barrier, &mock_orig_ship_post_flush, 4u);
+
+            // Warm up persistent worker threads once before arming the bounded-timeout arrival latch
+            mts::invoke_opt_daily_ship_pfor_pre_for_test(nullptr, 0u, 64u, 0u);
+            for (size_t i = 0; i < 64u; ++i) {
+                call_recalc_daily(&barrier_ships[i], 0u, detour_recalc);
+            }
+            call_flush_end(nullptr, detour_post_flush);
+
+            reset_d2_call_log();
+            {
+                ScopedD2BarrierArm barrier_guard(g_d2_barrier, 500u);
+                mts::invoke_opt_daily_ship_pfor_pre_for_test(nullptr, 0u, static_cast<uint32_t>(kBarrierShips), 0u);
+                for (size_t i = 0; i < kBarrierShips; ++i) {
+                    call_recalc_daily(&barrier_ships[i], 0u, detour_recalc);
+                }
+                call_flush_end(nullptr, detour_post_flush);
+            }
+
+            std::vector<uint32_t> hits(kBarrierShips, 0u);
+            std::set<DWORD>       worker_tids;
+            for (const auto& rec : g_d2_recalc_calls) {
+                worker_tids.insert(rec.tid);
+                const ptrdiff_t idx = static_cast<MockD2Ship*>(rec.ship) - barrier_ships.data();
+                if (idx >= 0 && static_cast<size_t>(idx) < kBarrierShips && rec.autogen == 0u) {
+                    ++hits[static_cast<size_t>(idx)];
+                }
+            }
+            bool all_96_exact_once = (g_d2_recalc_calls.size() == kBarrierShips);
+            for (size_t i = 0; i < kBarrierShips; ++i) {
+                if (hits[i] != 1u) all_96_exact_once = false;
+            }
+
+            CHECK(!g_d2_barrier.timed_out &&
+                  g_d2_barrier.arrived_distinct_tids.load(std::memory_order_acquire) >= 2 &&
+                  g_d2_barrier.first_tid != g_d2_barrier.second_tid &&
+                  worker_tids.size() >= 2u,
+                  "Bounded-timeout (500 ms) D2 barrier observes >= 2 distinct worker threads executing concurrently");
+            CHECK(all_96_exact_once,
+                  "Bounded-timeout D2 barrier flush executes all 96 ships exact-once with clean teardown");
+        }
     }
 
     mts::reset_opt_daily_d2_for_test();

@@ -320,12 +320,24 @@ void configure_opt_daily_d2_for_test(
     DailyShipPostLoopFlushTestFn orig_ship_post_flush,
     uint32_t                     worker_threads) noexcept;
 
-void                         invoke_opt_daily_ship_pfor_pre_for_test(void* ctx, uint32_t edx_val, uint32_t count, uint32_t r9_val) noexcept;
-DailyShipRecalcStatsTestFn   get_opt_daily_ship_recalc_detour_for_test() noexcept;
-DailyShipPostLoopFlushTestFn get_opt_daily_ship_post_flush_detour_for_test() noexcept;
-void                         flush_opt_daily_deferred_ships_for_test() noexcept;
-bool                         is_opt_daily_ship_defer_active_for_test() noexcept;
-size_t                       copy_opt_daily_deferred_ship_handles_for_test(::mts::sdk::PdxRef<::mts::sdk::CShip>* out_buf, size_t max_out) noexcept;
-void                         reset_opt_daily_d2_for_test() noexcept;
+struct DailyD2DispatchSnapshotForTest {
+    uint64_t ship_batches             = 0;
+    uint64_t d2_inline_flushes        = 0;
+    uint64_t d2_parallel_flushes      = 0;
+    uint32_t pool_configured_threads  = 0;
+    uint32_t pool_active_threads      = 0;
+    uint32_t last_pool_active_workers = 0;
+    bool     pool_started             = false;
+    bool     last_job_was_ship_recalc = false;
+};
+
+void                           invoke_opt_daily_ship_pfor_pre_for_test(void* ctx, uint32_t edx_val, uint32_t count, uint32_t r9_val) noexcept;
+DailyShipRecalcStatsTestFn     get_opt_daily_ship_recalc_detour_for_test() noexcept;
+DailyShipPostLoopFlushTestFn   get_opt_daily_ship_post_flush_detour_for_test() noexcept;
+void                           flush_opt_daily_deferred_ships_for_test() noexcept;
+bool                           is_opt_daily_ship_defer_active_for_test() noexcept;
+size_t                         copy_opt_daily_deferred_ship_handles_for_test(::mts::sdk::PdxRef<::mts::sdk::CShip>* out_buf, size_t max_out) noexcept;
+DailyD2DispatchSnapshotForTest get_opt_daily_d2_dispatch_for_test() noexcept;
+void                           reset_opt_daily_d2_for_test() noexcept;
 
 } // namespace mts

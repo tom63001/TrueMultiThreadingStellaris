@@ -231,6 +231,12 @@ public:
         ReleaseSRWLockExclusive(&lock_);
     }
 
+    bool     is_started_for_test() const noexcept { return started_.load(std::memory_order_acquire); }
+    uint32_t active_total_for_test() const noexcept { return active_total_; }
+    uint64_t dispatch_gen_for_test() const noexcept { return gen_.load(std::memory_order_acquire); }
+    uint32_t last_job_num_workers_for_test() const noexcept { return job_num_workers_; }
+    TaskFn   last_job_fn_for_test() const noexcept { return job_fn_; }
+
 private:
     struct WorkerArg {
         DailyWorkerPool* pool;
@@ -2206,6 +2212,21 @@ size_t copy_opt_daily_deferred_ship_handles_for_test(
         }
     }
     return n;
+}
+
+DailyD2DispatchSnapshotForTest get_opt_daily_d2_dispatch_for_test() noexcept {
+    const DailyStatsSnapshot st = get_opt_daily_stats();
+    const uint64_t pool_gen = g_daily.pool.dispatch_gen_for_test();
+    DailyD2DispatchSnapshotForTest out{};
+    out.ship_batches             = st.ship_batches;
+    out.d2_parallel_flushes      = pool_gen;
+    out.d2_inline_flushes        = (st.ship_batches >= pool_gen) ? (st.ship_batches - pool_gen) : 0ULL;
+    out.pool_configured_threads  = g_daily.pool.total_threads();
+    out.pool_active_threads      = g_daily.pool.active_total_for_test();
+    out.last_pool_active_workers = g_daily.pool.last_job_num_workers_for_test();
+    out.pool_started             = g_daily.pool.is_started_for_test();
+    out.last_job_was_ship_recalc = (g_daily.pool.last_job_fn_for_test() == &ship_recalc_worker_fn);
+    return out;
 }
 
 void reset_opt_daily_d2_for_test() noexcept {
