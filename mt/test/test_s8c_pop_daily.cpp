@@ -15,7 +15,11 @@
 #include <vector>
 #include <windows.h>
 
+#include "win64_v462_9281/layouts.g.h"
+
 namespace {
+
+using V462RefDbHdr = ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseHeaderLayout;
 
 int g_pass = 0;
 int g_fail = 0;
@@ -255,15 +259,16 @@ struct MockPoolSlot {
 };
 
 struct MockEntityPool {
-    uint8_t                 raw[0x40]{};
+    uint8_t                   raw[0x40]{};
     std::vector<MockPoolSlot> slots;
 
-    void init(uint32_t cap) {
+    void init(uint32_t cap, int32_t max_id = 0) {
         std::memset(raw, 0, sizeof(raw));
         slots.assign(cap, MockPoolSlot{});
-        void* p_slots = slots.data();
-        std::memcpy(raw + rva::kPoolSlotsOff, &p_slots, sizeof(void*));
-        std::memcpy(raw + rva::kPoolCapOff, &cap, sizeof(uint32_t));
+        void* p_slots = cap ? slots.data() : nullptr;
+        std::memcpy(raw + V462RefDbHdr::kSlotsOffset.bytes(), &p_slots, sizeof(void*));
+        std::memcpy(raw + V462RefDbHdr::kCapacityOffset.bytes(), &cap, sizeof(uint32_t));
+        std::memcpy(raw + V462RefDbHdr::kMaxIdOffset.bytes(), &max_id, sizeof(int32_t));
     }
 
     void bind(uint32_t handle, void* obj) {
@@ -445,9 +450,9 @@ template <size_t HandleOff>
 uint8_t* ref_resolve(const uint8_t* pool, uint8_t* null_obj, uint32_t h) {
     if (pool) {
         const uint32_t idx = h & 0x00FFFFFFu;
-        const uint32_t cap = *reinterpret_cast<const uint32_t*>(pool + rva::kPoolCapOff);
+        const uint32_t cap = *reinterpret_cast<const uint32_t*>(pool + V462RefDbHdr::kCapacityOffset.bytes());
         if (idx < cap) {
-            const uint8_t* slots = *reinterpret_cast<const uint8_t* const*>(pool + rva::kPoolSlotsOff);
+            const uint8_t* slots = *reinterpret_cast<const uint8_t* const*>(pool + V462RefDbHdr::kSlotsOffset.bytes());
             if (slots) {
                 uint8_t* obj = *reinterpret_cast<uint8_t* const*>(slots + static_cast<size_t>(idx) * 16u + 8u);
                 if (obj && *reinterpret_cast<const uint32_t*>(obj + HandleOff) == h) {
@@ -1583,6 +1588,94 @@ void test_shadow_verifier_multithread_and_json() {
           "append_s8c_pop_daily_json emits `{\"enabled\": false}` after shutdown");
 }
 
+void test_phase2d_sparse_pop_faction_colony_country_pools() {
+    g_world.init_base();
+    g_world.colony_pool.init(128u, 117);
+    g_world.job_pool.init(128u, 109);
+    g_world.country_pool.init(128u, 83);
+
+    // Interior sentinel holes
+    g_world.colony_pool.slots[25].ptr  = g_world.null_colony;
+    g_world.job_pool.slots[40].ptr     = g_world.null_job;
+    g_world.country_pool.slots[10].ptr = g_world.null_country;
+
+    // Only 1 active country @ slot 83, 1 active colony @ slot 117, 1 active CPopFaction (+0x08) @ slot 109
+    constexpr uint32_t kSparseCountryH = 0x04000053u; // slot 83
+    constexpr uint32_t kSparseColonyH  = 0x05000075u; // slot 117
+    constexpr uint32_t kSparseFactionH = 0x0200006Du; // slot 109, gen 2
+
+    g_world.planets.assign(2, MockPlanet{});
+    g_world.planets[0].owner_h = kSparseCountryH;
+
+    uint8_t country[0x3700]{};
+    *reinterpret_cast<uintptr_t**>(country + rva::kCountryVtableSubObjOff) = g_vt_valid_subobj;
+    *reinterpret_cast<uint32_t*>(country + rva::kCountryHandleOff)         = kSparseCountryH;
+    g_world.country_pool.bind(kSparseCountryH, country);
+
+    uint8_t colony[0x1278]{};
+    *reinterpret_cast<uintptr_t**>(colony + rva::kColonyVtableSubObjOff) = g_vt_valid_subobj;
+    *reinterpret_cast<uint32_t*>(colony + rva::kColonyHandleOff)         = kSparseColonyH;
+    *reinterpret_cast<uint64_t*>(colony + rva::kColonyCoordOff)          = 1ULL;
+    g_world.colony_pool.bind(kSparseColonyH, colony);
+
+    uint8_t faction_v1[0x250]{}, faction_v2[0x250]{};
+    *reinterpret_cast<uintptr_t**>(faction_v1)                       = g_vt_valid_subobj;
+    *reinterpret_cast<uint32_t*>(faction_v1 + rva::kPopJobHandleOff) = kSparseFactionH;
+    *reinterpret_cast<uintptr_t**>(faction_v2)                       = g_vt_valid_subobj;
+    *reinterpret_cast<uint32_t*>(faction_v2 + rva::kPopJobHandleOff) = 0x0300006Du; // slot 109 reused by gen 3!
+    g_world.job_pool.bind(kSparseFactionH, faction_v1);
+
+    uint8_t worker_cat[0xa00]{};
+    *reinterpret_cast<int32_t*>(worker_cat + rva::kPopCategoryRankOff) = 0;
+
+    auto env = make_test_env(0u);
+    mts::s8::configure_s8c_pop_daily_test_env(&env);
+    mts::s8::reset_s8c_pop_daily_state_for_test();
+
+    // 1. Steady-state hit on sparse slot 109 CPopFaction (+0x08) & sparse slot 117 CColony (+0x10)
+    SyntheticPopPair fast_p{}, ref_p{};
+    fast_p.init_defaults(0x01000009u, kSparseColonyH, 0x01000001u, worker_cat);
+    *reinterpret_cast<int32_t*>(fast_p.pg + rva::kPgPopAmountOff) = 120;
+    fast_p.amts_2b0[0] = 120; fast_p.keys_2b0[0] = SJobKey16{ kSparseFactionH, 0u, nullptr };
+    *reinterpret_cast<int32_t*>(fast_p.pg + rva::kPgJob2b0AmtsSizeOff) = 1;
+    *reinterpret_cast<int32_t*>(fast_p.pg + rva::kPgJob2b0KeysSizeOff) = 1;
+    fast_p.amts_1f0[0] = 120; fast_p.keys_1f0[0] = kSparseFactionH;
+    *reinterpret_cast<int32_t*>(fast_p.pg + rva::kPgJob1f0AmtsSizeOff) = 1;
+    *reinterpret_cast<int32_t*>(fast_p.pg + rva::kPgJob1f0KeysSizeOff) = 1;
+    ref_p.clone_from(fast_p);
+
+    g_world.reset_call_counters();
+    mts::s8::test_invoke_pop_group_daily_serial(fast_p.pg, fast_p.sc);
+    const uint64_t fast_sync1_a = g_calls_sync_1f0.load();
+    const uint64_t fast_sync2_a = g_calls_sync_2b0.load();
+    ref_orig_daily_serial(ref_p.pg, ref_p.sc);
+    check(fast_p.equals_exact(ref_p) && fast_sync1_a == 0u && fast_sync2_a == 0u,
+          "Phase 2D-1a S8C1: sparse CPopFaction (+0x08 @ slot 109) & CColony (+0x10 @ slot 117) steady-skip bit-exact");
+
+    // 2. Slot reuse on CPopFaction slot 109 (gen 2 -> gen 3) invalidates stale handle -> triggers 1f0+2b0 resync!
+    g_world.job_pool.bind(kSparseFactionH, faction_v2);
+    g_world.reset_call_counters();
+    mts::s8::test_invoke_pop_group_daily_serial(fast_p.pg, fast_p.sc);
+    const uint64_t fast_sync1_b = g_calls_sync_1f0.load();
+    const uint64_t fast_sync2_b = g_calls_sync_2b0.load();
+    ref_orig_daily_serial(ref_p.pg, ref_p.sc);
+    check(fast_p.equals_exact(ref_p) && fast_sync1_b == 1u && fast_sync2_b == 1u,
+          "Phase 2D-1a S8C1: CPopFaction slot reuse invalidates stale gen-2 handle and resyncs 1f0+2b0");
+
+    // 3. PrePass2 sparse CColony (@ 117) -> CCountry (@ 83) resolution + empty colony pool (cap == 0, max_id == -1)
+    mts::s8::test_invoke_pop_group_daily_prepass2(fast_p.pg, fast_p.sc);
+    ref_orig_daily_prepass2(ref_p.pg, ref_p.sc);
+    check(fast_p.equals_exact(ref_p), "Phase 2D-1a S8C2: PrePass2 resolves sparse CColony -> CCountry bit-for-bit");
+
+    g_world.colony_pool.init(0u, -1); // empty pool
+    g_world.reset_call_counters();
+    mts::s8::test_invoke_pop_group_daily_serial(fast_p.pg, fast_p.sc);
+    ref_orig_daily_serial(ref_p.pg, ref_p.sc);
+    check(fast_p.equals_exact(ref_p), "Phase 2D-1a S8C1: empty CColony pool (cap==0, max_id==-1) early-exits bit-for-bit");
+
+    mts::s8::shutdown_s8c_pop_daily(false);
+}
+
 } // namespace
 
 int main() {
@@ -1591,6 +1684,7 @@ int main() {
     test_s8c1_daily_serial_paths();
     test_s8c2_daily_prepass2_paths();
     test_shadow_verifier_multithread_and_json();
+    test_phase2d_sparse_pop_faction_colony_country_pools();
 
     std::printf("=== Results: %d passed, %d failed ===\n", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;

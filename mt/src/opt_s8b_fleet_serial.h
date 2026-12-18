@@ -122,8 +122,6 @@ inline constexpr uint32_t kS8bGblAutoOrderRetryPeriod     = 0x0335a87cu;
 inline constexpr uint32_t kS8bGblGlobalRngCount           = 0x033660d8u;
 
 // Audited struct offsets
-inline constexpr size_t   kPoolSlotsOff                   = 0x18u;
-inline constexpr size_t   kPoolCapOff                     = 0x20u;
 inline constexpr uint32_t kHandleIndexMask                = 0x00FFFFFFu;
 
 inline constexpr size_t   kGameStateDateTicksOff          = 0xc0u;

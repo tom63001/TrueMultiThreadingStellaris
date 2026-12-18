@@ -1738,7 +1738,7 @@ private:
 using ScopedMockExePeTls = ScopedMockPeTlsSlotForDailyTest;
 
 struct MockP2cDerivedPool {
-    uint8_t bytes[0x80]; // >= 0x78 bytes (matching derived CStarbase pool > 0x38 base sizeof)
+    uint8_t bytes[0x80]; // >= 0x78 bytes (matching derived CCosmicStorm pool > 0x38 base sizeof)
 
     void init(const MockPoolSlot* slots, uint32_t cap, int32_t max_id) noexcept {
         std::memset(bytes, 0, sizeof(bytes));
@@ -2114,13 +2114,13 @@ void test_phase2c_ref_database_view_and_daily_pools() {
     using ShipRef         = ::mts::sdk::PdxRef<::mts::sdk::CShip>;
     using FleetRef        = ::mts::sdk::PdxRef<::mts::sdk::CFleet>;
     using CountryRef      = ::mts::sdk::PdxRef<::mts::sdk::CCountry>;
-    using StarbaseRef     = ::mts::sdk::PdxRef<::mts::sdk::CStarbase>;
+    using CosmicStormRef  = ::mts::sdk::PdxRef<::mts::sdk::CCosmicStorm>;
     using FocusCardRef    = ::mts::sdk::PdxRef<::mts::sdk::CCountryFocusCard>;
     using ShipDbLayout    = ::mts::sdk::PdxRefDatabaseLayout<HeaderLayout, SlotLayout, v462::CShipLayout>;
-    using StarbaseDbLay   = ::mts::sdk::PdxRefDatabaseLayout<HeaderLayout, SlotLayout, v462::CStarbaseLayout>;
+    using CosmicStormDbLay = ::mts::sdk::PdxRefDatabaseLayout<HeaderLayout, SlotLayout, v462::CCosmicStormLayout>;
     using ShipDbView      = ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CShip, ShipDbLayout>;
     using HeaderOnlyView  = ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CShip, HeaderLayout>;
-    using StarbaseDbView  = ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CStarbase, StarbaseDbLay>;
+    using CosmicStormDbView = ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CCosmicStorm, CosmicStormDbLay>;
 
     // Compile-time generated ABI manifest invariants
     static_assert(!HeaderLayout::kHasKnownExactSize, "CPdxRefDatabaseHeader must omit known_exact_size");
@@ -2128,8 +2128,8 @@ void test_phase2c_ref_database_view_and_daily_pools() {
     static_assert(std::is_same_v<HeaderLayout::CapacityValueType, uint32_t>);
     static_assert(std::is_same_v<HeaderLayout::MaxIdValueType, int32_t>);
     static_assert(SlotLayout::kHasKnownExactSize && SlotLayout::kKnownExactSize == 16u);
-    static_assert(sizeof(GalRef) == 4u && sizeof(FleetRef) == 4u && sizeof(StarbaseRef) == 4u && sizeof(FocusCardRef) == 4u);
-    static_assert(!std::is_convertible_v<ShipRef, FleetRef> && !std::is_convertible_v<CountryRef, StarbaseRef>);
+    static_assert(sizeof(GalRef) == 4u && sizeof(FleetRef) == 4u && sizeof(CosmicStormRef) == 4u && sizeof(FocusCardRef) == 4u);
+    static_assert(!std::is_convertible_v<ShipRef, FleetRef> && !std::is_convertible_v<CountryRef, CosmicStormRef>);
 
     // ------------------------------------------------------------------------
     // 9A: Side-by-side PdxRefDatabaseView contract matrix & PAGE_NOACCESS proofs
@@ -2197,7 +2197,7 @@ void test_phase2c_ref_database_view_and_daily_pools() {
             MockP2cDerivedPool dpool{};
             dpool.init(nullptr, tc.cap, tc.max_id);
             const auto hv = HeaderOnlyView::from_raw(dpool.bytes);
-            const auto sv = StarbaseDbView::from_raw(dpool.bytes);
+            const auto sv = CosmicStormDbView::from_raw(dpool.bytes);
             static_assert(std::is_same_v<decltype(hv.capacity()), uint32_t>);
             static_assert(std::is_same_v<decltype(hv.max_id()), int32_t>);
             if (hv.capacity() != tc.cap || hv.max_id() != tc.max_id ||
@@ -2427,7 +2427,7 @@ void test_phase2c_ref_database_view_and_daily_pools() {
     }
 
     // 9B.2: Production D4 detour_country_sys_access covering CGalacticObject (+0x08),
-    //       CFleet (+0x30), CCountry (+0x20), CStarbase (+0x20) & derived Starbase pool + pool swap
+    //       CFleet (+0x30), CCountry (+0x20), CCosmicStorm (+0x20) & derived CosmicStorm pool + pool swap
     {
         std::vector<uint8_t> gamestate(0x900u, 0u);
         std::vector<uint8_t> gal_mgr(0x1200u, 0u);
@@ -2590,7 +2590,7 @@ void test_phase2c_ref_database_view_and_daily_pools() {
               out_arr->data[1] == 0x2A02u &&
               out_arr->data[2] == 0x2A04u &&
               out_arr->data[3] == 0x0000u,
-              "D4 detour_country_sys_access resolves CGalacticObject, CFleet, CCountry, and derived-pool CStarbase bit-exactly while rejecting stale generation handles");
+              "D4 detour_country_sys_access resolves CGalacticObject, CFleet, CCountry, and derived-pool CCosmicStorm bit-exactly while rejecting stale generation handles");
 
         // Simulate save reload / pool swap + starbase destruction -> must re-fetch fresh pool without stale pointer cache!
         MockP2cDerivedPool swapped_empty_sb_pool{};

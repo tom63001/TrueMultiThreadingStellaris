@@ -100,8 +100,6 @@ inline constexpr uint32_t kNullZoneSlotPtr           = 0x03357ee8u; // CZoneSlot
 inline constexpr uint32_t kNullBuildingPtr           = 0x033592d0u; // CBuilding* (g_NullBuilding)
 
 // Audited struct offsets
-inline constexpr size_t   kPoolSlotsOff              = 0x18u;
-inline constexpr size_t   kPoolCapOff                = 0x20u;
 inline constexpr size_t   kHandleIndexMask           = 0x00FFFFFFu;
 
 // CFleet offsets (verified @ 0x0060e0b0..0x0060e163)

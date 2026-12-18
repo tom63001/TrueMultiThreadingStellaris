@@ -36,7 +36,12 @@
         }
       ],
       "consumers": [
-        "opt_daily"
+        "opt_daily",
+        "opt_s4_ai",
+        "opt_s5_daily",
+        "opt_s7_interior",
+        "opt_s8b_fleet_serial",
+        "opt_s9a_phase4_fleet"
       ],
       "consumer_contracts": {
         "opt_daily": {
@@ -48,21 +53,66 @@
               "handle"
             ]
           }
+        },
+        "opt_s4_ai": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_galobj_pool_obj": [
+              "handle"
+            ]
+          }
+        },
+        "opt_s5_daily": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_galobj_pool_obj": [
+              "handle"
+            ]
+          }
+        },
+        "opt_s7_interior": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_galobj_pool_entity": [
+              "handle"
+            ]
+          }
+        },
+        "opt_s8b_fleet_serial": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_galobj_pool_obj": [
+              "handle"
+            ]
+          }
+        },
+        "opt_s9a_phase4_fleet": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_galobj": [
+              "handle"
+            ]
+          }
         }
       },
       "candidate_consumers": [
         "opt_ai",
         "opt_distmatrix",
         "opt_micro",
-        "opt_s4_ai",
         "opt_s4_daily",
         "opt_s4_micro",
-        "opt_s5_daily",
-        "opt_s7_interior",
         "opt_s7m_border",
-        "opt_s8b_fleet_serial",
         "opt_s8d_storm_vis",
-        "opt_s9a_phase4_fleet",
         "opt_s9d_sys3d_render"
       ]
     },
@@ -104,7 +154,10 @@
         }
       ],
       "consumers": [
-        "opt_daily"
+        "opt_daily",
+        "opt_s5_daily",
+        "opt_s8b_fleet_serial",
+        "opt_s9a_phase4_fleet"
       ],
       "consumer_contracts": {
         "opt_daily": {
@@ -116,14 +169,41 @@
               "handle"
             ]
           }
+        },
+        "opt_s5_daily": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_ship_pool_obj": [
+              "handle"
+            ]
+          }
+        },
+        "opt_s8b_fleet_serial": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_ship_pool_obj": [
+              "handle"
+            ]
+          }
+        },
+        "opt_s9a_phase4_fleet": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_ship": [
+              "handle"
+            ]
+          }
         }
       },
       "candidate_consumers": [
         "opt_micro",
         "opt_s4_micro",
-        "opt_s5_daily",
-        "opt_s8b_fleet_serial",
-        "opt_s9a_phase4_fleet",
         "opt_s9b_weapon_target",
         "opt_s9c_ship_dmgmath",
         "opt_s9d_sys3d_render"
@@ -162,7 +242,10 @@
         }
       ],
       "consumers": [
-        "opt_daily"
+        "opt_daily",
+        "opt_s5_daily",
+        "opt_s8b_fleet_serial",
+        "opt_s9a_phase4_fleet"
       ],
       "consumer_contracts": {
         "opt_daily": {
@@ -174,15 +257,42 @@
               "handle"
             ]
           }
+        },
+        "opt_s5_daily": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_fleet_pool_obj": [
+              "handle"
+            ]
+          }
+        },
+        "opt_s8b_fleet_serial": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_fleet_pool_obj": [
+              "handle"
+            ]
+          }
+        },
+        "opt_s9a_phase4_fleet": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_fleet": [
+              "handle"
+            ]
+          }
         }
       },
       "candidate_consumers": [
         "opt_micro",
         "opt_s4_daily",
         "opt_s4_micro",
-        "opt_s5_daily",
-        "opt_s8b_fleet_serial",
-        "opt_s9a_phase4_fleet",
         "opt_s9b_weapon_target",
         "opt_s9d_sys3d_render"
       ]
@@ -226,7 +336,12 @@
       ],
       "consumers": [
         "opt_daily",
-        "opt_s7m_colony"
+        "opt_s4_ai",
+        "opt_s5_daily",
+        "opt_s7_interior",
+        "opt_s7m_colony",
+        "opt_s8b_fleet_serial",
+        "opt_s8c_pop_daily"
       ],
       "consumer_contracts": {
         "opt_daily": {
@@ -248,33 +363,78 @@
               "handle"
             ]
           }
+        },
+        "opt_s4_ai": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_country_pool_obj": [
+              "handle"
+            ]
+          }
+        },
+        "opt_s5_daily": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_country_pool_obj": [
+              "handle"
+            ]
+          }
+        },
+        "opt_s7_interior": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_country_pool_entity": [
+              "handle"
+            ]
+          }
+        },
+        "opt_s8b_fleet_serial": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_country_pool_obj": [
+              "handle"
+            ]
+          }
+        },
+        "opt_s8c_pop_daily": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_country_pool_entity": [
+              "handle"
+            ]
+          }
         }
       },
       "candidate_consumers": [
         "opt_ai",
         "opt_micro",
-        "opt_s4_ai",
         "opt_s4_daily",
         "opt_s4_micro",
-        "opt_s5_daily",
-        "opt_s7_interior",
         "opt_s7m_army",
         "opt_s7m_border",
-        "opt_s8b_fleet_serial",
-        "opt_s8c_pop_daily",
         "opt_s8d_storm_vis"
       ]
     },
     {
-      "semantic_id": "stellaris.CStarbase",
-      "cpp_name": "CStarbase",
+      "semantic_id": "stellaris.CCosmicStorm",
+      "cpp_name": "CCosmicStorm",
       "status": "verified",
       "min_readable_size": 36,
       "alignment": 8,
       "fields": [
         {
           "name": "handle",
-          "semantic_id": "stellaris.CStarbase.handle",
+          "semantic_id": "stellaris.CCosmicStorm.handle",
           "offset": 32,
           "type": "uint32",
           "access": "read"
@@ -283,22 +443,24 @@
       "provenance": {
         "method": "static_disassembly_and_unit_parity",
         "verified_against_target": "win64_v462_9281",
-        "summary": "Verified 32-bit TPdxReferenceObject<CStarbase> self-handle at +0x20 (32) in CCountry::UpdateSystemAccessCache (confirming opt_daily.cpp:1211 resolve_pool_obj<0x20u>) and two independent starbase helpers against kStarbasePoolPtr (0x0335a338) and kNullStarbasePtr (0x03357f10)."
+        "summary": "Verified 32-bit TPdxReferenceObject<CCosmicStorm> self-handle at +0x20 (32) against pool 0x0335a338 (CGalaxyManager+0x0cf0, serialized under persistence token 0x4346 'storms' at 0x002e4a99; entity WriteMembers 0x00ec7ae0 writes 'cosmic_storm_start_position', 'storm_target_pos', 'storm_current_path_index') and sentinel 0x03357f10 across CCountry::UpdateSystemAccessCache (0x00824120), CFleetPath::CalcBypassEdgeCost (0x00f8a2f1), and CShip::CalcRegenAll."
       },
       "evidence": [
         {
           "rva": "0x00824120",
-          "symbol": "CCountry::UpdateSystemAccessCache starbase bit-4 check (kStarbasePoolPtr 0x0335a338)",
-          "detail": "0x0082412c mov r8d,[r12+0x12f8] (sys->starbase_handle); 0x0082414a mov rax,[rax+rcx*8+8]; 0x00824154 cmp dword ptr [rax+0x20],r8d; 0x0082415a mov rax,[0x03357f10] (kNullStarbasePtr)"
+          "symbol": "CCountry::UpdateSystemAccessCache cosmic-storm bit-4 check (pool 0x0335a338)",
+          "detail": "0x0082412c mov r8d,[r12+0x12f8] (sys->cosmic_storm_handle); 0x0082414a mov rax,[rax+rcx*8+8]; 0x00824154 cmp dword ptr [rax+0x20],r8d; 0x0082415a mov rax,[0x03357f10]"
         },
         {
           "rva": "0x00f42a70",
-          "symbol": "CStarbaseManager lookup helper & starbase dirty helper (kStarbasePoolPtr 0x0335a338)",
-          "detail": "0x00f42a9d mov rcx,[rax+rcx*8+8]; 0x00f42aa7 cmp dword ptr [rcx+0x20],ebx; also 0x00e386fc..0x00e38706 cmp dword ptr [rbx+0x20],r8d"
+          "symbol": "CCosmicStorm database lookup & persistence (pool 0x0335a338, CGalaxyManager+0x0cf0)",
+          "detail": "0x00f42a9d mov rcx,[rax+rcx*8+8]; 0x00f42aa7 cmp dword ptr [rcx+0x20],ebx; CGalaxyManager::WriteMembers 0x002e4a99 serializes [mgr+0x0cf0] (0x00f42470 -> 0x0335a338) under token 0x4346 'storms' and entity WriteMembers 0x00ec7ae0 writes 'cosmic_storm_start_position'"
         }
       ],
       "consumers": [
-        "opt_daily"
+        "opt_daily",
+        "opt_s4_ai",
+        "opt_s5_daily"
       ],
       "consumer_contracts": {
         "opt_daily": {
@@ -306,16 +468,34 @@
             "handle"
           ],
           "functions": {
-            "resolve_starbase_pool_obj": [
+            "resolve_cosmic_storm_pool_obj": [
+              "handle"
+            ]
+          }
+        },
+        "opt_s4_ai": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_cosmic_storm_pool_obj": [
+              "handle"
+            ]
+          }
+        },
+        "opt_s5_daily": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_cosmic_storm_pool_obj": [
               "handle"
             ]
           }
         }
       },
-      "candidate_consumers": [
-        "opt_s4_ai",
-        "opt_s5_daily"
-      ]
+      "candidate_consumers": [],
+      "exclusions_note": "opt_daily.h, opt_s4_ai.h, and opt_s5_daily.h historically aliased pool 0x0335a338 / sentinel 0x03357f10 as kStarbasePoolPtr / kNullStarbasePtr; PE64 persistence token audit (0x002e4a99 'storms', 0x00ec7ae0 'cosmic_storm_start_position') and macOS arm64 RTTI corroborate 0x0335a338 is TPdxRefDatabase<CCosmicStorm, 8u>, whereas true CStarbase is pool 0x0335a1f8 (+0x08)."
     },
     {
       "semantic_id": "stellaris.CCountryFocusCard",
@@ -404,10 +584,32 @@
         }
       ],
       "consumers": [
-        "opt_s7m_colony"
+        "opt_s7m_colony",
+        "opt_s7m_species_ethic",
+        "opt_s8c_pop_daily"
       ],
       "consumer_contracts": {
         "opt_s7m_colony": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_colony_pool_entity": [
+              "handle"
+            ]
+          }
+        },
+        "opt_s7m_species_ethic": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_colony_pool_entity": [
+              "handle"
+            ]
+          }
+        },
+        "opt_s8c_pop_daily": {
           "required_fields": [
             "handle"
           ],
@@ -420,8 +622,6 @@
       },
       "candidate_consumers": [
         "opt_s4_daily",
-        "opt_s7m_species_ethic",
-        "opt_s8c_pop_daily",
         "opt_s8d_storm_vis"
       ],
       "exclusions_note": "opt_s4_daily, opt_s7m_species_ethic, and opt_s8d_storm_vis reference pool 0x0335a388 / sentinel 0x03359b88 under the historical alias kPlanetPoolPtr / kNullPlanetPtr."
@@ -464,10 +664,21 @@
         }
       ],
       "consumers": [
-        "opt_s7m_colony"
+        "opt_s7m_colony",
+        "opt_s7m_species_ethic"
       ],
       "consumer_contracts": {
         "opt_s7m_colony": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_pop_group_pool_entity": [
+              "handle"
+            ]
+          }
+        },
+        "opt_s7m_species_ethic": {
           "required_fields": [
             "handle"
           ],
@@ -480,11 +691,377 @@
       },
       "candidate_consumers": [
         "opt_s7m_army",
-        "opt_s7m_species_ethic",
         "opt_s8a_popmod_lazy",
         "opt_s8c_pop_daily",
         "opt_s8d_storm_vis"
       ]
+    },
+    {
+      "semantic_id": "stellaris.CBypass",
+      "cpp_name": "CBypass",
+      "status": "verified",
+      "min_readable_size": 12,
+      "alignment": 8,
+      "fields": [
+        {
+          "name": "handle",
+          "semantic_id": "stellaris.CBypass.handle",
+          "offset": 8,
+          "type": "uint32",
+          "access": "read"
+        }
+      ],
+      "provenance": {
+        "method": "static_disassembly_and_unit_parity",
+        "verified_against_target": "win64_v462_9281",
+        "summary": "Verified 32-bit TPdxReferenceObject<CBypass> self-handle at +0x08 (8) against kBypassPoolPtr (0x0335a228, CGalaxyManager+0x14a8, token 0x3ac6 'bypasses' at 0x002e428c; entity WriteMembers 0x006f0380 writes 'type', 'active', 'linked_to', 'owner', 'lock_country') and kNullBypassPtr (0x03359050, sizeof 0x80 at 0x001e91c9..0x001e91e7) across GetReachableSystemsForCivilianFleet (0x0060e6b0) and CBypass::CBypass (0x006efbd0)."
+      },
+      "evidence": [
+        {
+          "rva": "0x0060e6b0",
+          "symbol": "GetReachableSystemsForCivilianFleet bypass lookup (kBypassPoolPtr 0x0335a228)",
+          "detail": "0x0060e6b2 mov r8,[0x0335a228]; 0x0060e6c6 cmp ecx,[r8+0x20]; 0x0060e6d5 mov rbx,[rcx+rdx*8+8]; 0x0060e6df cmp dword ptr [rbx+8],eax; 0x0060e6e4 mov rbx,[0x03359050] (kNullBypassPtr); 0x0060e6fc mov eax,dword ptr [rbx+8]"
+        },
+        {
+          "rva": "0x006efbd0",
+          "symbol": "CBypass::CBypass constructor & persistence (CGalaxyManager+0x14a8)",
+          "detail": "0x006efbd7 mov dword ptr [rcx+8],0xffffffff (initializes CBypass.handle = -1); CGalaxyManager::WriteMembers 0x002e428c..0x002e42aa serializes [mgr+0x14a8] (0x0335a228) under token 0x3ac6 'bypasses'"
+        }
+      ],
+      "consumers": [
+        "opt_s4_ai",
+        "opt_s7_interior"
+      ],
+      "consumer_contracts": {
+        "opt_s4_ai": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_bypass_pool_obj": [
+              "handle"
+            ]
+          }
+        },
+        "opt_s7_interior": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_bypass_pool_entity": [
+              "handle"
+            ]
+          }
+        }
+      },
+      "candidate_consumers": [
+        "opt_ai",
+        "opt_s7m_border",
+        "opt_s8d_storm_vis"
+      ]
+    },
+    {
+      "semantic_id": "stellaris.CMegastructure",
+      "cpp_name": "CMegastructure",
+      "status": "verified",
+      "min_readable_size": 12,
+      "alignment": 8,
+      "fields": [
+        {
+          "name": "handle",
+          "semantic_id": "stellaris.CMegastructure.handle",
+          "offset": 8,
+          "type": "uint32",
+          "access": "read"
+        }
+      ],
+      "provenance": {
+        "method": "static_disassembly_and_unit_parity",
+        "verified_against_target": "win64_v462_9281",
+        "summary": "Verified 32-bit TPdxReferenceObject<CMegastructure> self-handle at +0x08 (8) against pool 0x0335a1f0 (CGalaxyManager+0x1470, token 0x37fc 'megastructures' at 0x002e425b; entity WriteMembers 0x00ea3f20 writes 'upgrade', 'overclock_type', 'planet', 'bypass', 'orbitals', 'is_dismantling'; sizeof 0xc38 at 0x001ea41d) and sentinel 0x03358f30 across ResolveEntityTarget case 6 (0x0092f12e, called by CBypass::CanCountryUse 0x006f129e) and CCountry::CalcStarbaseAndStationUsage (0x0081f8ed)."
+      },
+      "evidence": [
+        {
+          "rva": "0x0092f12e",
+          "symbol": "ResolveEntityTarget case 6 (called by CBypass::CanCountryUse @ 0x006f129e/0x006f12b7, pool 0x0335a1f0)",
+          "detail": "0x0092f12e mov rax,[0x0335a1f0]; 0x0092f142 cmp ecx,[rax+0x20]; 0x0092f14e mov r8,[rax+rcx*8+8]; 0x0092f158 cmp dword ptr [r8+8],edx; 0x0092f15e mov r8,[0x03358f30]; caller 0x006f12c7 -> 0x00eaa2a0 reads [mega+0x1d0] owner country handle"
+        },
+        {
+          "rva": "0x0081f8ed",
+          "symbol": "CCountry::CalcStarbaseAndStationUsage system megastructures loop (pool 0x0335a1f0)",
+          "detail": "0x0081f8cc mov rbx,[0x0335a1f0]; 0x0081f920 cmp eax,[rbx+0x20]; 0x0081f92e mov rdx,[rax+rcx*8+8]; 0x0081f938 cmp dword ptr [rdx+8],r8d; 0x0081f93e mov rdx,r10 (0x03358f30); 0x0081f946 reads [rdx+0x1d0] owner handle"
+        }
+      ],
+      "consumers": [
+        "opt_s4_ai"
+      ],
+      "consumer_contracts": {
+        "opt_s4_ai": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_megastructure_pool_obj": [
+              "handle"
+            ]
+          }
+        }
+      },
+      "candidate_consumers": [
+        "opt_s8d_storm_vis"
+      ],
+      "exclusions_note": "opt_s8d_storm_vis.h historically aliased pool 0x0335a1f0 / sentinel 0x03358f30 as kStationPoolPtr / kNullStationPtr."
+    },
+    {
+      "semantic_id": "stellaris.CDistrict",
+      "cpp_name": "CDistrict",
+      "status": "verified",
+      "min_readable_size": 12,
+      "alignment": 8,
+      "fields": [
+        {
+          "name": "handle",
+          "semantic_id": "stellaris.CDistrict.handle",
+          "offset": 8,
+          "type": "uint32",
+          "access": "read"
+        }
+      ],
+      "provenance": {
+        "method": "static_disassembly_and_unit_parity",
+        "verified_against_target": "win64_v462_9281",
+        "summary": "Verified 32-bit TPdxReferenceObject<CDistrict> self-handle at +0x08 (8) against kDistrictPoolPtr (0x0335a278, CGalaxyManager+0x15c0, token 0x4521 'districts' at 0x002e4335; entity WriteMembers 0x008744d0 serializes token 0x4525 'zone_slots' from [district+0x30..0x3c]; sizeof 0x1d0 at 0x001e0f8d) and kNullDistrictPtr (0x03359898) across CPlanet::HasFreeZoneBuildingSlot (0x00f80700) and district helpers."
+      },
+      "evidence": [
+        {
+          "rva": "0x00f80750",
+          "symbol": "CPlanet::HasFreeZoneBuildingSlot district loop (kDistrictPoolPtr 0x0335a278)",
+          "detail": "0x00f80750 mov r9,[0x0335a278]; 0x00f80757 mov r8,[0x03359898]; 0x00f8076f cmp eax,[r9+0x20]; 0x00f8077e mov rsi,[rax+rcx*8+8]; 0x00f80788 cmp dword ptr [rsi+8],edx; 0x00f80790 reads [rsi+0x30..0x3c] zone_slots"
+        },
+        {
+          "rva": "0x0048bfb2",
+          "symbol": "CDistrict handle lookup helpers (0x0048bfb2 & 0x004c9355, pool 0x0335a278)",
+          "detail": "0x0048bfd2 mov rdi,[rdi+rcx*8+8]; 0x0048bfdc cmp dword ptr [rdi+8],eax; 0x0048bfe1 mov rdi,[0x03359898]; also 0x004c9379..0x004c9383 cmp dword ptr [rbx+8],edx"
+        }
+      ],
+      "consumers": [
+        "opt_s7_interior"
+      ],
+      "consumer_contracts": {
+        "opt_s7_interior": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_district_pool_entity": [
+              "handle"
+            ]
+          }
+        }
+      },
+      "candidate_consumers": []
+    },
+    {
+      "semantic_id": "stellaris.CZoneSlot",
+      "cpp_name": "CZoneSlot",
+      "status": "verified",
+      "min_readable_size": 20,
+      "alignment": 8,
+      "fields": [
+        {
+          "name": "handle",
+          "semantic_id": "stellaris.CZoneSlot.handle",
+          "offset": 16,
+          "type": "uint32",
+          "access": "read"
+        }
+      ],
+      "provenance": {
+        "method": "static_disassembly_and_unit_parity",
+        "verified_against_target": "win64_v462_9281",
+        "summary": "Verified 32-bit TPdxReferenceObject<CZoneSlot> self-handle at +0x10 (16) against pool 0x0335a128 (CGalaxyManager+0x19a8, token 0x4525 'zone_slots' at 0x002e435d and CDistrict::WriteMembers 0x008744fa; sizeof 0x28 at 0x001e0e3c..0x001e0e43) and sentinel 0x033598a8 across CPlanet::HasFreeZoneBuildingSlot (0x00f807b0) and zone-slot helpers."
+      },
+      "evidence": [
+        {
+          "rva": "0x00f807b0",
+          "symbol": "CPlanet::HasFreeZoneBuildingSlot zone-slot lookup (pool 0x0335a128)",
+          "detail": "0x00f807b0 mov rdx,[0x0335a128]; 0x00f807c7 cmp eax,[rdx+0x20]; 0x00f807d5 mov rax,[rax+rcx*8+8]; 0x00f807df cmp dword ptr [rax+0x10],r8d; 0x00f807e5 mov rax,[0x033598a8]; 0x00f807f8 mov ecx,dword ptr [rax+0x20] (CZone handle)"
+        },
+        {
+          "rva": "0x004c305f",
+          "symbol": "CZoneSlot lookup helpers (0x004c305f & 0x004ce163, pool 0x0335a128)",
+          "detail": "0x004c3093 mov rcx,[rcx+rdx*8+8]; 0x004c309d cmp dword ptr [rcx+0x10],eax; also 0x004ce186..0x004ce190 cmp dword ptr [rcx+0x10],eax followed by 0x004ce1a8 mov edx,[rcx+0x20]"
+        }
+      ],
+      "consumers": [
+        "opt_s7_interior"
+      ],
+      "consumer_contracts": {
+        "opt_s7_interior": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_zone_slot_pool_entity": [
+              "handle"
+            ]
+          }
+        }
+      },
+      "candidate_consumers": [],
+      "exclusions_note": "opt_s7_interior.h historically aliased pool 0x0335a128 ('zone_slots') as kZoneLinkPoolPtr / CZoneLink while naming pool 0x0335a350 ('zones') kZoneSlotPoolPtr."
+    },
+    {
+      "semantic_id": "stellaris.CZone",
+      "cpp_name": "CZone",
+      "status": "verified",
+      "min_readable_size": 12,
+      "alignment": 8,
+      "fields": [
+        {
+          "name": "handle",
+          "semantic_id": "stellaris.CZone.handle",
+          "offset": 8,
+          "type": "uint32",
+          "access": "read"
+        }
+      ],
+      "provenance": {
+        "method": "static_disassembly_and_unit_parity",
+        "verified_against_target": "win64_v462_9281",
+        "summary": "Verified 32-bit TPdxReferenceObject<CZone> self-handle at +0x08 (8) against pool 0x0335a350 (CGalaxyManager+0x15f8, token 0x4524 'zones' at 0x002e4385; entity WriteMembers 0x00959150 writes 'type', 'killed'; sizeof 0x1b8 at 0x001fd30d) and sentinel 0x03357ee8 (g_NullZone) across CPlanet::HasFreeZoneBuildingSlot (0x00f807ec) and CZoneSlot::GetZone helpers."
+      },
+      "evidence": [
+        {
+          "rva": "0x00f807ec",
+          "symbol": "CPlanet::HasFreeZoneBuildingSlot zone lookup (pool 0x0335a350)",
+          "detail": "0x00f807ec mov rbx,[0x0335a350]; 0x00f80802 cmp eax,[rbx+0x20]; 0x00f8080e mov rbx,[rbx+rax*8+8]; 0x00f80818 cmp dword ptr [rbx+8],ecx; 0x00f8081d mov rbx,[0x03357ee8]"
+        },
+        {
+          "rva": "0x004c0790",
+          "symbol": "CZoneSlot::GetZone & validity helpers (0x004c0790 & 0x004c34a6, pool 0x0335a350)",
+          "detail": "0x004c07b6 mov rax,[rax+rcx*8+8]; 0x004c07c0 cmp dword ptr [rax+8],r8d; 0x004c07c6 mov rax,[0x03357ee8]; also 0x004c34cc..0x004c34d6 cmp dword ptr [rbx+8],r8d"
+        }
+      ],
+      "consumers": [
+        "opt_s7_interior"
+      ],
+      "consumer_contracts": {
+        "opt_s7_interior": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_zone_pool_entity": [
+              "handle"
+            ]
+          }
+        }
+      },
+      "candidate_consumers": [],
+      "exclusions_note": "opt_s7_interior.h historically aliased pool 0x0335a350 ('zones', sentinel 0x03357ee8 g_NullZone) as kZoneSlotPoolPtr."
+    },
+    {
+      "semantic_id": "stellaris.CSpecies",
+      "cpp_name": "CSpecies",
+      "status": "verified",
+      "min_readable_size": 20,
+      "alignment": 8,
+      "fields": [
+        {
+          "name": "handle",
+          "semantic_id": "stellaris.CSpecies.handle",
+          "offset": 16,
+          "type": "uint32",
+          "access": "read"
+        }
+      ],
+      "provenance": {
+        "method": "static_disassembly_and_unit_parity",
+        "verified_against_target": "win64_v462_9281",
+        "summary": "Verified 32-bit TPdxReferenceObject<CSpecies> self-handle at +0x10 (16) against kSpeciesPoolPtr (0x0335a1e0, CGalaxyManager+0x16a0, token 0x41b4 'species_db' at 0x002e3052; entity WriteMembers 0x004fd160 writes 'base_ref', 'name_list', 'species_bio', 'traits'; sizeof 0x540 at 0x001fac7d) and kNullSpeciesPtr (0x033580a8) across CSpecies::GetBaseSpecies (0x005040f0) and CGameRules::SpeciesHasHappiness (0x0062db70)."
+      },
+      "evidence": [
+        {
+          "rva": "0x005040f0",
+          "symbol": "CSpecies::GetBaseSpecies base-species handle lookup (kSpeciesPoolPtr 0x0335a1e0)",
+          "detail": "0x005040f6 mov rdx,[0x0335a1e0]; 0x00504105 mov r8d,[rcx+0x38]; 0x00504111 cmp eax,[rdx+0x20]; 0x0050411f mov rcx,[rax+rcx*8+8]; 0x00504129 cmp dword ptr [rcx+0x10],r8d; 0x0050412f mov rcx,[0x033580a8]"
+        },
+        {
+          "rva": "0x002deb37",
+          "symbol": "CGalaxyManager::CGalaxyManager species_db pool init & CSpecies::WriteMembers (0x004fd160)",
+          "detail": "0x002deb37 stores [mgr+0x16a0] to 0x0335a1e0 (serialized under token 0x41b4 'species_db' at 0x002e3052); 0x0062dd0a..0x0062dd20 reads [species+0x10] self-handle into CEventScope+0x10"
+        }
+      ],
+      "consumers": [
+        "opt_s7m_species_ethic"
+      ],
+      "consumer_contracts": {
+        "opt_s7m_species_ethic": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_species_pool_entity": [
+              "handle"
+            ]
+          }
+        }
+      },
+      "candidate_consumers": [
+        "opt_s7m_army",
+        "opt_s8d_storm_vis"
+      ]
+    },
+    {
+      "semantic_id": "stellaris.CPopFaction",
+      "cpp_name": "CPopFaction",
+      "status": "verified",
+      "min_readable_size": 12,
+      "alignment": 8,
+      "fields": [
+        {
+          "name": "handle",
+          "semantic_id": "stellaris.CPopFaction.handle",
+          "offset": 8,
+          "type": "uint32",
+          "access": "read"
+        }
+      ],
+      "provenance": {
+        "method": "static_disassembly_and_unit_parity",
+        "verified_against_target": "win64_v462_9281",
+        "summary": "Verified 32-bit TPdxReferenceObject<CPopFaction> self-handle at +0x08 (8) against pool 0x0335a210 (CGalaxyManager+0x1438, token 0x339c 'pop_factions' at 0x002e41f9; entity WriteMembers 0x0075e5c0 writes 'support_percent', 'support_power', 'faction_approval', 'members'; sizeof 0x250 at 0x001f11fd) and sentinel 0x03358858 across CPopGroup's faction proportion-table key validators 0x00737070 (pg+0x1f0, serialized under token 0x3760 'factions' at 0x00738b29) and 0x007540e0 (pg+0x2b0)."
+      },
+      "evidence": [
+        {
+          "rva": "0x00737070",
+          "symbol": "CPopProportionTable<TPdxRef<CPopFaction>>::IsKeyValid (pg+0x1f0, pool 0x0335a210)",
+          "detail": "0x00737079 mov r8,[0x0335a210]; 0x0073708c cmp eax,[r8+0x20]; 0x0073709b mov rcx,[rax+rcx*8+8]; 0x007370a5 cmp dword ptr [rcx+8],edx; 0x007370aa mov rcx,[0x03358858]"
+        },
+        {
+          "rva": "0x007540e0",
+          "symbol": "SFactionKey16::IsValid (called by pg+0x2b0 vt[3] 0x007375e0, pool 0x0335a210)",
+          "detail": "0x007540e6 mov rdx,[0x0335a210]; 0x00754100 cmp eax,[rdx+0x20]; 0x0075410e mov rcx,[rax+rcx*8+8]; 0x00754118 cmp dword ptr [rcx+8],r8d; 0x0075411e mov rcx,[0x03358858]"
+        }
+      ],
+      "consumers": [
+        "opt_s8c_pop_daily"
+      ],
+      "consumer_contracts": {
+        "opt_s8c_pop_daily": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_pop_faction_pool_entity": [
+              "handle"
+            ]
+          }
+        }
+      },
+      "candidate_consumers": [],
+      "exclusions_note": "opt_s8c_pop_daily.h historically mis-aliased pool 0x0335a210 ('pop_factions', handle +0x08) as kPopJobPoolPtr; actual CPopJob pool is 0x0335a238 (CGalaxyManager+0x11d0, token 0x4511 'pop_jobs') whose self-handle is at +0x10 (0x0073f99b cmp dword ptr [r14+0x10],ebx)."
     }
   ]
 }

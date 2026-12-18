@@ -9,6 +9,8 @@
 #include <vector>
 #include <windows.h>
 
+#include "win64_v462_9281/layouts.g.h"
+
 namespace mts {
 bool run_s5_pacing_fixes_selftest();
 }
@@ -198,6 +200,151 @@ void test_pacing_fixes() {
           "S5A7 double ABI + outer-render gate & S5A8 64-fleet TryMidTickRender checkpoint");
 }
 
+void test_phase2d_sparse_pools_and_pass2_bounds() {
+    using Hdr = ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseHeaderLayout;
+    struct Slot16 {
+        uint64_t meta = 0;
+        void*    ptr  = nullptr;
+    };
+    struct SparsePool {
+        uint8_t             hdr[0x80]{};
+        std::vector<Slot16> slots;
+
+        void init(uint32_t cap, int32_t max_id) {
+            std::memset(hdr, 0, sizeof(hdr));
+            slots.assign(cap, Slot16{});
+            *reinterpret_cast<Slot16**>(hdr + Hdr::kSlotsOffset.bytes())    = cap ? slots.data() : nullptr;
+            *reinterpret_cast<uint32_t*>(hdr + Hdr::kCapacityOffset.bytes()) = cap;
+            *reinterpret_cast<int32_t*>(hdr + Hdr::kMaxIdOffset.bytes())     = max_id;
+        }
+        void put(uint32_t idx, void* obj) { slots[idx].ptr = obj; }
+    };
+
+    // 1. Sparse CGalacticObject (+0x08), CShip (+0x18), CFleet (+0x30), CCountry (+0x20), CCosmicStorm (+0x20)
+    alignas(16) uint8_t null_gal[32]{}, gal_91_v1[32]{}, gal_91_v2[32]{};
+    *reinterpret_cast<uint32_t*>(null_gal  + mts::s5_daily_rva::kGalObjHandleOff) = 0xFFFFFFFFu;
+    *reinterpret_cast<uint32_t*>(gal_91_v1 + mts::s5_daily_rva::kGalObjHandleOff) = 0x0200005Bu;
+    *reinterpret_cast<uint32_t*>(gal_91_v2 + mts::s5_daily_rva::kGalObjHandleOff) = 0x0300005Bu;
+
+    SparsePool empty_pool{}, gal_pool{}, ship_pool{}, fleet_pool{}, country_pool{}, storm_pool{};
+    empty_pool.init(0u, -1);
+    gal_pool.init(128u, 91); // 1 active system at slot 91, slots 0..90 are empty/sentinel holes
+    gal_pool.put(12u, null_gal);
+    gal_pool.put(91u, gal_91_v1);
+    check(mts::s5_daily_test_resolve_galobj(empty_pool.hdr, null_gal, 0x0200005Bu) == null_gal &&
+          mts::s5_daily_test_resolve_galobj(gal_pool.hdr, null_gal, 0x02000004u) == null_gal &&
+          mts::s5_daily_test_resolve_galobj(gal_pool.hdr, null_gal, 0x0200000Cu) == null_gal &&
+          mts::s5_daily_test_resolve_galobj(gal_pool.hdr, null_gal, 0x0200005Bu) == gal_91_v1,
+          "s5_daily sparse CGalacticObject resolves slot 91 >> active count and skips empty/sentinel holes");
+    gal_pool.put(91u, gal_91_v2);
+    check(mts::s5_daily_test_resolve_galobj(gal_pool.hdr, null_gal, 0x0200005Bu) == null_gal &&
+          mts::s5_daily_test_resolve_galobj(gal_pool.hdr, null_gal, 0x0300005Bu) == gal_91_v2,
+          "s5_daily CGalacticObject slot reuse invalidates stale generation handle");
+
+    alignas(16) uint8_t null_ship[64]{}, ship_63_v1[64]{}, ship_63_v2[64]{};
+    *reinterpret_cast<uint32_t*>(null_ship  + mts::s5_daily_rva::kShipHandleOff) = 0xFFFFFFFFu;
+    *reinterpret_cast<uint32_t*>(ship_63_v1 + mts::s5_daily_rva::kShipHandleOff) = 0x0400003Fu;
+    *reinterpret_cast<uint32_t*>(ship_63_v2 + mts::s5_daily_rva::kShipHandleOff) = 0x0500003Fu;
+    ship_pool.init(64u, 63);
+    ship_pool.put(63u, ship_63_v1);
+    check(mts::s5_daily_test_resolve_ship(ship_pool.hdr, null_ship, 0x0400003Fu) == ship_63_v1 &&
+          mts::s5_daily_test_resolve_ship(ship_pool.hdr, null_ship, 0x04000010u) == null_ship,
+          "s5_daily sparse CShip (+0x18) resolves high slot 63 and skips interior hole");
+    ship_pool.put(63u, ship_63_v2);
+    check(mts::s5_daily_test_resolve_ship(ship_pool.hdr, null_ship, 0x0400003Fu) == null_ship &&
+          mts::s5_daily_test_resolve_ship(ship_pool.hdr, null_ship, 0x0500003Fu) == ship_63_v2,
+          "s5_daily CShip slot reuse invalidates stale handle");
+
+    alignas(16) uint8_t null_fleet[64]{}, fleet_49[64]{};
+    *reinterpret_cast<uint32_t*>(null_fleet + mts::s5_daily_rva::kFleetHandleOff) = 0xFFFFFFFFu;
+    *reinterpret_cast<uint32_t*>(fleet_49   + mts::s5_daily_rva::kFleetHandleOff) = 0x06000031u;
+    fleet_pool.init(64u, 49);
+    fleet_pool.put(49u, fleet_49);
+    check(mts::s5_daily_test_resolve_fleet(fleet_pool.hdr, null_fleet, 0x06000031u) == fleet_49 &&
+          mts::s5_daily_test_resolve_fleet(fleet_pool.hdr, null_fleet, 0x07000031u) == null_fleet,
+          "s5_daily sparse CFleet (+0x30) resolves slot 49 and rejects mismatched generation");
+
+    alignas(16) uint8_t null_country[64]{}, country_37[64]{};
+    *reinterpret_cast<uint32_t*>(null_country + mts::s5_daily_rva::kCountryHandleOff) = 0xFFFFFFFFu;
+    *reinterpret_cast<uint32_t*>(country_37   + mts::s5_daily_rva::kCountryHandleOff) = 0x08000025u;
+    country_pool.init(64u, 37);
+    country_pool.put(37u, country_37);
+    check(mts::s5_daily_test_resolve_country(country_pool.hdr, null_country, 0x08000025u) == country_37 &&
+          mts::s5_daily_test_resolve_country(country_pool.hdr, null_country, 0x09000025u) == null_country,
+          "s5_daily sparse CCountry (+0x20) resolves slot 37 and rejects mismatched generation");
+
+    alignas(16) uint8_t null_storm[64]{}, storm_27[64]{};
+    *reinterpret_cast<uint32_t*>(null_storm + 0x20u) = 0xFFFFFFFFu;
+    *reinterpret_cast<uint32_t*>(storm_27   + 0x20u) = 0x0A00001Bu;
+    storm_pool.init(32u, 27);
+    storm_pool.put(27u, storm_27);
+    check(mts::s5_daily_test_resolve_cosmic_storm(storm_pool.hdr, null_storm, 0x0A00001Bu) == storm_27 &&
+          mts::s5_daily_test_resolve_cosmic_storm(storm_pool.hdr, null_storm, 0x0B00001Bu) == null_storm,
+          "s5_daily sparse CCosmicStorm (+0x20) resolves slot 27 and rejects mismatched generation");
+
+    // 2. Production build_pass2_snapshot() signed max_id() verification (-1 empty abort vs sparse 999 > active 0)
+    constexpr size_t kMockPeSpan = 0x03500000u;
+    uint8_t* mock_pe = static_cast<uint8_t*>(VirtualAlloc(nullptr, kMockPeSpan, MEM_RESERVE, PAGE_NOACCESS));
+    check(mock_pe != nullptr, "Reserved sparse mock PE image for build_pass2_snapshot max_id test");
+    if (mock_pe) {
+        auto commit_rva = [&](uint32_t rva) -> bool {
+            const uintptr_t page = (reinterpret_cast<uintptr_t>(mock_pe) + rva) & ~uintptr_t{0xFFFu};
+            return VirtualAlloc(reinterpret_cast<void*>(page), 0x2000u, MEM_COMMIT, PAGE_READWRITE) != nullptr;
+        };
+        const uint32_t rvas[] = {
+            mts::s5_daily_rva::kGameStatePtr,
+            mts::s5_daily_rva::kGalObjPoolPtr,
+            mts::s5_daily_rva::kNullGalObjPtr,
+            mts::s5_daily_rva::kFleetPoolPtr,
+            mts::s5_daily_rva::kNullFleetPtr,
+            mts::s5_daily_rva::kCountryPoolPtr,
+            mts::s5_daily_rva::kNullCountryPtr,
+            mts::s5_daily_rva::kGameRuleManagerPtr,
+        };
+        bool ok_commit = true;
+        for (uint32_t r : rvas) {
+            if (!commit_rva(r)) ok_commit = false;
+        }
+        check(ok_commit, "Committed mock PE globals for build_pass2_snapshot");
+        if (ok_commit) {
+            std::vector<uint8_t> gs(0x800u, 0u), gal_mgr(0x1100u, 0u);
+            uint8_t dummy_rmgr = 1u;
+            *reinterpret_cast<uint8_t**>(gs.data() + 0x750u)      = gal_mgr.data();
+            *reinterpret_cast<int32_t*>(gal_mgr.data() + 0x106cu) = 15; // max_flt
+
+            *reinterpret_cast<void**>(mock_pe + mts::s5_daily_rva::kGameStatePtr)       = gs.data();
+            *reinterpret_cast<void**>(mock_pe + mts::s5_daily_rva::kNullGalObjPtr)      = null_gal;
+            *reinterpret_cast<void**>(mock_pe + mts::s5_daily_rva::kFleetPoolPtr)       = fleet_pool.hdr;
+            *reinterpret_cast<void**>(mock_pe + mts::s5_daily_rva::kNullFleetPtr)       = null_fleet;
+            *reinterpret_cast<void**>(mock_pe + mts::s5_daily_rva::kNullCountryPtr)     = null_country;
+            *reinterpret_cast<void**>(mock_pe + mts::s5_daily_rva::kGameRuleManagerPtr) = &dummy_rmgr;
+
+            // Empty pool (max_id == -1) must abort cleanly (max_sys_id remains sentinel -999)
+            *reinterpret_cast<void**>(mock_pe + mts::s5_daily_rva::kGalObjPoolPtr)  = empty_pool.hdr;
+            *reinterpret_cast<void**>(mock_pe + mts::s5_daily_rva::kCountryPoolPtr) = country_pool.hdr;
+            int32_t obs_sys = 0, obs_cntry = 0;
+            mts::s5_daily_test_invoke_pass2_snapshot(reinterpret_cast<uintptr_t>(mock_pe), &obs_sys, &obs_cntry);
+            check(obs_sys == -999 && obs_cntry == -999,
+                  "build_pass2_snapshot: signed max_id == -1 on empty gal_pool aborts snapshot cleanly");
+
+            // Empty country pool (max_id == -1) also aborts cleanly
+            *reinterpret_cast<void**>(mock_pe + mts::s5_daily_rva::kGalObjPoolPtr)  = gal_pool.hdr;
+            *reinterpret_cast<void**>(mock_pe + mts::s5_daily_rva::kCountryPoolPtr) = empty_pool.hdr;
+            mts::s5_daily_test_invoke_pass2_snapshot(reinterpret_cast<uintptr_t>(mock_pe), &obs_sys, &obs_cntry);
+            check(obs_sys == -999 && obs_cntry == -999,
+                  "build_pass2_snapshot: signed max_id == -1 on empty country_pool aborts snapshot cleanly");
+
+            // Sparse gal_pool (max_id == 91, sys_count == 0 active) & sparse country_pool (max_id == 37) commit exact bounds!
+            *reinterpret_cast<void**>(mock_pe + mts::s5_daily_rva::kGalObjPoolPtr)  = gal_pool.hdr;
+            *reinterpret_cast<void**>(mock_pe + mts::s5_daily_rva::kCountryPoolPtr) = country_pool.hdr;
+            mts::s5_daily_test_invoke_pass2_snapshot(reinterpret_cast<uintptr_t>(mock_pe), &obs_sys, &obs_cntry);
+            check(obs_sys == 91 && obs_cntry == 37,
+                  "build_pass2_snapshot: sparse max_id (91, 37) committed verbatim rather than active counts");
+        }
+        VirtualFree(mock_pe, 0, MEM_RELEASE);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -208,6 +355,7 @@ int main() {
     test_cloak_sparse_merge();
     test_pool_stress();
     test_pacing_fixes();
+    test_phase2d_sparse_pools_and_pass2_bounds();
 
     std::printf("test_s5_daily: %d passed, %d failed\n", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;

@@ -150,8 +150,6 @@ inline constexpr uint32_t kS9aGblRandomCheckThreadSync    = 0x0339b400u; // uint
 inline constexpr uint32_t kS9aGblFleetCombatBuffMap       = 0x03747140u; // Robin-Hood hash map (+0x10 count)
 
 // Audited struct offsets
-inline constexpr size_t   kPoolSlotsOff                   = 0x18u;
-inline constexpr size_t   kPoolCapOff                     = 0x20u;
 inline constexpr uint32_t kHandleIndexMask                = 0x00FFFFFFu;
 
 inline constexpr size_t   kGameStateSubtickOff            = 0x08u;

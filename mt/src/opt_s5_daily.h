@@ -191,10 +191,6 @@ inline constexpr uint32_t kRoleShieldModTable         = 0x02a44d7cu;
 inline constexpr uint32_t kCloakAlliesArrVtable       = 0x025835b0u; // 0x00c015ec+7+0x1981fbd
 
 // Audited struct offsets
-inline constexpr size_t   kPoolSlotsOff               = 0x18u;
-inline constexpr size_t   kPoolCapOff                 = 0x20u;
-inline constexpr size_t   kPoolMaxIdOff               = 0x24u;
-
 inline constexpr size_t   kGalObjHandleOff            = 0x08u;
 inline constexpr size_t   kGalObjFleetsDataOff        = 0x1268u;
 inline constexpr size_t   kGalObjFleetsCountOff       = 0x1274u;
@@ -366,6 +362,14 @@ void s5_cloak_sparse_merge_pure(
 
 // Pure S5DailyWorkerPool stress self-test (including alternating worker widths).
 bool run_s5_daily_pool_selftest(uint32_t num_threads, uint32_t num_batches, uint32_t items_per_batch);
+
+// Phase 2D unit-test entry points for typed PdxRefDatabaseView resolvers & build_pass2_snapshot max_id()
+void* s5_daily_test_resolve_galobj(const uint8_t* pool, void* null_obj, uint32_t handle) noexcept;
+void* s5_daily_test_resolve_ship(const uint8_t* pool, void* null_obj, uint32_t handle) noexcept;
+void* s5_daily_test_resolve_fleet(const uint8_t* pool, void* null_obj, uint32_t handle) noexcept;
+void* s5_daily_test_resolve_country(const uint8_t* pool, void* null_obj, uint32_t handle) noexcept;
+void* s5_daily_test_resolve_cosmic_storm(const uint8_t* pool, void* null_obj, uint32_t handle) noexcept;
+void  s5_daily_test_invoke_pass2_snapshot(uintptr_t mock_exe_base, int32_t* out_max_sys, int32_t* out_max_country);
 
 // Verify-table & stats accessors
 size_t               get_s5_daily_verify_table(const S5DailyVerifyEntry** out_entries);

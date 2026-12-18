@@ -15,6 +15,9 @@
 #include <new>
 #include <windows.h>
 
+#include "mts_sdk/ref_database_view.h"
+#include "win64_v462_9281/layouts.g.h"
+
 namespace mts {
 
 namespace {
@@ -243,36 +246,83 @@ static inline bool call_vtable_is_valid(const void* obj) noexcept {
     return fn(obj);
 }
 
-// Generic CEntityPool lookup matching Stellaris inline handle resolution:
-//   idx = handle & 0x00FFFFFF;
-//   if (pool && idx < pool->cap) { p = pool->slots[idx].ptr; if (p && *(uint32_t*)(p + handle_off) == handle) return p; }
-//   return null_sentinel;
-static inline void* resolve_pool_entity(
-    const uint8_t* pool,
-    void*          null_sentinel,
-    uint32_t       handle,
-    size_t         handle_off,
-    uint32_t*      out_valid_idx = nullptr) noexcept
+// Typed CEntityPool lookups (mts::sdk::PdxRefDatabaseView::resolve_or_null_object):
+using V462RefDbHeaderLayout = ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseHeaderLayout;
+using V462RefDbSlotLayout   = ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseSlotLayout;
+
+using V462GalObjRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
+    V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CGalacticObjectLayout>;
+using V462BypassRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
+    V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CBypassLayout>;
+using V462CountryRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
+    V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CCountryLayout>;
+using V462DistrictRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
+    V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CDistrictLayout>;
+using V462ZoneSlotRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
+    V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CZoneSlotLayout>;
+using V462ZoneRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
+    V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CZoneLayout>;
+
+static inline void* resolve_galobj_pool_entity(
+    const uint8_t*                                  pool,
+    void*                                           null_sentinel,
+    ::mts::sdk::PdxRef<::mts::sdk::CGalacticObject> handle,
+    uint32_t*                                       out_valid_idx = nullptr) noexcept
 {
-    if (pool != nullptr) {
-        const uint32_t cap = *reinterpret_cast<const uint32_t*>(pool + s7_interior_rva::kPoolCapOff);
-        const uint32_t idx = static_cast<uint32_t>(handle & s7_interior_rva::kHandleIndexMask);
-        if (idx < cap) {
-            const uint8_t* slots = *reinterpret_cast<const uint8_t* const*>(pool + s7_interior_rva::kPoolSlotsOff);
-            if (slots != nullptr) {
-                void* ent = *reinterpret_cast<void* const*>(slots + static_cast<size_t>(idx) * 16u + 8u);
-                if (ent != nullptr &&
-                    *reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(ent) + handle_off) == handle)
-                {
-                    if (out_valid_idx != nullptr) {
-                        *out_valid_idx = idx;
-                    }
-                    return ent;
-                }
-            }
+    void* const matched = ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CGalacticObject, V462GalObjRefDbLayout>::from_raw(pool)
+        .resolve_or_null_object(handle, nullptr);
+    if (matched != nullptr) {
+        if (out_valid_idx != nullptr) {
+            *out_valid_idx = static_cast<uint32_t>(handle.raw() & s7_interior_rva::kHandleIndexMask);
         }
+        return matched;
     }
     return null_sentinel;
+}
+
+static inline void* resolve_bypass_pool_entity(
+    const uint8_t*                          pool,
+    void*                                   null_sentinel,
+    ::mts::sdk::PdxRef<::mts::sdk::CBypass> handle) noexcept
+{
+    return ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CBypass, V462BypassRefDbLayout>::from_raw(pool)
+        .resolve_or_null_object(handle, null_sentinel);
+}
+
+static inline void* resolve_country_pool_entity(
+    const uint8_t*                           pool,
+    void*                                    null_sentinel,
+    ::mts::sdk::PdxRef<::mts::sdk::CCountry> handle) noexcept
+{
+    return ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CCountry, V462CountryRefDbLayout>::from_raw(pool)
+        .resolve_or_null_object(handle, null_sentinel);
+}
+
+static inline void* resolve_district_pool_entity(
+    const uint8_t*                            pool,
+    void*                                     null_sentinel,
+    ::mts::sdk::PdxRef<::mts::sdk::CDistrict> handle) noexcept
+{
+    return ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CDistrict, V462DistrictRefDbLayout>::from_raw(pool)
+        .resolve_or_null_object(handle, null_sentinel);
+}
+
+static inline void* resolve_zone_slot_pool_entity(
+    const uint8_t*                            pool,
+    void*                                     null_sentinel,
+    ::mts::sdk::PdxRef<::mts::sdk::CZoneSlot> handle) noexcept
+{
+    return ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CZoneSlot, V462ZoneSlotRefDbLayout>::from_raw(pool)
+        .resolve_or_null_object(handle, null_sentinel);
+}
+
+static inline void* resolve_zone_pool_entity(
+    const uint8_t*                        pool,
+    void*                                 null_sentinel,
+    ::mts::sdk::PdxRef<::mts::sdk::CZone> handle) noexcept
+{
+    return ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CZone, V462ZoneRefDbLayout>::from_raw(pool)
+        .resolve_or_null_object(handle, null_sentinel);
 }
 
 // ============================================================================
@@ -298,7 +348,8 @@ struct LiveReachableBfsAdapter {
 
     inline void* resolve_system(uint32_t sys_h, uint32_t* out_slot) const noexcept {
         *out_slot = gal_cap; // fallback slot for null_gal_obj
-        return resolve_pool_entity(gal_pool, null_gal_obj, sys_h, s7_interior_rva::kGalObjHandleOff, out_slot);
+        return resolve_galobj_pool_entity(
+            gal_pool, null_gal_obj, ::mts::sdk::PdxRef<::mts::sdk::CGalacticObject>::from_raw(sys_h), out_slot);
     }
 
     inline bool can_fleet_enter_system(const void* sys) const noexcept {
@@ -324,7 +375,8 @@ struct LiveReachableBfsAdapter {
     //   2. bp->vt[1]() (IsValid)
     //   3. bp_idx < country->bp_cache_cnt ? country->bp_cache_data[bp_idx] != 0 : CBypass::CanBeUsedBy(bp, country)
     inline const void* resolve_valid_usable_bypass(uint32_t bp_h) const noexcept {
-        const void* bp = resolve_pool_entity(bp_pool, null_bp, bp_h, s7_interior_rva::kBypassHandleOff, nullptr);
+        const void* bp = resolve_bypass_pool_entity(
+            bp_pool, null_bp, ::mts::sdk::PdxRef<::mts::sdk::CBypass>::from_raw(bp_h));
         if (!call_vtable_is_valid(bp)) {
             return nullptr;
         }
@@ -414,8 +466,8 @@ struct LiveCanBuildAdapter {
     inline uint32_t get_country_overlord_handle_by_id(uint32_t country_h) const noexcept {
         const uint8_t* country_pool = read_global_ptr(s7_interior_rva::kCountryPoolPtr);
         void*          null_country = read_global_mut_ptr(s7_interior_rva::kNullCountryPtr);
-        const void* c = resolve_pool_entity(
-            country_pool, null_country, country_h, s7_interior_rva::kCountryHandleOff, nullptr);
+        const void* c = resolve_country_pool_entity(
+            country_pool, null_country, ::mts::sdk::PdxRef<::mts::sdk::CCountry>::from_raw(country_h));
         return *reinterpret_cast<const uint32_t*>(
             static_cast<const uint8_t*>(c) + s7_interior_rva::kCountryOverlordHandleOff);
     }
@@ -465,8 +517,8 @@ struct LiveCanBuildAdapter {
         void*          null_zslot     = read_global_mut_ptr(s7_interior_rva::kNullZoneSlotPtr);
 
         for (int32_t di = 0; di < d_cnt; ++di) {
-            const void* dist = resolve_pool_entity(
-                dist_pool, null_dist, d_ptr[di], s7_interior_rva::kDistrictHandleOff, nullptr);
+            const void* dist = resolve_district_pool_entity(
+                dist_pool, null_dist, ::mts::sdk::PdxRef<::mts::sdk::CDistrict>::from_raw(d_ptr[di]));
             const auto* d_b = static_cast<const uint8_t*>(dist);
             const uint32_t* z_ptr = *reinterpret_cast<const uint32_t* const*>(d_b + s7_interior_rva::kDistrictZonesDataOff);
             const int32_t   z_cnt = *reinterpret_cast<const int32_t*>(d_b + s7_interior_rva::kDistrictZonesCntOff);
@@ -474,12 +526,12 @@ struct LiveCanBuildAdapter {
                 continue;
             }
             for (int32_t zi = 0; zi < z_cnt; ++zi) {
-                const void* zlink = resolve_pool_entity(
-                    zlink_pool, null_zlink, z_ptr[zi], s7_interior_rva::kZoneLinkHandleOff, nullptr);
+                const void* zlink = resolve_zone_slot_pool_entity(
+                    zlink_pool, null_zlink, ::mts::sdk::PdxRef<::mts::sdk::CZoneSlot>::from_raw(z_ptr[zi]));
                 const uint32_t zslot_h = *reinterpret_cast<const uint32_t*>(
                     static_cast<const uint8_t*>(zlink) + s7_interior_rva::kZoneLinkSlotHandleOff);
-                const void* zslot = resolve_pool_entity(
-                    zslot_pool, null_zslot, zslot_h, s7_interior_rva::kZoneSlotHandleOff, nullptr);
+                const void* zslot = resolve_zone_pool_entity(
+                    zslot_pool, null_zslot, ::mts::sdk::PdxRef<::mts::sdk::CZone>::from_raw(zslot_h));
                 if (!call_vtable_is_valid(zslot)) {
                     continue;
                 }
@@ -535,10 +587,10 @@ static S7PdxSystemHopArray* __fastcall hk_get_reachable_systems(
     void*          null_bp      = read_global_mut_ptr(s7_interior_rva::kNullBypassPtr);
 
     const uint32_t gal_cap = (gal_pool != nullptr)
-        ? *reinterpret_cast<const uint32_t*>(gal_pool + s7_interior_rva::kPoolCapOff)
+        ? ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CGalacticObject, V462RefDbHeaderLayout>::from_raw(gal_pool).capacity()
         : 0u;
     const uint32_t bp_cap = (bp_pool != nullptr)
-        ? *reinterpret_cast<const uint32_t*>(bp_pool + s7_interior_rva::kPoolCapOff)
+        ? ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CBypass, V462RefDbHeaderLayout>::from_raw(bp_pool).capacity()
         : 0u;
 
     if (null_gal_obj == nullptr || null_country == nullptr || null_bp == nullptr ||
@@ -561,13 +613,13 @@ static S7PdxSystemHopArray* __fastcall hk_get_reachable_systems(
         : *reinterpret_cast<const uint32_t*>(f_b + s7_interior_rva::kFleetCurSysHandleOff);
 
     uint32_t start_slot = gal_cap;
-    void* start_sys = resolve_pool_entity(
-        gal_pool, null_gal_obj, start_sys_h, s7_interior_rva::kGalObjHandleOff, &start_slot);
+    void* start_sys = resolve_galobj_pool_entity(
+        gal_pool, null_gal_obj, ::mts::sdk::PdxRef<::mts::sdk::CGalacticObject>::from_raw(start_sys_h), &start_slot);
 
     // 3. Resolve fleet owner country (`[fleet + 0x448]`)
     const uint32_t owner_h = *reinterpret_cast<const uint32_t*>(f_b + s7_interior_rva::kFleetOwnerHandleOff);
-    const void* owner_country = resolve_pool_entity(
-        country_pool, null_country, owner_h, s7_interior_rva::kCountryHandleOff, nullptr);
+    const void* owner_country = resolve_country_pool_entity(
+        country_pool, null_country, ::mts::sdk::PdxRef<::mts::sdk::CCountry>::from_raw(owner_h));
     const auto* c_b = static_cast<const uint8_t*>(owner_country);
 
     LiveReachableBfsAdapter adapter{};

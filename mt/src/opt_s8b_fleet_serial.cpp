@@ -19,6 +19,9 @@
 #include <new>
 #include <windows.h>
 
+#include "mts_sdk/ref_database_view.h"
+#include "win64_v462_9281/layouts.g.h"
+
 namespace mts::s8 {
 
 namespace {
@@ -323,26 +326,52 @@ void report_verify_result(bool ok, const char* site, const void* obj, uint32_t r
 // Low-Level Clausewitz Entity-Pool & Devirtualized Vtable Helpers
 // ============================================================================
 
-template <size_t HandleOffset>
-inline void* resolve_pool_obj(const uint8_t* pool, void* null_obj, uint32_t handle) noexcept {
-    if (pool != nullptr) {
-        const uint32_t idx = handle & s8b_rva::kHandleIndexMask;
-        const uint32_t cap = *reinterpret_cast<const uint32_t*>(pool + s8b_rva::kPoolCapOff);
-        if (idx < cap) {
-            const uint8_t* const slots = *reinterpret_cast<const uint8_t* const*>(pool + s8b_rva::kPoolSlotsOff);
-            if (slots != nullptr) {
-                void* const obj = *reinterpret_cast<void* const*>(slots + static_cast<size_t>(idx) * 16u + 8u);
-                if (obj != nullptr) {
-                    const uint32_t obj_h = *reinterpret_cast<const uint32_t*>(
-                        static_cast<const uint8_t*>(obj) + HandleOffset);
-                    if (obj_h == handle) {
-                        return obj;
-                    }
-                }
-            }
-        }
-    }
-    return null_obj;
+using V462RefDbHeaderLayout = ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseHeaderLayout;
+using V462RefDbSlotLayout   = ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseSlotLayout;
+
+using V462ShipRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
+    V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CShipLayout>;
+using V462FleetRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
+    V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CFleetLayout>;
+using V462GalObjRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
+    V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CGalacticObjectLayout>;
+using V462CountryRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
+    V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CCountryLayout>;
+
+inline void* resolve_ship_pool_obj(
+    const uint8_t*                        pool,
+    void*                                 null_obj,
+    ::mts::sdk::PdxRef<::mts::sdk::CShip> handle) noexcept
+{
+    return ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CShip, V462ShipRefDbLayout>::from_raw(pool)
+        .resolve_or_null_object(handle, null_obj);
+}
+
+inline void* resolve_fleet_pool_obj(
+    const uint8_t*                         pool,
+    void*                                  null_obj,
+    ::mts::sdk::PdxRef<::mts::sdk::CFleet> handle) noexcept
+{
+    return ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CFleet, V462FleetRefDbLayout>::from_raw(pool)
+        .resolve_or_null_object(handle, null_obj);
+}
+
+inline void* resolve_galobj_pool_obj(
+    const uint8_t*                                  pool,
+    void*                                           null_obj,
+    ::mts::sdk::PdxRef<::mts::sdk::CGalacticObject> handle) noexcept
+{
+    return ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CGalacticObject, V462GalObjRefDbLayout>::from_raw(pool)
+        .resolve_or_null_object(handle, null_obj);
+}
+
+inline void* resolve_country_pool_obj(
+    const uint8_t*                           pool,
+    void*                                    null_obj,
+    ::mts::sdk::PdxRef<::mts::sdk::CCountry> handle) noexcept
+{
+    return ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CCountry, V462CountryRefDbLayout>::from_raw(pool)
+        .resolve_or_null_object(handle, null_obj);
 }
 
 template <size_t SlotIdx>
@@ -488,7 +517,8 @@ void __fastcall hk_s8b2_fleet_update_bombardment(void* fleet) {
             const uint32_t* const handles = *reinterpret_cast<const uint32_t* const*>(fb + s8b_rva::kFleetShipsDataOff);
             if (handles != nullptr) {
                 const uint8_t* const ship_pool = g_s8b.p_ship_pool ? *g_s8b.p_ship_pool : nullptr;
-                const void* const ship0 = resolve_pool_obj<s8b_rva::kShipHandleOff>(ship_pool, null_ship, handles[0]);
+                const void* const ship0 = resolve_ship_pool_obj(
+                    ship_pool, null_ship, ::mts::sdk::PdxRef<::mts::sdk::CShip>::from_raw(handles[0]));
                 if (!eval_vtable_bool_slot<4>(ship0)) {
                     can_skip = true;
                 } else {
@@ -564,15 +594,8 @@ void __fastcall hk_s8b3_fleet_update_follow_fleet(void* fleet) {
         void* const null_fleet = g_s8b.p_null_fleet ? *g_s8b.p_null_fleet : nullptr;
         const uint8_t* const fleet_pool = g_s8b.p_fleet_pool ? *g_s8b.p_fleet_pool : nullptr;
 
-        void* target_fleet = null_fleet;
-        if (follow_h != 0xFFFFFFFFu && fleet_pool != nullptr) {
-            target_fleet = resolve_pool_obj<s8b_rva::kFleetHandleOff>(fleet_pool, null_fleet, follow_h);
-        } else if (follow_h == 0xFFFFFFFFu && fleet_pool != nullptr) {
-            const uint32_t cap = *reinterpret_cast<const uint32_t*>(fleet_pool + s8b_rva::kPoolCapOff);
-            if (s8b_rva::kHandleIndexMask < cap) {
-                target_fleet = resolve_pool_obj<s8b_rva::kFleetHandleOff>(fleet_pool, null_fleet, follow_h);
-            }
-        }
+        void* const target_fleet = resolve_fleet_pool_obj(
+            fleet_pool, null_fleet, ::mts::sdk::PdxRef<::mts::sdk::CFleet>::from_raw(follow_h));
 
         if (target_fleet == null_fleet && null_fleet != nullptr) {
             const void* const null_iface18 = static_cast<const uint8_t*>(null_fleet) + s8b_rva::kFleetIface18Off;
@@ -664,7 +687,8 @@ bool fleet_order_has_enabled_scripted_actions(void* order, void* fleet) {
     void* const null_ship = g_s8b.p_null_ship ? *g_s8b.p_null_ship : nullptr;
 
     for (int32_t i = 0; i < ship_cnt; ++i) {
-        void* const ship = resolve_pool_obj<s8b_rva::kShipHandleOff>(ship_pool, null_ship, ship_handles[i]);
+        void* const ship = resolve_ship_pool_obj(
+            ship_pool, null_ship, ::mts::sdk::PdxRef<::mts::sdk::CShip>::from_raw(ship_handles[i]));
         g_s8b.fn_collect_ship_acts(ship, &p_arr);
     }
 
@@ -706,7 +730,8 @@ void __fastcall hk_s8b4b_auto_fleet_order_find_next_task(void* order, void* flee
         ? *reinterpret_cast<const uint32_t*>(fb + s8b_rva::kFleetDestSysHandleOff)
         : *reinterpret_cast<const uint32_t*>(fb + s8b_rva::kFleetCurSysHandleOff);
     const uint8_t* const gal_pool = g_s8b.p_galobj_pool ? *g_s8b.p_galobj_pool : nullptr;
-    void* const fleet_sys = resolve_pool_obj<s8b_rva::kGalObjHandleOff>(gal_pool, null_galobj, sys_h);
+    void* const fleet_sys = resolve_galobj_pool_obj(
+        gal_pool, null_galobj, ::mts::sdk::PdxRef<::mts::sdk::CGalacticObject>::from_raw(sys_h));
 
     if (!eval_vtable_bool_slot<1>(fleet_sys)) {
         // 0x00e117a0..0x00e117a9: 0x00e116c0 immediately returns g_pNullFleetOrder!
@@ -741,7 +766,8 @@ void __fastcall hk_s8b4b_auto_fleet_order_find_next_task(void* order, void* flee
     // Resolve owner_country and run the exact 3 fallback order finders in vanilla order.
     const uint32_t owner_h = *reinterpret_cast<const uint32_t*>(fb + s8b_rva::kFleetOwnerHandleOff);
     const uint8_t* const country_pool = g_s8b.p_country_pool ? *g_s8b.p_country_pool : nullptr;
-    void* const owner_country = resolve_pool_obj<s8b_rva::kCountryHandleOff>(country_pool, null_country, owner_h);
+    void* const owner_country = resolve_country_pool_obj(
+        country_pool, null_country, ::mts::sdk::PdxRef<::mts::sdk::CCountry>::from_raw(owner_h));
 
     const uint16_t flags_70 = *reinterpret_cast<const uint16_t*>(ob + s8b_rva::kAutoOrderFlagsOff);
     void* cand_order = null_order;
@@ -1003,7 +1029,8 @@ void verify_s8b5_skip(S8bThreadState* ts, void* fleet) {
         const uint8_t* const ship_pool = g_s8b.p_ship_pool ? *g_s8b.p_ship_pool : nullptr;
         void* const null_ship = g_s8b.p_null_ship ? *g_s8b.p_null_ship : nullptr;
         if (handles != nullptr && ship_pool != nullptr) {
-            ship0_ptr = resolve_pool_obj<s8b_rva::kShipHandleOff>(ship_pool, null_ship, handles[0]);
+            ship0_ptr = resolve_ship_pool_obj(
+                ship_pool, null_ship, ::mts::sdk::PdxRef<::mts::sdk::CShip>::from_raw(handles[0]));
             if (ship0_ptr != nullptr && ship0_ptr != null_ship) {
                 ship0_hull_before = *reinterpret_cast<const int64_t*>(
                     static_cast<const uint8_t*>(ship0_ptr) + s8b_rva::kShipCurHullOff);

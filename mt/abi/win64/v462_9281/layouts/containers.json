@@ -186,7 +186,7 @@
       "provenance": {
         "method": "static_disassembly_and_unit_parity",
         "verified_against_target": "win64_v462_9281",
-        "summary": "Verified across all eight Phase 2C TPdxRefDatabase<T, 8u> pools in Stellaris v4.6.2 (9281) PE64 disassembly: 64-bit slot array pointer slots at +0x18, unsigned 32-bit capacity at +0x20 (cmp reg32,[pool+0x20]; jae), and signed 32-bit max_id at +0x24 (-1 empty init, movsxd/jle/js/jg signed arithmetic). Omits known_exact_size because CPdxRefDatabaseHeader models only the 40-byte read-only prefix, whereas base TPdxRefDatabase<T, 8u> is 0x38 (56) bytes (scalar deleting dtor 0x0033fe19 mov edx,0x38; CGameState ctor 0x002dd011..0x002dd150 embedded stride 0x38) and derived database subclasses such as CStarbase pool (0x00f42470, kStarbasePoolPtr 0x0335a338) extend past +0x38 to >= 0x78 bytes."
+        "summary": "Verified across all eight Phase 2C TPdxRefDatabase<T, 8u> pools in Stellaris v4.6.2 (9281) PE64 disassembly: 64-bit slot array pointer slots at +0x18, unsigned 32-bit capacity at +0x20 (cmp reg32,[pool+0x20]; jae), and signed 32-bit max_id at +0x24 (-1 empty init, movsxd/jle/js/jg signed arithmetic). Omits known_exact_size because CPdxRefDatabaseHeader models only the 40-byte read-only prefix, whereas base TPdxRefDatabase<T, 8u> is 0x38 (56) bytes (scalar deleting dtor 0x0033fe19 mov edx,0x38; CGameState ctor 0x002dd011..0x002dd150 embedded stride 0x38) and derived database subclasses such as CCosmicStorm pool (0x00f42470, aliased kStarbasePoolPtr 0x0335a338) extend past +0x38 to >= 0x78 bytes."
       },
       "evidence": [
         {
@@ -217,7 +217,14 @@
       ],
       "consumers": [
         "opt_daily",
-        "opt_s7m_colony"
+        "opt_s4_ai",
+        "opt_s5_daily",
+        "opt_s7_interior",
+        "opt_s7m_colony",
+        "opt_s7m_species_ethic",
+        "opt_s8b_fleet_serial",
+        "opt_s8c_pop_daily",
+        "opt_s9a_phase4_fleet"
       ],
       "consumer_contracts": {
         "opt_daily": {
@@ -243,7 +250,7 @@
               "slots",
               "capacity"
             ],
-            "resolve_starbase_pool_obj": [
+            "resolve_cosmic_storm_pool_obj": [
               "slots",
               "capacity"
             ],
@@ -283,20 +290,203 @@
               "max_id"
             ]
           }
+        },
+        "opt_s4_ai": {
+          "required_fields": [
+            "slots",
+            "capacity",
+            "max_id"
+          ],
+          "functions": {
+            "resolve_galobj_pool_obj": [
+              "slots",
+              "capacity"
+            ],
+            "resolve_bypass_pool_obj": [
+              "slots",
+              "capacity"
+            ],
+            "resolve_country_pool_obj": [
+              "slots",
+              "capacity"
+            ],
+            "resolve_megastructure_pool_obj": [
+              "slots",
+              "capacity"
+            ],
+            "resolve_cosmic_storm_pool_obj": [
+              "slots",
+              "capacity"
+            ],
+            "read_galobj_pool_max_id": [
+              "max_id"
+            ]
+          }
+        },
+        "opt_s5_daily": {
+          "required_fields": [
+            "slots",
+            "capacity",
+            "max_id"
+          ],
+          "functions": {
+            "resolve_galobj_pool_obj": [
+              "slots",
+              "capacity"
+            ],
+            "resolve_ship_pool_obj": [
+              "slots",
+              "capacity"
+            ],
+            "resolve_fleet_pool_obj": [
+              "slots",
+              "capacity"
+            ],
+            "resolve_country_pool_obj": [
+              "slots",
+              "capacity"
+            ],
+            "resolve_cosmic_storm_pool_obj": [
+              "slots",
+              "capacity"
+            ],
+            "build_pass2_snapshot": [
+              "max_id"
+            ]
+          }
+        },
+        "opt_s7_interior": {
+          "required_fields": [
+            "slots",
+            "capacity"
+          ],
+          "functions": {
+            "resolve_galobj_pool_entity": [
+              "slots",
+              "capacity"
+            ],
+            "resolve_bypass_pool_entity": [
+              "slots",
+              "capacity"
+            ],
+            "resolve_country_pool_entity": [
+              "slots",
+              "capacity"
+            ],
+            "resolve_district_pool_entity": [
+              "slots",
+              "capacity"
+            ],
+            "resolve_zone_slot_pool_entity": [
+              "slots",
+              "capacity"
+            ],
+            "resolve_zone_pool_entity": [
+              "slots",
+              "capacity"
+            ],
+            "hk_get_reachable_systems": [
+              "capacity"
+            ]
+          }
+        },
+        "opt_s7m_species_ethic": {
+          "required_fields": [
+            "slots",
+            "capacity",
+            "max_id"
+          ],
+          "functions": {
+            "resolve_colony_pool_entity": [
+              "slots",
+              "capacity"
+            ],
+            "resolve_pop_group_pool_entity": [
+              "slots",
+              "capacity"
+            ],
+            "resolve_species_pool_entity": [
+              "slots",
+              "capacity"
+            ],
+            "get_pool_bound": [
+              "capacity",
+              "max_id"
+            ]
+          }
+        },
+        "opt_s8b_fleet_serial": {
+          "required_fields": [
+            "slots",
+            "capacity"
+          ],
+          "functions": {
+            "resolve_ship_pool_obj": [
+              "slots",
+              "capacity"
+            ],
+            "resolve_fleet_pool_obj": [
+              "slots",
+              "capacity"
+            ],
+            "resolve_galobj_pool_obj": [
+              "slots",
+              "capacity"
+            ],
+            "resolve_country_pool_obj": [
+              "slots",
+              "capacity"
+            ]
+          }
+        },
+        "opt_s8c_pop_daily": {
+          "required_fields": [
+            "slots",
+            "capacity"
+          ],
+          "functions": {
+            "resolve_pop_faction_pool_entity": [
+              "slots",
+              "capacity"
+            ],
+            "resolve_colony_pool_entity": [
+              "slots",
+              "capacity"
+            ],
+            "resolve_country_pool_entity": [
+              "slots",
+              "capacity"
+            ]
+          }
+        },
+        "opt_s9a_phase4_fleet": {
+          "required_fields": [
+            "slots",
+            "capacity"
+          ],
+          "functions": {
+            "resolve_ship": [
+              "slots",
+              "capacity"
+            ],
+            "resolve_fleet": [
+              "slots",
+              "capacity"
+            ],
+            "resolve_galobj": [
+              "slots",
+              "capacity"
+            ]
+          }
         }
       },
       "candidate_consumers": [
-        "opt_s4_ai",
+        "opt_ai",
+        "opt_distmatrix",
         "opt_s4_daily",
-        "opt_s5_daily",
-        "opt_s7_interior",
         "opt_s7m_border",
-        "opt_s7m_species_ethic",
         "opt_s8a_popmod_lazy",
-        "opt_s8b_fleet_serial",
-        "opt_s8c_pop_daily",
         "opt_s8d_storm_vis",
-        "opt_s9a_phase4_fleet",
         "opt_s9d_sys3d_render"
       ],
       "exclusions_note": "Six additional Win64 v4.6.2 modules (opt_ai, opt_distmatrix, opt_micro, opt_s4_micro, opt_s7m_army, opt_s9c_ship_dmgmath) plus core_infra probe read +0x18/+0x20 via raw literals or kPoolCapacityOffset rather than kPoolSlotsOff/kPoolCapOff/kPoolMaxIdOff and are tracked for Phase 3."
@@ -342,7 +532,14 @@
       ],
       "consumers": [
         "opt_daily",
-        "opt_s7m_colony"
+        "opt_s4_ai",
+        "opt_s5_daily",
+        "opt_s7_interior",
+        "opt_s7m_colony",
+        "opt_s7m_species_ethic",
+        "opt_s8b_fleet_serial",
+        "opt_s8c_pop_daily",
+        "opt_s9a_phase4_fleet"
       ],
       "consumer_contracts": {
         "opt_daily": {
@@ -362,7 +559,7 @@
             "resolve_country_pool_obj": [
               "object"
             ],
-            "resolve_starbase_pool_obj": [
+            "resolve_cosmic_storm_pool_obj": [
               "object"
             ],
             "resolve_focus_card_pool_obj": [
@@ -385,19 +582,151 @@
               "object"
             ]
           }
+        },
+        "opt_s4_ai": {
+          "required_fields": [
+            "object"
+          ],
+          "functions": {
+            "resolve_galobj_pool_obj": [
+              "object"
+            ],
+            "resolve_bypass_pool_obj": [
+              "object"
+            ],
+            "resolve_country_pool_obj": [
+              "object"
+            ],
+            "resolve_megastructure_pool_obj": [
+              "object"
+            ],
+            "resolve_cosmic_storm_pool_obj": [
+              "object"
+            ]
+          }
+        },
+        "opt_s5_daily": {
+          "required_fields": [
+            "object"
+          ],
+          "functions": {
+            "resolve_galobj_pool_obj": [
+              "object"
+            ],
+            "resolve_ship_pool_obj": [
+              "object"
+            ],
+            "resolve_fleet_pool_obj": [
+              "object"
+            ],
+            "resolve_country_pool_obj": [
+              "object"
+            ],
+            "resolve_cosmic_storm_pool_obj": [
+              "object"
+            ]
+          }
+        },
+        "opt_s7_interior": {
+          "required_fields": [
+            "object"
+          ],
+          "functions": {
+            "resolve_galobj_pool_entity": [
+              "object"
+            ],
+            "resolve_bypass_pool_entity": [
+              "object"
+            ],
+            "resolve_country_pool_entity": [
+              "object"
+            ],
+            "resolve_district_pool_entity": [
+              "object"
+            ],
+            "resolve_zone_slot_pool_entity": [
+              "object"
+            ],
+            "resolve_zone_pool_entity": [
+              "object"
+            ]
+          }
+        },
+        "opt_s7m_species_ethic": {
+          "required_fields": [
+            "object"
+          ],
+          "functions": {
+            "resolve_colony_pool_entity": [
+              "object"
+            ],
+            "resolve_pop_group_pool_entity": [
+              "object"
+            ],
+            "resolve_species_pool_entity": [
+              "object"
+            ]
+          }
+        },
+        "opt_s8b_fleet_serial": {
+          "required_fields": [
+            "object"
+          ],
+          "functions": {
+            "resolve_ship_pool_obj": [
+              "object"
+            ],
+            "resolve_fleet_pool_obj": [
+              "object"
+            ],
+            "resolve_galobj_pool_obj": [
+              "object"
+            ],
+            "resolve_country_pool_obj": [
+              "object"
+            ]
+          }
+        },
+        "opt_s8c_pop_daily": {
+          "required_fields": [
+            "object"
+          ],
+          "functions": {
+            "resolve_pop_faction_pool_entity": [
+              "object"
+            ],
+            "resolve_colony_pool_entity": [
+              "object"
+            ],
+            "resolve_country_pool_entity": [
+              "object"
+            ]
+          }
+        },
+        "opt_s9a_phase4_fleet": {
+          "required_fields": [
+            "object"
+          ],
+          "functions": {
+            "resolve_ship": [
+              "object"
+            ],
+            "resolve_fleet": [
+              "object"
+            ],
+            "resolve_galobj": [
+              "object"
+            ]
+          }
         }
       },
       "candidate_consumers": [
-        "opt_s4_ai",
+        "opt_ai",
+        "opt_distmatrix",
         "opt_s4_daily",
-        "opt_s5_daily",
-        "opt_s7_interior",
         "opt_s7m_border",
-        "opt_s7m_species_ethic",
-        "opt_s8b_fleet_serial",
-        "opt_s8c_pop_daily",
+        "opt_s8a_popmod_lazy",
         "opt_s8d_storm_vis",
-        "opt_s9a_phase4_fleet",
         "opt_s9d_sys3d_render"
       ],
       "exclusions_note": "opt_s8a_popmod_lazy reads only CPdxRefDatabaseHeader.max_id (+0x24) without dereferencing slots; six additional raw/aliased slot readers (opt_ai, opt_distmatrix, opt_micro, opt_s4_micro, opt_s7m_army, opt_s9c_ship_dmgmath) are tracked for Phase 3."

@@ -469,8 +469,8 @@ using V462FleetRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
     V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CFleetLayout>;
 using V462CountryRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
     V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CCountryLayout>;
-using V462StarbaseRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
-    V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CStarbaseLayout>;
+using V462CosmicStormRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
+    V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CCosmicStormLayout>;
 using V462FocusCardRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
     V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CCountryFocusCardLayout>;
 
@@ -510,12 +510,12 @@ __forceinline void* resolve_country_pool_obj(
         .resolve_or_null_object(handle, null_obj);
 }
 
-__forceinline void* resolve_starbase_pool_obj(
-    const uint8_t*                              pool,
-    void*                                       null_obj,
-    ::mts::sdk::PdxRef<::mts::sdk::CStarbase>   handle) noexcept
+__forceinline void* resolve_cosmic_storm_pool_obj(
+    const uint8_t*                                 pool,
+    void*                                          null_obj,
+    ::mts::sdk::PdxRef<::mts::sdk::CCosmicStorm>   handle) noexcept
 {
-    return ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CStarbase, V462StarbaseRefDbLayout>::from_raw(pool)
+    return ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CCosmicStorm, V462CosmicStormRefDbLayout>::from_raw(pool)
         .resolve_or_null_object(handle, null_obj);
 }
 
@@ -1282,11 +1282,11 @@ void __fastcall detour_country_sys_access(void* country) {
             flags |= 8u;
         }
 
-        // Bit 4: starbase type flag bit 3 (0x00824120..0x0082417b)
+        // Bit 4: cosmic storm type flag bit 3 (0x00824120..0x0082417b; aliased kStarbasePoolPtr = 0x0335a338)
         const uint32_t sb_h = *reinterpret_cast<const uint32_t*>(s_bytes + daily_rva::kGalObjStarbaseHandleOff);
         const uint8_t* sb = static_cast<const uint8_t*>(
-            resolve_starbase_pool_obj(
-                sb_pool, null_sb, ::mts::sdk::PdxRef<::mts::sdk::CStarbase>::from_raw(sb_h)));
+            resolve_cosmic_storm_pool_obj(
+                sb_pool, null_sb, ::mts::sdk::PdxRef<::mts::sdk::CCosmicStorm>::from_raw(sb_h)));
         if (sb) {
             const uint8_t* sb_type = *reinterpret_cast<const uint8_t* const*>(sb + 0x338u);
             if (sb_type && ((*reinterpret_cast<const uint32_t*>(sb_type + 0x80u) >> 3) & 1u)) {

@@ -12,6 +12,9 @@
 #include <string>
 #include <vector>
 
+#include "mts_sdk/ref_database_view.h"
+#include "win64_v462_9281/layouts.g.h"
+
 namespace mts::s7m {
 
 namespace {
@@ -158,36 +161,53 @@ inline uint8_t read_script_profiler_flag() noexcept {
     return *reinterpret_cast<const uint8_t*>(g_st.exe_base + rva::kScriptProfilerFlag);
 }
 
-// Exact Clausewitz CEntityPool lookup matching 0x007cba63..0x007cbaa0,
-// 0x00504100..0x00504136, and 0x00ed7790..0x00ed77c0:
-//   idx = handle & 0x00FFFFFF;
-//   if (pool && idx < pool->cap) {
-//       ent = *(uint8_t**)(pool->slots + idx * 16 + 8);
-//       if (ent && *(uint32_t*)(ent + 0x10) == handle) return ent;
-//   }
-//   return null_ent;
-inline uint8_t* resolve_pool_entity(const uint8_t* pool, uint8_t* null_ent, uint32_t handle) noexcept {
-    if (pool != nullptr) {
-        const uint32_t idx = handle & 0x00FFFFFFu;
-        const uint32_t cap = *reinterpret_cast<const uint32_t*>(pool + rva::kPoolCapOff);
-        if (idx < cap) {
-            const uint8_t* slots = *reinterpret_cast<const uint8_t* const*>(pool + rva::kPoolSlotsOff);
-            if (slots != nullptr) {
-                uint8_t* ent = *reinterpret_cast<uint8_t* const*>(slots + static_cast<size_t>(idx) * 16u + 8u);
-                if (ent != nullptr &&
-                    *reinterpret_cast<const uint32_t*>(ent + rva::kEntityHandleOff) == handle) {
-                    return ent;
-                }
-            }
-        }
-    }
-    return null_ent;
+// Exact Clausewitz CEntityPool lookups (mts::sdk::PdxRefDatabaseView::resolve_or_null_object)
+// split per verified concrete entity type (CColony, CPopGroup, CSpecies):
+using V462RefDbHeaderLayout = ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseHeaderLayout;
+using V462RefDbSlotLayout   = ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseSlotLayout;
+
+using V462ColonyRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
+    V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CColonyLayout>;
+using V462PopGroupRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
+    V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CPopGroupLayout>;
+using V462SpeciesRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
+    V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CSpeciesLayout>;
+
+inline uint8_t* resolve_colony_pool_entity(
+    const uint8_t*                           pool,
+    uint8_t*                                 null_ent,
+    ::mts::sdk::PdxRef<::mts::sdk::CColony>  handle) noexcept
+{
+    return static_cast<uint8_t*>(
+        ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CColony, V462ColonyRefDbLayout>::from_raw(pool)
+            .resolve_or_null_object(handle, null_ent));
+}
+
+inline uint8_t* resolve_pop_group_pool_entity(
+    const uint8_t*                             pool,
+    uint8_t*                                   null_ent,
+    ::mts::sdk::PdxRef<::mts::sdk::CPopGroup>  handle) noexcept
+{
+    return static_cast<uint8_t*>(
+        ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CPopGroup, V462PopGroupRefDbLayout>::from_raw(pool)
+            .resolve_or_null_object(handle, null_ent));
+}
+
+inline uint8_t* resolve_species_pool_entity(
+    const uint8_t*                            pool,
+    uint8_t*                                  null_ent,
+    ::mts::sdk::PdxRef<::mts::sdk::CSpecies>  handle) noexcept
+{
+    return static_cast<uint8_t*>(
+        ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CSpecies, V462SpeciesRefDbLayout>::from_raw(pool)
+            .resolve_or_null_object(handle, null_ent));
 }
 
 inline uint32_t get_pool_bound(const uint8_t* pool) noexcept {
     if (!pool) return 256u;
-    const uint32_t cap    = *reinterpret_cast<const uint32_t*>(pool + rva::kPoolCapOff);
-    const int32_t  max_id = *reinterpret_cast<const int32_t*>(pool + rva::kPoolMaxIdOff);
+    const auto view = ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CSpecies, V462RefDbHeaderLayout>::from_raw(pool);
+    const uint32_t cap    = view.capacity();
+    const int32_t  max_id = view.max_id();
     const uint32_t max_u  = (max_id >= 0) ? (static_cast<uint32_t>(max_id) + 1u) : 0u;
     const uint32_t bound  = (cap >= max_u) ? (cap + 1u) : (max_u + 1u);
     return (bound > 256u) ? bound : 256u;
@@ -205,12 +225,14 @@ inline bool call_entity_is_valid_plus8(const uint8_t* ent) noexcept {
 // Exact inline equivalent of CSpecies::GetBaseSpecies (0x005040f0)
 inline uint8_t* get_base_species_exact(uint8_t* sp, const uint8_t* sp_pool, uint8_t* null_sp) noexcept {
     const uint32_t base_h = *reinterpret_cast<const uint32_t*>(sp + rva::kSpeciesBaseHandleOff);
-    uint8_t* cand = resolve_pool_entity(sp_pool, null_sp, base_h);
+    uint8_t* cand = resolve_species_pool_entity(
+        sp_pool, null_sp, ::mts::sdk::PdxRef<::mts::sdk::CSpecies>::from_raw(base_h));
     if (!call_entity_is_valid_plus8(cand)) {
         return sp;
     }
     const uint32_t base_h2 = *reinterpret_cast<const uint32_t*>(sp + rva::kSpeciesBaseHandleOff);
-    return resolve_pool_entity(sp_pool, null_sp, base_h2);
+    return resolve_species_pool_entity(
+        sp_pool, null_sp, ::mts::sdk::PdxRef<::mts::sdk::CSpecies>::from_raw(base_h2));
 }
 
 // ============================================================================
@@ -298,7 +320,8 @@ inline bool compute_country_colony_shape(
     int64_t total_pg = 0;
     for (int32_t i = 0; i < col_cnt; ++i) {
         const uint32_t col_h = col_data[i];
-        const uint8_t* col = resolve_pool_entity(planet_pool, null_planet, col_h);
+        const uint8_t* col = resolve_colony_pool_entity(
+            planet_pool, null_planet, ::mts::sdk::PdxRef<::mts::sdk::CColony>::from_raw(col_h));
         if (!col) {
             h = mix64(h ^ static_cast<uint64_t>(col_h));
             continue;
@@ -329,7 +352,8 @@ inline bool validate_cached_species_links(
     if (!slot.links_complete) return false;
     for (uint16_t i = 0; i < slot.num_links; ++i) {
         const CachedSpeciesLink& lk = slot.links[i];
-        const uint8_t* sp = resolve_pool_entity(sp_pool, null_sp, lk.sp_handle);
+        const uint8_t* sp = resolve_species_pool_entity(
+            sp_pool, null_sp, ::mts::sdk::PdxRef<::mts::sdk::CSpecies>::from_raw(lk.sp_handle));
         if (sp != lk.sp_ptr) return false;
         if (*reinterpret_cast<const uint32_t*>(sp + rva::kSpeciesBaseHandleOff) != lk.base_handle) return false;
         if (!call_entity_is_valid_plus8(sp)) return false;
@@ -409,7 +433,8 @@ int32_t compute_unique_base_species_fast(
 
     for (int32_t ci = 0; ci < col_cnt; ++ci) {
         const uint32_t col_h = col_data[ci];
-        const uint8_t* col = resolve_pool_entity(planet_pool, null_planet, col_h);
+        const uint8_t* col = resolve_colony_pool_entity(
+            planet_pool, null_planet, ::mts::sdk::PdxRef<::mts::sdk::CColony>::from_raw(col_h));
         if (!col) continue;
 
         const uint32_t* pg_data = *reinterpret_cast<const uint32_t* const*>(col + rva::kColonyPopGroupsDataOff);
@@ -418,7 +443,8 @@ int32_t compute_unique_base_species_fast(
 
         for (int32_t pi = 0; pi < pg_cnt; ++pi) {
             const uint32_t pg_h = pg_data[pi];
-            const uint8_t* pg = resolve_pool_entity(pg_pool, null_pg, pg_h);
+            const uint8_t* pg = resolve_pop_group_pool_entity(
+                pg_pool, null_pg, ::mts::sdk::PdxRef<::mts::sdk::CPopGroup>::from_raw(pg_h));
             if (!pg) continue;
 
             const uint32_t sp_h   = *reinterpret_cast<const uint32_t*>(pg + rva::kPopGroupSpeciesHandleOff);
@@ -430,7 +456,8 @@ int32_t compute_unique_base_species_fast(
                 continue;
             }
 
-            uint8_t* sp = resolve_pool_entity(sp_pool, null_sp, sp_h);
+            uint8_t* sp = resolve_species_pool_entity(
+                sp_pool, null_sp, ::mts::sdk::PdxRef<::mts::sdk::CSpecies>::from_raw(sp_h));
             if (sp_idx < tbl_sz && sp != null_sp &&
                 *reinterpret_cast<const uint32_t*>(sp + rva::kEntityHandleOff) == sp_h)
             {
@@ -661,7 +688,8 @@ uint8_t* linear_find_pop_group_exact(
     uint64_t        req_cat_key) noexcept
 {
     for (int32_t i = 0; i < pg_count; ++i) {
-        uint8_t* pg = resolve_pool_entity(pg_pool, null_pg, pg_handles[i]);
+        uint8_t* pg = resolve_pop_group_pool_entity(
+            pg_pool, null_pg, ::mts::sdk::PdxRef<::mts::sdk::CPopGroup>::from_raw(pg_handles[i]));
         if (!pg) continue;
         if (*reinterpret_cast<const uint32_t*>(pg + rva::kPopGroupSpeciesHandleOff) == req_species_h &&
             *reinterpret_cast<const uint64_t*>(pg + rva::kPopGroupCategoryKeyOff) == req_cat_key)
@@ -719,7 +747,8 @@ uint8_t* rebuild_colony_index_and_find(
 
     for (int32_t slot = 0; slot < pg_count; ++slot) {
         const uint32_t pg_h = pg_handles[slot];
-        uint8_t* pg = resolve_pool_entity(pg_pool, null_pg, pg_h);
+        uint8_t* pg = resolve_pop_group_pool_entity(
+            pg_pool, null_pg, ::mts::sdk::PdxRef<::mts::sdk::CPopGroup>::from_raw(pg_h));
         if (!pg) continue;
 
         const uint32_t sp_h    = *reinterpret_cast<const uint32_t*>(pg + rva::kPopGroupSpeciesHandleOff);
@@ -743,7 +772,8 @@ uint8_t* rebuild_colony_index_and_find(
             }
             if (b.species_h == sp_h && b.cat_lo16 == tag16) {
                 const uint32_t prev_slot = static_cast<uint32_t>(b.slot_plus1) - 1u;
-                uint8_t* prev_pg = resolve_pool_entity(pg_pool, null_pg, pg_handles[prev_slot]);
+                uint8_t* prev_pg = resolve_pop_group_pool_entity(
+                    pg_pool, null_pg, ::mts::sdk::PdxRef<::mts::sdk::CPopGroup>::from_raw(pg_handles[prev_slot]));
                 if (prev_pg != null_pg &&
                     *reinterpret_cast<const uint64_t*>(prev_pg + rva::kPopGroupCategoryKeyOff) == cat_key)
                 {
@@ -829,7 +859,8 @@ void* find_pop_group_fast(const void* colony_ptr, const void* key_req_ptr) noexc
                     idx, colony_ptr, pg_handles, pg_count, pg_pool, null_pg, req_species_h, req_cat_key);
             }
 
-            uint8_t* pg = resolve_pool_entity(pg_pool, null_pg, pg_handles[slot]);
+            uint8_t* pg = resolve_pop_group_pool_entity(
+                pg_pool, null_pg, ::mts::sdk::PdxRef<::mts::sdk::CPopGroup>::from_raw(pg_handles[slot]));
             if (pg == null_pg) {
                 return rebuild_colony_index_and_find(
                     idx, colony_ptr, pg_handles, pg_count, pg_pool, null_pg, req_species_h, req_cat_key);
@@ -841,7 +872,8 @@ void* find_pop_group_fast(const void* colony_ptr, const void* key_req_ptr) noexc
                 if (idx->had_duplicates && slot > 0u) {
                     // Verify no earlier slot < slot acquired this key
                     for (uint32_t prev = 0; prev < slot; ++prev) {
-                        uint8_t* p2 = resolve_pool_entity(pg_pool, null_pg, pg_handles[prev]);
+                        uint8_t* p2 = resolve_pop_group_pool_entity(
+                            pg_pool, null_pg, ::mts::sdk::PdxRef<::mts::sdk::CPopGroup>::from_raw(pg_handles[prev]));
                         if (p2 &&
                             *reinterpret_cast<const uint32_t*>(p2 + rva::kPopGroupSpeciesHandleOff) == req_species_h &&
                             *reinterpret_cast<const uint64_t*>(p2 + rva::kPopGroupCategoryKeyOff) == req_cat_key)

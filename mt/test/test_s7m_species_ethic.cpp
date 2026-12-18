@@ -16,7 +16,11 @@
 #include <vector>
 #include <windows.h>
 
+#include "win64_v462_9281/layouts.g.h"
+
 namespace {
+
+using V462RefDbHdr = ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseHeaderLayout;
 
 std::atomic<int> g_pass{0};
 std::atomic<int> g_fail{0};
@@ -46,15 +50,15 @@ struct MockPoolSlot {
 static_assert(sizeof(MockPoolSlot) == 16, "CEntityPool slot must be 16 bytes");
 
 struct MockEntityPool {
-    uint8_t                    raw[0x30]{};
+    uint8_t                    raw[0x38]{};
     std::vector<MockPoolSlot> slots;
 
     void init(uint32_t cap, int32_t max_id) {
         slots.assign(cap, MockPoolSlot{});
         std::memset(raw, 0, sizeof(raw));
-        *reinterpret_cast<MockPoolSlot**>(raw + mts::s7m::rva::kPoolSlotsOff) = slots.data();
-        *reinterpret_cast<uint32_t*>(raw + mts::s7m::rva::kPoolCapOff)        = cap;
-        *reinterpret_cast<int32_t*>(raw + mts::s7m::rva::kPoolMaxIdOff)       = max_id;
+        *reinterpret_cast<MockPoolSlot**>(raw + V462RefDbHdr::kSlotsOffset.bytes())    = cap ? slots.data() : nullptr;
+        *reinterpret_cast<uint32_t*>(raw + V462RefDbHdr::kCapacityOffset.bytes())      = cap;
+        *reinterpret_cast<int32_t*>(raw + V462RefDbHdr::kMaxIdOffset.bytes())          = max_id;
     }
 
     void bind(uint32_t idx, void* ent) {
@@ -160,10 +164,10 @@ RefWorld* g_ref_world = nullptr;
 
 uint8_t* ref_resolve(const MockEntityPool& pool, uint8_t* null_ent, uint32_t h) {
     const uint32_t idx = h & 0x00FFFFFFu;
-    const uint32_t cap = *reinterpret_cast<const uint32_t*>(pool.raw + mts::s7m::rva::kPoolCapOff);
+    const uint32_t cap = *reinterpret_cast<const uint32_t*>(pool.raw + V462RefDbHdr::kCapacityOffset.bytes());
     if (idx < cap) {
-        const auto* slots = *reinterpret_cast<const MockPoolSlot* const*>(pool.raw + mts::s7m::rva::kPoolSlotsOff);
-        auto* ent = static_cast<uint8_t*>(slots[idx].ptr);
+        const auto* slots = *reinterpret_cast<const MockPoolSlot* const*>(pool.raw + V462RefDbHdr::kSlotsOffset.bytes());
+        auto* ent = slots ? static_cast<uint8_t*>(slots[idx].ptr) : nullptr;
         if (ent && *reinterpret_cast<const uint32_t*>(ent + mts::s7m::rva::kEntityHandleOff) == h) {
             return ent;
         }
@@ -1256,6 +1260,96 @@ void test_multithreaded_stress_and_lifecycle() {
     g_ref_world = nullptr;
 }
 
+void test_phase2d_sparse_species_colony_popgroup_pools() {
+    RefWorld world{};
+    g_ref_world = &world;
+    world.null_planet.init(0xFFFFFFFFu);
+    *reinterpret_cast<void***>(world.null_planet.raw + mts::s7m::rva::kEntityVtableSubObjOff) = g_vtable_invalid;
+    world.null_pg.init(0xFFFFFFFFu, 0xFFFFFFFFu, 0ULL);
+    *reinterpret_cast<void***>(world.null_pg.raw + mts::s7m::rva::kEntityVtableSubObjOff) = g_vtable_invalid;
+    world.null_sp.init(0xFFFFFFFFu, false, 0xFFFFFFFFu);
+
+    // Sparse pools: only 2 active species at slots 7 and 509 (max_id == 509 >> 2 active species, > 256 default floor!),
+    // 1 active colony at slot 93, 2 active pop groups at slots 11 and 311, with interior nullptr & sentinel holes.
+    world.planet_pool.init(128u, 93);
+    world.pg_pool.init(512u, 311);
+    world.sp_pool.init(512u, 509);
+    world.sp_pool.bind(100u, world.null_sp.raw); // interior sentinel hole
+
+    MockSpecies sp_base_7{}, sp_sub_509_v1{}, sp_sub_509_v2{};
+    sp_base_7.init(0x02000007u, true, 0xFFFFFFFFu);
+    sp_sub_509_v1.init(0x030001FDu, true, 0x02000007u); // sub-species of sp_base_7!
+    sp_sub_509_v2.init(0x040001FDu, true, 0xFFFFFFFFu); // distinct independent base species when slot 509 is reused!
+    world.sp_pool.bind(7u, sp_base_7.raw);
+    world.sp_pool.bind(509u, sp_sub_509_v1.raw);
+
+    MockPopGroup pg_11{}, pg_311{};
+    pg_11.init(0x0100000Bu, 0x02000007u, 0x1111ULL);
+    pg_311.init(0x05000137u, 0x030001FDu, 0x2222ULL);
+    world.pg_pool.bind(11u, pg_11.raw);
+    world.pg_pool.bind(311u, pg_311.raw);
+
+    MockColony col_93{};
+    col_93.init(0x0600005Du);
+    // Include interior empty hole handle 0x01000050u, sentinel hole, and both live pop groups
+    col_93.pg_handles = { 0x01000050u, 0x0100000Bu, 0x05000137u, 0x01000099u, 0x010000AAu };
+    col_93.sync_array();
+    world.planet_pool.bind(93u, col_93.raw);
+
+    MockCountry country{};
+    country.init();
+    country.colony_handles = { 0x01000002u /* hole */, 0x0600005Du };
+    country.sync_array();
+
+    mts::s7m::S7MTestEnv env{};
+    env.planet_pool_ptr         = world.planet_pool.raw;
+    env.null_planet_ptr         = world.null_planet.raw;
+    env.pop_group_pool_ptr      = world.pg_pool.raw;
+    env.null_pop_group_ptr      = world.null_pg.raw;
+    env.species_pool_ptr        = world.sp_pool.raw;
+    env.null_species_ptr        = world.null_sp.raw;
+    env.verify_mode             = true;
+    env.orig_get_unique_species = &ref_get_unique_base_species;
+    env.orig_find_pop_group     = &ref_colony_find_pop_group;
+    mts::s7m::configure_s7m_test_env(&env);
+    mts::s7m::reset_s7m_species_ethic_stats_for_test();
+
+    void* out_sp[4] = {};
+    const int32_t ucnt1 = mts::s7m::test_invoke_get_unique_base_species(country.raw, 4, out_sp);
+    check(ucnt1 == 1 && out_sp[0] == sp_base_7.raw,
+          "Phase 2D-1a S7M1: sparse CSpecies @ slot 509 (>> 2 active species) resolves base species @ slot 7 and skips holes");
+
+    MockPopGroupKeyReq req_311(0x030001FDu, 0x2222ULL);
+    check(mts::s7m::test_invoke_colony_find_pop_group(col_93.raw, req_311.raw) == pg_311.raw,
+          "Phase 2D-1a S7M2a: sparse CPopGroup @ slot 311 found across interior nullptr handles");
+
+    // Slot reuse on CSpecies slot 509 (gen 3 -> gen 4): stale pg_311 species handle 0x030001FDu invalidated;
+    // updating pg_311 to new handle 0x040001FDu yields 2 unique base species in exact visit order!
+    world.sp_pool.bind(509u, sp_sub_509_v2.raw);
+    void* out_sp_stale[4] = {};
+    const int32_t ucnt_stale = mts::s7m::test_invoke_get_unique_base_species(country.raw, 4, out_sp_stale);
+    check(ucnt_stale == 1 && out_sp_stale[0] == sp_base_7.raw,
+          "Phase 2D-1a S7M1: recycled CSpecies slot 509 invalidates stale gen-3 species handle");
+
+    pg_311.mutate_key_inplace(0x040001FDu, 0x2222ULL);
+    void* out_sp2[4] = {};
+    const int32_t ucnt2 = mts::s7m::test_invoke_get_unique_base_species(country.raw, 4, out_sp2);
+    check(ucnt2 == 2 && out_sp2[0] == sp_base_7.raw && out_sp2[1] == sp_sub_509_v2.raw,
+          "Phase 2D-1a S7M1: new gen-4 CSpecies handle @ slot 509 resolves in exact visit order");
+
+    // Empty pools (cap == 0, max_id == -1) return 0 unique species and null_pg without dereferencing nullptr slots
+    world.planet_pool.init(0u, -1);
+    world.pg_pool.init(0u, -1);
+    world.sp_pool.init(0u, -1);
+    check(mts::s7m::test_invoke_get_unique_base_species(country.raw, 4, out_sp2) == 0 &&
+          mts::s7m::test_invoke_colony_find_pop_group(col_93.raw, req_311.raw) == world.null_pg.raw &&
+          mts::s7m::get_s7m_species_ethic_stats().verify_mismatches == 0u,
+          "Phase 2D-1a S7M1/S7M2a: empty pools (cap==0, max_id==-1) match reference with 0 verify mismatches");
+
+    mts::s7m::configure_s7m_test_env(nullptr);
+    g_ref_world = nullptr;
+}
+
 } // namespace
 
 int main() {
@@ -1265,6 +1359,7 @@ int main() {
     test_s7m2a_colony_popgroup_index();
     test_s7m2bc_ethic_and_modnode();
     test_multithreaded_stress_and_lifecycle();
+    test_phase2d_sparse_species_colony_popgroup_pools();
 
     const int passed = g_pass.load();
     const int failed = g_fail.load();

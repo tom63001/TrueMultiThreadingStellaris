@@ -321,7 +321,7 @@ struct MockEntityPool {
     uint8_t       pad0[0x18]{};
     MockPoolSlot* slots  = nullptr; // +0x18
     uint32_t      cap    = 0;       // +0x20
-    uint32_t      max_id = 0;       // +0x24
+    int32_t       max_id = -1;      // +0x24
 };
 
 struct MockFleet {
@@ -477,6 +477,7 @@ struct LiveHarnessGlobals {
     void*           build_ret_order     = nullptr;
     void*           explore_ret_order   = nullptr;
     void*           ship_scripted_act   = nullptr;
+    void*           last_survey_country = nullptr;
     uint8_t         fleet_busy_ret      = 0u;
 };
 
@@ -530,8 +531,9 @@ uint64_t __fastcall mock_filter_order_acts(void*, void*) {
 
 void __fastcall mock_hybrid_arr_dtor(void*) {}
 
-void* __fastcall mock_find_survey(void*, void*, uint8_t, uint8_t, uint8_t) {
+void* __fastcall mock_find_survey(void* country, void*, uint8_t, uint8_t, uint8_t) {
     ++g_h.survey_finder_calls;
+    g_h.last_survey_country = country;
     return g_h.survey_ret_order ? g_h.survey_ret_order : g_h.p_null_fleet_order;
 }
 
@@ -1247,6 +1249,105 @@ void run_live_detour_and_verify_tests() {
         const auto vsnap2 = mts::s8::get_s8b_fleet_serial_stats();
         check_cond(vsnap2.verify_checks == 6u && vsnap2.verify_mismatches == 1u,
                    "MTS_S8_DAILY_VERIFY=1 immediately detects injected GlobalRNG drift");
+    }
+
+    // ---- Test 10: Phase 2D-1a Sparse CEntityPool Verification (CShip, CFleet, CGalacticObject, CCountry) ----
+    {
+        SetEnvironmentVariableW(L"MTS_S8_DAILY_VERIFY", L"0");
+        mts::mts_uninstall_all_detours();
+        mts::s8::shutdown_s8b_fleet_serial(false);
+        check_cond(mts::s8::init_s8b_fleet_serial(ctx).installed, "Re-initialized S8B for sparse-pool tests");
+        mts::s8::configure_s8b_test_mock_env(&mock_env);
+
+        std::vector<MockPoolSlot> sp_ship_slots(64), sp_fleet_slots(64), sp_gal_slots(64), sp_cntry_slots(64);
+        MockEntityPool sp_ship_pool{}, sp_fleet_pool{}, sp_gal_pool{}, sp_cntry_pool{}, empty_pool{};
+        sp_ship_pool.slots  = sp_ship_slots.data();  sp_ship_pool.cap  = 64u; sp_ship_pool.max_id  = 53;
+        sp_fleet_pool.slots = sp_fleet_slots.data(); sp_fleet_pool.cap = 64u; sp_fleet_pool.max_id = 61;
+        sp_gal_pool.slots   = sp_gal_slots.data();   sp_gal_pool.cap   = 64u; sp_gal_pool.max_id   = 47;
+        sp_cntry_pool.slots = sp_cntry_slots.data(); sp_cntry_pool.cap = 64u; sp_cntry_pool.max_id = 29;
+        empty_pool.slots    = nullptr;               empty_pool.cap    = 0u;  empty_pool.max_id    = -1;
+
+        g_h.p_ship_pool    = reinterpret_cast<const uint8_t*>(&sp_ship_pool);
+        g_h.p_fleet_pool   = reinterpret_cast<const uint8_t*>(&sp_fleet_pool);
+        g_h.p_galobj_pool  = reinterpret_cast<const uint8_t*>(&sp_gal_pool);
+        g_h.p_country_pool = reinterpret_cast<const uint8_t*>(&sp_cntry_pool);
+
+        // 10A. Sparse CShip @ slot 53 (>> 1 active ship, slots 0..52 holes) with auto-bombard component -> forwards to orig_s8b2;
+        //      slot reuse (gen 3 -> gen 4) invalidates stale handle -> resolves to null_ship -> fast-skips!
+        uint8_t comp_ab[0x120]{};
+        comp_ab[kShipCompAutoBombardByteOff] = 1u;
+        MockShip sp_s53{};
+        sp_s53.field<uintptr_t*>(0x00u)         = g_h.vt_ret_true;
+        sp_s53.field<uint32_t>(kShipHandleOff)  = 0x03000035u;
+        sp_s53.field<void*>(kShipCompPtrA28Off) = comp_ab;
+        sp_ship_slots[20].ptr = &g_h.null_ship; // interior sentinel hole
+        sp_ship_slots[53].ptr = &sp_s53;
+
+        uint32_t sh53 = 0x03000035u;
+        MockFleet fl{};
+        fl.field<uint32_t*>(kFleetShipsDataOff)  = &sh53;
+        fl.field<int32_t>(kFleetShipsCntOff)     = 1;
+        fl.field<int32_t>(kFleetBombardStateOff) = 0;
+
+        const uint64_t b2_before = g_h.orig_s8b2_calls.load();
+        fn_s8b2(&fl);
+        check_cond(g_h.orig_s8b2_calls.load() == b2_before + 1u,
+                   "Phase 2D-1a S8B2: sparse CShip @ slot 53 (>> 1 active ship) resolves auto-bombard ship accurately");
+
+        sp_s53.field<uint32_t>(kShipHandleOff) = 0x04000035u; // slot 53 reused by gen 4!
+        fn_s8b2(&fl);
+        check_cond(g_h.orig_s8b2_calls.load() == b2_before + 1u,
+                   "Phase 2D-1a S8B2: CShip slot reuse invalidates stale gen-3 handle and fast-skips");
+
+        // 10B. Sparse CFleet @ slot 61 + slot reuse + empty pool (cap == 0, max_id == -1) on S8B3
+        MockFleet sp_leader{};
+        sp_leader.field<uintptr_t*>(0x18u)         = g_h.vt_ret_true;
+        sp_leader.field<uint32_t>(kFleetHandleOff) = 0x0500003Du;
+        sp_fleet_slots[61].ptr = &sp_leader;
+
+        fl.field<uint32_t>(kFleetFollowTargetHandleOff) = 0x0500003Du;
+        fl.field<int32_t>(kFleetFollowersCntOff)        = 0;
+        const uint64_t b3_before = g_h.orig_s8b3_calls.load();
+        fn_s8b3(&fl);
+        check_cond(g_h.orig_s8b3_calls.load() == b3_before + 1u,
+                   "Phase 2D-1a S8B3: sparse CFleet @ slot 61 resolves follow target accurately");
+
+        sp_leader.field<uint32_t>(kFleetHandleOff) = 0x0600003Du; // recycled to gen 6
+        fn_s8b3(&fl);
+        check_cond(g_h.orig_s8b3_calls.load() == b3_before + 1u,
+                   "Phase 2D-1a S8B3: CFleet slot reuse invalidates stale follow target handle");
+
+        g_h.p_fleet_pool = reinterpret_cast<const uint8_t*>(&empty_pool);
+        fl.field<uint32_t>(kFleetFollowTargetHandleOff) = 0x0600003Du;
+        fn_s8b3(&fl);
+        check_cond(g_h.orig_s8b3_calls.load() == b3_before + 1u,
+                   "Phase 2D-1a S8B3: empty CFleet pool (cap==0, max_id==-1) safely resolves to null_fleet");
+        g_h.p_fleet_pool = reinterpret_cast<const uint8_t*>(&sp_fleet_pool);
+
+        // 10C. Sparse CGalacticObject @ slot 47 & CCountry @ slot 29 on S8B4b
+        uint8_t sp_sys47[0x40]{}, sp_cntry29[0x60]{};
+        *reinterpret_cast<uintptr_t**>(sp_sys47)                = g_h.vt_ret_true;
+        *reinterpret_cast<uint32_t*>(sp_sys47 + kGalObjHandleOff)= 0x0700002Fu;
+        *reinterpret_cast<uint32_t*>(sp_cntry29 + kCountryHandleOff) = 0x0800001Du;
+        sp_gal_slots[47].ptr   = sp_sys47;
+        sp_cntry_slots[29].ptr = sp_cntry29;
+        sp_s53.field<uint32_t>(kShipHandleOff) = 0x04000035u;
+        sh53 = 0x04000035u;
+
+        fl.field<uint32_t>(kFleetCurSysHandleOff) = 0x0700002Fu;
+        fl.field<uint32_t>(kFleetOwnerHandleOff)  = 0x0800001Du;
+        fl.field<int32_t>(kFleetMoveStateOff)     = 0;
+
+        MockOrder auto_ord{};
+        auto_ord.field<uintptr_t*>(0x00u)                   = g_h.vt_auto_order;
+        auto_ord.field<void*>(kOrderInnerSubOrderOff)       = &g_h.null_fleet_order;
+        auto_ord.field<int32_t>(kAutoOrderAllowedActsCntOff)= 2;
+        auto_ord.field<uint16_t>(kAutoOrderFlagsOff)        = 0x0480u; // survey + bit10
+        g_h.last_survey_country = nullptr;
+        const uint64_t prev_surv = g_h.survey_finder_calls;
+        fn_s8b4b(&auto_ord, &fl);
+        check_cond(g_h.survey_finder_calls == prev_surv + 1u && g_h.last_survey_country == sp_cntry29,
+                   "Phase 2D-1a S8B4b: sparse CGalacticObject @ slot 47 and CCountry @ slot 29 resolved accurately");
     }
 
     mts::mts_uninstall_all_detours();

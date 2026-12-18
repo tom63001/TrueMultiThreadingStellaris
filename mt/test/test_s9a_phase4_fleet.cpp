@@ -426,12 +426,14 @@ struct MockEntityPool {
     uint8_t              pad_00[0x18]{};
     const void* const*   slots    = nullptr; // +0x18 (pairs of [meta, entity_ptr])
     uint32_t             capacity = 0;       // +0x20
+    int32_t              max_id   = -1;      // +0x24
     std::vector<const void*> storage;
 
-    void init(size_t cap) {
+    void init(size_t cap, int32_t mid = -1) {
         capacity = static_cast<uint32_t>(cap);
+        max_id   = (mid >= -1) ? mid : (cap > 0u ? static_cast<int32_t>(cap - 1u) : -1);
         storage.assign(cap * 2u, nullptr);
-        slots = storage.data();
+        slots = cap ? storage.data() : nullptr;
     }
     void set(uint32_t idx, const void* ptr) {
         storage[static_cast<size_t>(idx) * 2u + 1u] = ptr;
@@ -1754,6 +1756,47 @@ void run_test_live_detours_parallel_battle_and_verify() {
     mock_combat_cache_dtor(&c_enemy);
     mock_combat_cache_dtor(&c_f1);
     mock_combat_cache_dtor(&c_f0);
+
+    // ------------------------------------------------------------------------
+    // [Test 4B] Phase 2D-1a Sparse Pool Slot Reuse & Empty-Pool Safety
+    // ------------------------------------------------------------------------
+    {
+        // Recycle enemy ship[1]'s sparse pool slot to a new generation handle (gen+1) while keeping post_slice's old handle:
+        // ScorePrimaryTarget MUST reject the stale handle (return 0) instead of dereferencing the recycled ship!
+        const uint32_t orig_eh = fleets[kFleetsPerEmpire].ship_handles[1];
+        MockShip* es1 = mock_lookup_ship(orig_eh);
+        const uint32_t bumped_eh = orig_eh + 0x01000000u;
+        std::memcpy(es1->raw + 0x18u, &bumped_eh, sizeof(uint32_t));
+
+        mts::s9::S9aTargetInfo64 stale_info{};
+        mts::s9::S9aTargetAttr64 stale_attr{};
+        stale_info.p_ship_size    = es1->design->entries[0].sz;
+        stale_info.ship_handle    = orig_eh; // stale generation!
+        stale_info.gal_obj_handle = es1->coord.gal_obj_handle;
+        stale_info.manhattan_dist = 100000LL;
+        stale_attr.attr_mult_30   = 100000LL;
+        int64_t stale_score = -12345LL;
+        const uint8_t stale_ok = world->fn_score_target(probe_atk->raw, &stale_info, &stale_attr, &stale_score, 0u);
+        check_cond(stale_ok == 0u,
+                   "Phase 2D-1a S9A5b: CShip slot reuse (bumped generation) invalidates stale target ship_handle");
+
+        // Restore bumped handle in stale_info -> resolves new generation ship cleanly (returns 1)!
+        stale_info.ship_handle = bumped_eh;
+        const uint8_t fresh_ok = world->fn_score_target(probe_atk->raw, &stale_info, &stale_attr, &stale_score, 0u);
+        check_cond(fresh_ok == 1u && stale_score > 0LL,
+                   "Phase 2D-1a S9A5b: new generation CShip handle in sparse pool slot (> active count) scores cleanly");
+        std::memcpy(es1->raw + 0x18u, &orig_eh, sizeof(uint32_t));
+
+        // Empty ship/galobj pool (capacity == 0, max_id == -1) safely resolves to null sentinels without crashing
+        MockEntityPool empty_ship_pool{};
+        empty_ship_pool.init(0u, -1);
+        const uint8_t* saved_sp = world->p_ship_pool_raw;
+        world->p_ship_pool_raw = reinterpret_cast<const uint8_t*>(&empty_ship_pool);
+        int64_t empty_sc = -99LL;
+        check_cond(world->fn_score_target(probe_atk->raw, &stale_info, &stale_attr, &empty_sc, 0u) == 0u,
+                   "Phase 2D-1a S9A5b: empty CShip pool (cap==0, max_id==-1) returns 0 without dereferencing nullptr slots");
+        world->p_ship_pool_raw = saved_sp;
+    }
 
     const mts::s9::S9aPhase4StatsSnapshot st2 = mts::s9::get_s9a_phase4_fleet_stats();
     check_cond(st2.verify_mismatches == 0u,

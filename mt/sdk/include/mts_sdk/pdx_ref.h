@@ -6,17 +6,24 @@
 namespace mts::sdk {
 
 // ============================================================================
-// Incomplete entity tag declarations strictly scoped to Phase 2B/2C consumers
+// Incomplete entity tag declarations strictly scoped to Phase 2B/2C/2D consumers
 // and cross-entity handle non-interchangeability verification.
 // ============================================================================
 struct CGalacticObject;
 struct CShip;
 struct CFleet;
 struct CCountry;
-struct CStarbase;
+struct CCosmicStorm;
 struct CCountryFocusCard;
 struct CColony;
 struct CPopGroup;
+struct CBypass;
+struct CMegastructure;
+struct CDistrict;
+struct CZoneSlot;
+struct CZone;
+struct CSpecies;
+struct CPopFaction;
 
 // ============================================================================
 // Typed 32-bit Clausewitz / Stellaris entity reference handle wrapper.

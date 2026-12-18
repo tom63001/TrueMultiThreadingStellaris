@@ -16,6 +16,9 @@
 #include <limits>
 #include <vector>
 
+#include "mts_sdk/ref_database_view.h"
+#include "win64_v462_9281/layouts.g.h"
+
 namespace mts {
 namespace s8 {
 
@@ -367,28 +370,46 @@ inline bool should_verify_now() noexcept {
 }
 
 // ============================================================================
-// Exact CEntityPool Lookup & Guarded Devirtualization Helpers
+// Exact CEntityPool Lookup (mts::sdk::PdxRefDatabaseView) & Guarded Devirtualization Helpers
 // ============================================================================
-template <size_t HandleOff>
-inline uint8_t* resolve_pool_entity_exact(
-    const uint8_t* pool,
-    uint8_t*       null_ent,
-    uint32_t       handle) noexcept
+using V462RefDbHeaderLayout = ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseHeaderLayout;
+using V462RefDbSlotLayout   = ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseSlotLayout;
+
+using V462PopFactionRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
+    V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CPopFactionLayout>;
+using V462ColonyRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
+    V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CColonyLayout>;
+using V462CountryRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
+    V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CCountryLayout>;
+
+inline uint8_t* resolve_pop_faction_pool_entity(
+    const uint8_t*                               pool,
+    uint8_t*                                     null_ent,
+    ::mts::sdk::PdxRef<::mts::sdk::CPopFaction>  handle) noexcept
 {
-    if (pool != nullptr) {
-        const uint32_t idx = handle & 0x00FFFFFFu;
-        const uint32_t cap = *reinterpret_cast<const uint32_t*>(pool + pop_daily_rva::kPoolCapOff);
-        if (idx < cap) {
-            const uint8_t* slots = *reinterpret_cast<const uint8_t* const*>(pool + pop_daily_rva::kPoolSlotsOff);
-            if (slots != nullptr) {
-                uint8_t* obj = *reinterpret_cast<uint8_t* const*>(slots + static_cast<size_t>(idx) * 16u + 8u);
-                if (obj != nullptr && *reinterpret_cast<const uint32_t*>(obj + HandleOff) == handle) {
-                    return obj;
-                }
-            }
-        }
-    }
-    return null_ent;
+    return static_cast<uint8_t*>(
+        ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CPopFaction, V462PopFactionRefDbLayout>::from_raw(pool)
+            .resolve_or_null_object(handle, null_ent));
+}
+
+inline uint8_t* resolve_colony_pool_entity(
+    const uint8_t*                           pool,
+    uint8_t*                                 null_ent,
+    ::mts::sdk::PdxRef<::mts::sdk::CColony>  handle) noexcept
+{
+    return static_cast<uint8_t*>(
+        ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CColony, V462ColonyRefDbLayout>::from_raw(pool)
+            .resolve_or_null_object(handle, null_ent));
+}
+
+inline uint8_t* resolve_country_pool_entity(
+    const uint8_t*                            pool,
+    uint8_t*                                  null_ent,
+    ::mts::sdk::PdxRef<::mts::sdk::CCountry>  handle) noexcept
+{
+    return static_cast<uint8_t*>(
+        ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CCountry, V462CountryRefDbLayout>::from_raw(pool)
+            .resolve_or_null_object(handle, null_ent));
 }
 
 // Guarded devirtualization of `sub->vt[1](sub)` (`IsValid()`):
@@ -490,8 +511,8 @@ inline bool is_table_2b0_steady_fast(
         if (job_h != 0xFFFFFFFFu && job_h == last_job_h) {
             key_ok = true;
         } else {
-            uint8_t* job = resolve_pool_entity_exact<pop_daily_rva::kPopJobHandleOff>(
-                job_pool, null_job, job_h);
+            uint8_t* job = resolve_pop_faction_pool_entity(
+                job_pool, null_job, ::mts::sdk::PdxRef<::mts::sdk::CPopFaction>::from_raw(job_h));
             if (call_vt_is_valid(job)) {
                 key_ok = true;
                 if (job_h != 0xFFFFFFFFu) {
@@ -560,8 +581,8 @@ inline bool is_table_1f0_steady_fast(
         const uint32_t job_h = keys[i];
         // Exact mirror of 0x00737070: -1 (unemployed) is always valid; else check CPopJobPool::IsValid
         if (job_h != 0xFFFFFFFFu && job_h != last_job_h) {
-            uint8_t* job = resolve_pool_entity_exact<pop_daily_rva::kPopJobHandleOff>(
-                job_pool, null_job, job_h);
+            uint8_t* job = resolve_pop_faction_pool_entity(
+                job_pool, null_job, ::mts::sdk::PdxRef<::mts::sdk::CPopFaction>::from_raw(job_h));
             if (!call_vt_is_valid(job)) {
                 return false;
             }
@@ -767,8 +788,8 @@ void __fastcall hk_pop_group_daily_serial(void* pop_group, void* scratch) {
 
     // 1. Resolve colony in CColonyPool & check (colony + 8)->vt[1]() (0x73cb71..0x73cbc2)
     const uint32_t col_h  = *reinterpret_cast<const uint32_t*>(pg + pop_daily_rva::kPgColonyHandleOff);
-    uint8_t*       colony = resolve_pool_entity_exact<pop_daily_rva::kColonyHandleOff>(
-        get_colony_pool(), get_null_colony(), col_h);
+    uint8_t*       colony = resolve_colony_pool_entity(
+        get_colony_pool(), get_null_colony(), ::mts::sdk::PdxRef<::mts::sdk::CColony>::from_raw(col_h));
 
     if (!call_vt_is_valid(colony ? (colony + pop_daily_rva::kColonyVtableSubObjOff) : nullptr)) {
         ++ts->serial_invalid_colony_skips;
@@ -963,8 +984,8 @@ SlaverCountryState query_country_slaver_state(
                 reinterpret_cast<PlanetGetOwnerSretFn>(planet_vt[0x58u / 8u])(planet, &owner_h);
             if (p_owner) owner_h = *p_owner;
 
-            uint8_t* country = resolve_pool_entity_exact<pop_daily_rva::kCountryHandleOff>(
-                get_country_pool(), get_null_country(), owner_h);
+            uint8_t* country = resolve_country_pool_entity(
+                get_country_pool(), get_null_country(), ::mts::sdk::PdxRef<::mts::sdk::CCountry>::from_raw(owner_h));
             if (country && call_vt_is_valid(country + pop_daily_rva::kCountryVtableSubObjOff)) {
                 const int32_t* mod_ids = *reinterpret_cast<const int32_t* const*>(
                     country + pop_daily_rva::kCountryModIdsDataOff);
@@ -1034,8 +1055,8 @@ uint8_t eval_prepass2_slaver_bit(uint8_t* pg, S8cThreadSlot* ts, bool* out_fast_
 
     // 2. Resolve colony once (needed by both fast country check and active fallback)
     const uint32_t col_h  = *reinterpret_cast<const uint32_t*>(pg + pop_daily_rva::kPgColonyHandleOff);
-    const uint8_t* colony = resolve_pool_entity_exact<pop_daily_rva::kColonyHandleOff>(
-        get_colony_pool(), get_null_colony(), col_h);
+    const uint8_t* colony = resolve_colony_pool_entity(
+        get_colony_pool(), get_null_colony(), ::mts::sdk::PdxRef<::mts::sdk::CColony>::from_raw(col_h));
 
     const uint8_t* gs = get_game_state();
     const uint32_t date_ticks = gs ? *reinterpret_cast<const uint32_t*>(gs + pop_daily_rva::kGameStateDateTicksOff) : 0u;
@@ -1231,8 +1252,8 @@ void __fastcall hk_pop_group_daily_prepass2(void* pop_group, void* scratch) {
             if (fn_slaver) {
                 g_s8c.verify_checks.fetch_add(1u, std::memory_order_relaxed);
                 const uint32_t col_h  = *reinterpret_cast<const uint32_t*>(pg + pop_daily_rva::kPgColonyHandleOff);
-                const uint8_t* colony = resolve_pool_entity_exact<pop_daily_rva::kColonyHandleOff>(
-                    get_colony_pool(), get_null_colony(), col_h);
+                const uint8_t* colony = resolve_colony_pool_entity(
+                    get_colony_pool(), get_null_colony(), ::mts::sdk::PdxRef<::mts::sdk::CColony>::from_raw(col_h));
                 const uint32_t sp_h      = *reinterpret_cast<const uint32_t*>(pg + pop_daily_rva::kPgSpeciesHandleOff);
                 const int32_t  slave_cnt = lookup_colony_species_slave_count(colony, sp_h);
                 const uint8_t  ref_bit   = (fn_slaver(pg, slave_cnt) != 0u) ? 1u : 0u;

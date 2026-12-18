@@ -130,9 +130,7 @@ inline constexpr uint32_t kGlobalRngCount               = 0x033660d8u; // uint32
 // Modifier ID queried on CCountry::m_Modifier (+0x3670) by 0x007486f0 @ 0x00748861
 inline constexpr int32_t  kModCountryPopEnslavedMultId  = 0x000000ae;
 
-// Verified CEntityPool & object sizes/offsets
-inline constexpr size_t   kPoolSlotsOff                 = 0x18u;
-inline constexpr size_t   kPoolCapOff                   = 0x20u;
+// Verified object sizes/offsets
 inline constexpr size_t   kGameStateDateTicksOff        = 0x0c0u;
 
 inline constexpr size_t   kPopGroupByteSize             = 0x870u; // verified @ 0x001f0e0d

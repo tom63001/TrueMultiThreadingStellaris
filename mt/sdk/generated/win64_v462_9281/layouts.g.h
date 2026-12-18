@@ -110,6 +110,24 @@ static_assert(sizeof(CPdxRefDatabaseSlotLayout::ObjectValueType) == CPdxRefDatab
 static_assert((CPdxRefDatabaseSlotLayout::kObjectSize <= CPdxRefDatabaseSlotLayout::kMinReadableSize) && (CPdxRefDatabaseSlotLayout::kObjectOffset.bytes() <= CPdxRefDatabaseSlotLayout::kMinReadableSize - CPdxRefDatabaseSlotLayout::kObjectSize), "CPdxRefDatabaseSlotLayout.object exceeds min_readable_size");
 static_assert((CPdxRefDatabaseSlotLayout::kObjectOffset.bytes() % CPdxRefDatabaseSlotLayout::kObjectSize) == 0u, "CPdxRefDatabaseSlotLayout.object natural alignment violation");
 
+struct CBypassLayout {
+    static constexpr std::size_t kMinReadableSize   = 12u;
+    static constexpr bool        kHasKnownExactSize = false;
+    static constexpr std::size_t kAlignment         = 8u;
+
+    static constexpr ::mts::sdk::ByteOffset kHandleOffset{8u};
+    using HandleValueType = std::uint32_t;
+    static constexpr std::size_t kHandleSize = 4u;
+    static constexpr bool kHandleCanRead  = true;
+    static constexpr bool kHandleCanWrite = false;
+};
+
+static_assert(CBypassLayout::kMinReadableSize > 0u, "CBypassLayout min_readable_size must be positive");
+static_assert((CBypassLayout::kAlignment != 0u) && ((CBypassLayout::kAlignment & (CBypassLayout::kAlignment - 1u)) == 0u), "CBypassLayout alignment must be power of two");
+static_assert(sizeof(CBypassLayout::HandleValueType) == CBypassLayout::kHandleSize, "CBypassLayout.handle width mismatch");
+static_assert((CBypassLayout::kHandleSize <= CBypassLayout::kMinReadableSize) && (CBypassLayout::kHandleOffset.bytes() <= CBypassLayout::kMinReadableSize - CBypassLayout::kHandleSize), "CBypassLayout.handle exceeds min_readable_size");
+static_assert((CBypassLayout::kHandleOffset.bytes() % CBypassLayout::kHandleSize) == 0u, "CBypassLayout.handle natural alignment violation");
+
 struct CColonyLayout {
     static constexpr std::size_t kMinReadableSize   = 20u;
     static constexpr bool        kHasKnownExactSize = false;
@@ -127,6 +145,24 @@ static_assert((CColonyLayout::kAlignment != 0u) && ((CColonyLayout::kAlignment &
 static_assert(sizeof(CColonyLayout::HandleValueType) == CColonyLayout::kHandleSize, "CColonyLayout.handle width mismatch");
 static_assert((CColonyLayout::kHandleSize <= CColonyLayout::kMinReadableSize) && (CColonyLayout::kHandleOffset.bytes() <= CColonyLayout::kMinReadableSize - CColonyLayout::kHandleSize), "CColonyLayout.handle exceeds min_readable_size");
 static_assert((CColonyLayout::kHandleOffset.bytes() % CColonyLayout::kHandleSize) == 0u, "CColonyLayout.handle natural alignment violation");
+
+struct CCosmicStormLayout {
+    static constexpr std::size_t kMinReadableSize   = 36u;
+    static constexpr bool        kHasKnownExactSize = false;
+    static constexpr std::size_t kAlignment         = 8u;
+
+    static constexpr ::mts::sdk::ByteOffset kHandleOffset{32u};
+    using HandleValueType = std::uint32_t;
+    static constexpr std::size_t kHandleSize = 4u;
+    static constexpr bool kHandleCanRead  = true;
+    static constexpr bool kHandleCanWrite = false;
+};
+
+static_assert(CCosmicStormLayout::kMinReadableSize > 0u, "CCosmicStormLayout min_readable_size must be positive");
+static_assert((CCosmicStormLayout::kAlignment != 0u) && ((CCosmicStormLayout::kAlignment & (CCosmicStormLayout::kAlignment - 1u)) == 0u), "CCosmicStormLayout alignment must be power of two");
+static_assert(sizeof(CCosmicStormLayout::HandleValueType) == CCosmicStormLayout::kHandleSize, "CCosmicStormLayout.handle width mismatch");
+static_assert((CCosmicStormLayout::kHandleSize <= CCosmicStormLayout::kMinReadableSize) && (CCosmicStormLayout::kHandleOffset.bytes() <= CCosmicStormLayout::kMinReadableSize - CCosmicStormLayout::kHandleSize), "CCosmicStormLayout.handle exceeds min_readable_size");
+static_assert((CCosmicStormLayout::kHandleOffset.bytes() % CCosmicStormLayout::kHandleSize) == 0u, "CCosmicStormLayout.handle natural alignment violation");
 
 struct CCountryLayout {
     static constexpr std::size_t kMinReadableSize   = 36u;
@@ -164,6 +200,24 @@ static_assert(sizeof(CCountryFocusCardLayout::HandleValueType) == CCountryFocusC
 static_assert((CCountryFocusCardLayout::kHandleSize <= CCountryFocusCardLayout::kMinReadableSize) && (CCountryFocusCardLayout::kHandleOffset.bytes() <= CCountryFocusCardLayout::kMinReadableSize - CCountryFocusCardLayout::kHandleSize), "CCountryFocusCardLayout.handle exceeds min_readable_size");
 static_assert((CCountryFocusCardLayout::kHandleOffset.bytes() % CCountryFocusCardLayout::kHandleSize) == 0u, "CCountryFocusCardLayout.handle natural alignment violation");
 
+struct CDistrictLayout {
+    static constexpr std::size_t kMinReadableSize   = 12u;
+    static constexpr bool        kHasKnownExactSize = false;
+    static constexpr std::size_t kAlignment         = 8u;
+
+    static constexpr ::mts::sdk::ByteOffset kHandleOffset{8u};
+    using HandleValueType = std::uint32_t;
+    static constexpr std::size_t kHandleSize = 4u;
+    static constexpr bool kHandleCanRead  = true;
+    static constexpr bool kHandleCanWrite = false;
+};
+
+static_assert(CDistrictLayout::kMinReadableSize > 0u, "CDistrictLayout min_readable_size must be positive");
+static_assert((CDistrictLayout::kAlignment != 0u) && ((CDistrictLayout::kAlignment & (CDistrictLayout::kAlignment - 1u)) == 0u), "CDistrictLayout alignment must be power of two");
+static_assert(sizeof(CDistrictLayout::HandleValueType) == CDistrictLayout::kHandleSize, "CDistrictLayout.handle width mismatch");
+static_assert((CDistrictLayout::kHandleSize <= CDistrictLayout::kMinReadableSize) && (CDistrictLayout::kHandleOffset.bytes() <= CDistrictLayout::kMinReadableSize - CDistrictLayout::kHandleSize), "CDistrictLayout.handle exceeds min_readable_size");
+static_assert((CDistrictLayout::kHandleOffset.bytes() % CDistrictLayout::kHandleSize) == 0u, "CDistrictLayout.handle natural alignment violation");
+
 struct CFleetLayout {
     static constexpr std::size_t kMinReadableSize   = 52u;
     static constexpr bool        kHasKnownExactSize = false;
@@ -199,6 +253,42 @@ static_assert((CGalacticObjectLayout::kAlignment != 0u) && ((CGalacticObjectLayo
 static_assert(sizeof(CGalacticObjectLayout::HandleValueType) == CGalacticObjectLayout::kHandleSize, "CGalacticObjectLayout.handle width mismatch");
 static_assert((CGalacticObjectLayout::kHandleSize <= CGalacticObjectLayout::kMinReadableSize) && (CGalacticObjectLayout::kHandleOffset.bytes() <= CGalacticObjectLayout::kMinReadableSize - CGalacticObjectLayout::kHandleSize), "CGalacticObjectLayout.handle exceeds min_readable_size");
 static_assert((CGalacticObjectLayout::kHandleOffset.bytes() % CGalacticObjectLayout::kHandleSize) == 0u, "CGalacticObjectLayout.handle natural alignment violation");
+
+struct CMegastructureLayout {
+    static constexpr std::size_t kMinReadableSize   = 12u;
+    static constexpr bool        kHasKnownExactSize = false;
+    static constexpr std::size_t kAlignment         = 8u;
+
+    static constexpr ::mts::sdk::ByteOffset kHandleOffset{8u};
+    using HandleValueType = std::uint32_t;
+    static constexpr std::size_t kHandleSize = 4u;
+    static constexpr bool kHandleCanRead  = true;
+    static constexpr bool kHandleCanWrite = false;
+};
+
+static_assert(CMegastructureLayout::kMinReadableSize > 0u, "CMegastructureLayout min_readable_size must be positive");
+static_assert((CMegastructureLayout::kAlignment != 0u) && ((CMegastructureLayout::kAlignment & (CMegastructureLayout::kAlignment - 1u)) == 0u), "CMegastructureLayout alignment must be power of two");
+static_assert(sizeof(CMegastructureLayout::HandleValueType) == CMegastructureLayout::kHandleSize, "CMegastructureLayout.handle width mismatch");
+static_assert((CMegastructureLayout::kHandleSize <= CMegastructureLayout::kMinReadableSize) && (CMegastructureLayout::kHandleOffset.bytes() <= CMegastructureLayout::kMinReadableSize - CMegastructureLayout::kHandleSize), "CMegastructureLayout.handle exceeds min_readable_size");
+static_assert((CMegastructureLayout::kHandleOffset.bytes() % CMegastructureLayout::kHandleSize) == 0u, "CMegastructureLayout.handle natural alignment violation");
+
+struct CPopFactionLayout {
+    static constexpr std::size_t kMinReadableSize   = 12u;
+    static constexpr bool        kHasKnownExactSize = false;
+    static constexpr std::size_t kAlignment         = 8u;
+
+    static constexpr ::mts::sdk::ByteOffset kHandleOffset{8u};
+    using HandleValueType = std::uint32_t;
+    static constexpr std::size_t kHandleSize = 4u;
+    static constexpr bool kHandleCanRead  = true;
+    static constexpr bool kHandleCanWrite = false;
+};
+
+static_assert(CPopFactionLayout::kMinReadableSize > 0u, "CPopFactionLayout min_readable_size must be positive");
+static_assert((CPopFactionLayout::kAlignment != 0u) && ((CPopFactionLayout::kAlignment & (CPopFactionLayout::kAlignment - 1u)) == 0u), "CPopFactionLayout alignment must be power of two");
+static_assert(sizeof(CPopFactionLayout::HandleValueType) == CPopFactionLayout::kHandleSize, "CPopFactionLayout.handle width mismatch");
+static_assert((CPopFactionLayout::kHandleSize <= CPopFactionLayout::kMinReadableSize) && (CPopFactionLayout::kHandleOffset.bytes() <= CPopFactionLayout::kMinReadableSize - CPopFactionLayout::kHandleSize), "CPopFactionLayout.handle exceeds min_readable_size");
+static_assert((CPopFactionLayout::kHandleOffset.bytes() % CPopFactionLayout::kHandleSize) == 0u, "CPopFactionLayout.handle natural alignment violation");
 
 struct CPopGroupLayout {
     static constexpr std::size_t kMinReadableSize   = 20u;
@@ -236,22 +326,58 @@ static_assert(sizeof(CShipLayout::HandleValueType) == CShipLayout::kHandleSize, 
 static_assert((CShipLayout::kHandleSize <= CShipLayout::kMinReadableSize) && (CShipLayout::kHandleOffset.bytes() <= CShipLayout::kMinReadableSize - CShipLayout::kHandleSize), "CShipLayout.handle exceeds min_readable_size");
 static_assert((CShipLayout::kHandleOffset.bytes() % CShipLayout::kHandleSize) == 0u, "CShipLayout.handle natural alignment violation");
 
-struct CStarbaseLayout {
-    static constexpr std::size_t kMinReadableSize   = 36u;
+struct CSpeciesLayout {
+    static constexpr std::size_t kMinReadableSize   = 20u;
     static constexpr bool        kHasKnownExactSize = false;
     static constexpr std::size_t kAlignment         = 8u;
 
-    static constexpr ::mts::sdk::ByteOffset kHandleOffset{32u};
+    static constexpr ::mts::sdk::ByteOffset kHandleOffset{16u};
     using HandleValueType = std::uint32_t;
     static constexpr std::size_t kHandleSize = 4u;
     static constexpr bool kHandleCanRead  = true;
     static constexpr bool kHandleCanWrite = false;
 };
 
-static_assert(CStarbaseLayout::kMinReadableSize > 0u, "CStarbaseLayout min_readable_size must be positive");
-static_assert((CStarbaseLayout::kAlignment != 0u) && ((CStarbaseLayout::kAlignment & (CStarbaseLayout::kAlignment - 1u)) == 0u), "CStarbaseLayout alignment must be power of two");
-static_assert(sizeof(CStarbaseLayout::HandleValueType) == CStarbaseLayout::kHandleSize, "CStarbaseLayout.handle width mismatch");
-static_assert((CStarbaseLayout::kHandleSize <= CStarbaseLayout::kMinReadableSize) && (CStarbaseLayout::kHandleOffset.bytes() <= CStarbaseLayout::kMinReadableSize - CStarbaseLayout::kHandleSize), "CStarbaseLayout.handle exceeds min_readable_size");
-static_assert((CStarbaseLayout::kHandleOffset.bytes() % CStarbaseLayout::kHandleSize) == 0u, "CStarbaseLayout.handle natural alignment violation");
+static_assert(CSpeciesLayout::kMinReadableSize > 0u, "CSpeciesLayout min_readable_size must be positive");
+static_assert((CSpeciesLayout::kAlignment != 0u) && ((CSpeciesLayout::kAlignment & (CSpeciesLayout::kAlignment - 1u)) == 0u), "CSpeciesLayout alignment must be power of two");
+static_assert(sizeof(CSpeciesLayout::HandleValueType) == CSpeciesLayout::kHandleSize, "CSpeciesLayout.handle width mismatch");
+static_assert((CSpeciesLayout::kHandleSize <= CSpeciesLayout::kMinReadableSize) && (CSpeciesLayout::kHandleOffset.bytes() <= CSpeciesLayout::kMinReadableSize - CSpeciesLayout::kHandleSize), "CSpeciesLayout.handle exceeds min_readable_size");
+static_assert((CSpeciesLayout::kHandleOffset.bytes() % CSpeciesLayout::kHandleSize) == 0u, "CSpeciesLayout.handle natural alignment violation");
+
+struct CZoneLayout {
+    static constexpr std::size_t kMinReadableSize   = 12u;
+    static constexpr bool        kHasKnownExactSize = false;
+    static constexpr std::size_t kAlignment         = 8u;
+
+    static constexpr ::mts::sdk::ByteOffset kHandleOffset{8u};
+    using HandleValueType = std::uint32_t;
+    static constexpr std::size_t kHandleSize = 4u;
+    static constexpr bool kHandleCanRead  = true;
+    static constexpr bool kHandleCanWrite = false;
+};
+
+static_assert(CZoneLayout::kMinReadableSize > 0u, "CZoneLayout min_readable_size must be positive");
+static_assert((CZoneLayout::kAlignment != 0u) && ((CZoneLayout::kAlignment & (CZoneLayout::kAlignment - 1u)) == 0u), "CZoneLayout alignment must be power of two");
+static_assert(sizeof(CZoneLayout::HandleValueType) == CZoneLayout::kHandleSize, "CZoneLayout.handle width mismatch");
+static_assert((CZoneLayout::kHandleSize <= CZoneLayout::kMinReadableSize) && (CZoneLayout::kHandleOffset.bytes() <= CZoneLayout::kMinReadableSize - CZoneLayout::kHandleSize), "CZoneLayout.handle exceeds min_readable_size");
+static_assert((CZoneLayout::kHandleOffset.bytes() % CZoneLayout::kHandleSize) == 0u, "CZoneLayout.handle natural alignment violation");
+
+struct CZoneSlotLayout {
+    static constexpr std::size_t kMinReadableSize   = 20u;
+    static constexpr bool        kHasKnownExactSize = false;
+    static constexpr std::size_t kAlignment         = 8u;
+
+    static constexpr ::mts::sdk::ByteOffset kHandleOffset{16u};
+    using HandleValueType = std::uint32_t;
+    static constexpr std::size_t kHandleSize = 4u;
+    static constexpr bool kHandleCanRead  = true;
+    static constexpr bool kHandleCanWrite = false;
+};
+
+static_assert(CZoneSlotLayout::kMinReadableSize > 0u, "CZoneSlotLayout min_readable_size must be positive");
+static_assert((CZoneSlotLayout::kAlignment != 0u) && ((CZoneSlotLayout::kAlignment & (CZoneSlotLayout::kAlignment - 1u)) == 0u), "CZoneSlotLayout alignment must be power of two");
+static_assert(sizeof(CZoneSlotLayout::HandleValueType) == CZoneSlotLayout::kHandleSize, "CZoneSlotLayout.handle width mismatch");
+static_assert((CZoneSlotLayout::kHandleSize <= CZoneSlotLayout::kMinReadableSize) && (CZoneSlotLayout::kHandleOffset.bytes() <= CZoneSlotLayout::kMinReadableSize - CZoneSlotLayout::kHandleSize), "CZoneSlotLayout.handle exceeds min_readable_size");
+static_assert((CZoneSlotLayout::kHandleOffset.bytes() % CZoneSlotLayout::kHandleSize) == 0u, "CZoneSlotLayout.handle natural alignment violation");
 
 } // namespace mts::sdk::gen::win64_v462_9281

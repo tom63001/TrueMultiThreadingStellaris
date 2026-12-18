@@ -16,7 +16,11 @@
 #include <thread>
 #include <vector>
 
+#include "win64_v462_9281/layouts.g.h"
+
 namespace {
+
+using V462RefDbHdr = ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseHeaderLayout;
 
 int g_pass = 0;
 int g_fail = 0;
@@ -436,11 +440,14 @@ struct MockBpEnv {
         void set_sys78(uint32_t h)     { *reinterpret_cast<uint32_t*>(data + mts::s4_ai_rva::kBypassSystemOff) = h; }
     };
     struct alignas(64) Pool {
-        uint8_t  data[0x30]{};
+        uint8_t  data[0x38]{};
         uint64_t slots[32]{};
-        void init(uint32_t cap) {
-            *reinterpret_cast<uint64_t**>(data + mts::s4_ai_rva::kPoolSlotsOff) = slots;
-            *reinterpret_cast<uint32_t*>(data + mts::s4_ai_rva::kPoolCapOff) = cap;
+        void init(uint32_t cap, int32_t max_id = 0) {
+            std::memset(data, 0, sizeof(data));
+            std::memset(slots, 0, sizeof(slots));
+            *reinterpret_cast<uint64_t**>(data + V462RefDbHdr::kSlotsOffset.bytes())   = slots;
+            *reinterpret_cast<uint32_t*>(data + V462RefDbHdr::kCapacityOffset.bytes()) = cap;
+            *reinterpret_cast<int32_t*>(data + V462RefDbHdr::kMaxIdOffset.bytes())     = max_id;
         }
         void put(uint32_t idx, const void* obj) {
             slots[static_cast<size_t>(idx) * 2u + 1u] = reinterpret_cast<uintptr_t>(obj);
@@ -613,7 +620,7 @@ struct MockBpEnv {
 
     const uint8_t* resolve_gal(uint32_t h) const {
         const uint32_t idx = h & 0x00FFFFFFu;
-        const uint32_t cap = *reinterpret_cast<const uint32_t*>(gal_pool.data + mts::s4_ai_rva::kPoolCapOff);
+        const uint32_t cap = *reinterpret_cast<const uint32_t*>(gal_pool.data + V462RefDbHdr::kCapacityOffset.bytes());
         if (idx < cap) {
             const auto* obj = reinterpret_cast<const uint8_t*>(gal_pool.slots[static_cast<size_t>(idx) * 2u + 1u]);
             if (obj && *reinterpret_cast<const uint32_t*>(obj + mts::s4_ai_rva::kGalObjHandleOff) == h) return obj;
@@ -622,7 +629,7 @@ struct MockBpEnv {
     }
     const CountryObj* resolve_country(uint32_t h) const {
         const uint32_t idx = h & 0x00FFFFFFu;
-        const uint32_t cap = *reinterpret_cast<const uint32_t*>(country_pool.data + mts::s4_ai_rva::kPoolCapOff);
+        const uint32_t cap = *reinterpret_cast<const uint32_t*>(country_pool.data + V462RefDbHdr::kCapacityOffset.bytes());
         if (idx < cap) {
             const auto* obj = reinterpret_cast<const CountryObj*>(country_pool.slots[static_cast<size_t>(idx) * 2u + 1u]);
             if (obj && obj->handle() == h) return obj;
@@ -631,7 +638,7 @@ struct MockBpEnv {
     }
     const MegaObj* resolve_mega(uint32_t h) const {
         const uint32_t idx = h & 0x00FFFFFFu;
-        const uint32_t cap = *reinterpret_cast<const uint32_t*>(mega_pool.data + mts::s4_ai_rva::kPoolCapOff);
+        const uint32_t cap = *reinterpret_cast<const uint32_t*>(mega_pool.data + V462RefDbHdr::kCapacityOffset.bytes());
         if (idx < cap) {
             const auto* raw = reinterpret_cast<const uint8_t*>(mega_pool.slots[static_cast<size_t>(idx) * 2u + 1u]);
             if (raw && *reinterpret_cast<const uint32_t*>(raw + mts::s4_ai_rva::kMegaHandleOff) == h) {
@@ -1227,6 +1234,106 @@ void test_live_pe64_stellaris() {
     }
 }
 
+void test_phase2d_sparse_pool_resolvers() {
+    std::printf("\n[Test 9] Phase 2D-1a Sparse CEntityPool Resolvers & Signed max_id() Contracts\n");
+
+    struct Slot16 {
+        uint64_t meta = 0;
+        const void* ptr = nullptr;
+    };
+    struct SparsePool {
+        uint8_t             hdr[0x80]{}; // >= 0x78B derived pool header compatibility
+        std::vector<Slot16> slots;
+
+        void init(uint32_t cap, int32_t max_id) {
+            std::memset(hdr, 0, sizeof(hdr));
+            slots.assign(cap, Slot16{});
+            *reinterpret_cast<Slot16**>(hdr + V462RefDbHdr::kSlotsOffset.bytes())    = cap ? slots.data() : nullptr;
+            *reinterpret_cast<uint32_t*>(hdr + V462RefDbHdr::kCapacityOffset.bytes()) = cap;
+            *reinterpret_cast<int32_t*>(hdr + V462RefDbHdr::kMaxIdOffset.bytes())     = max_id;
+        }
+        void put(uint32_t idx, const void* obj) { slots[idx].ptr = obj; }
+    };
+
+    // 1. Empty pool (max_id == -1, cap == 0) & highest valid slot (77) >> active count (2)
+    SparsePool empty_gal{}, sparse_gal{}, sparse_bp{}, sparse_country{}, sparse_mega{}, sparse_storm{};
+    empty_gal.init(0u, -1);
+    check_cond(mts::s4_ai_test_read_galobj_max_id(empty_gal.hdr) == -1,
+               "Phase 2D-1a: empty CGalacticObject pool reports signed max_id == -1 (num_sys == 0 fallback)");
+
+    alignas(16) uint8_t null_gal[32]{}, gal_0[32]{}, gal_77_v1[32]{}, gal_77_v2[32]{};
+    *reinterpret_cast<uint32_t*>(null_gal  + mts::s4_ai_rva::kGalObjHandleOff) = 0xFFFFFFFFu;
+    *reinterpret_cast<uint32_t*>(gal_0     + mts::s4_ai_rva::kGalObjHandleOff) = 0x01000000u;
+    *reinterpret_cast<uint32_t*>(gal_77_v1 + mts::s4_ai_rva::kGalObjHandleOff) = 0x0300004Du; // slot 77, gen 3
+    *reinterpret_cast<uint32_t*>(gal_77_v2 + mts::s4_ai_rva::kGalObjHandleOff) = 0x0400004Du; // slot 77, gen 4
+
+    sparse_gal.init(128u, 77); // only 2 active stars, slots 1..76 are nullptr / sentinel holes!
+    sparse_gal.put(0u, gal_0);
+    sparse_gal.put(35u, null_gal); // interior sentinel hole
+    sparse_gal.put(77u, gal_77_v1);
+
+    check_cond(mts::s4_ai_test_read_galobj_max_id(sparse_gal.hdr) == 77,
+               "Phase 2D-1a: sparse CGalacticObject pool preserves max_id == 77 (>> 2 active stars)");
+    check_cond(mts::s4_ai_test_resolve_galobj(empty_gal.hdr, null_gal, 0x01000000u) == null_gal &&
+               mts::s4_ai_test_resolve_galobj(sparse_gal.hdr, null_gal, 0x01000010u) == null_gal &&
+               mts::s4_ai_test_resolve_galobj(sparse_gal.hdr, null_gal, 0x01000023u) == null_gal &&
+               mts::s4_ai_test_resolve_galobj(sparse_gal.hdr, null_gal, 0x0300004Du) == gal_77_v1,
+               "Phase 2D-1a: CGalacticObject resolver skips empty/hole/sentinel slots and hits sparse slot 77");
+
+    // Slot reuse: slot 77 recycled from gen 3 -> gen 4
+    sparse_gal.put(77u, gal_77_v2);
+    check_cond(mts::s4_ai_test_resolve_galobj(sparse_gal.hdr, null_gal, 0x0300004Du) == null_gal &&
+               mts::s4_ai_test_resolve_galobj(sparse_gal.hdr, null_gal, 0x0400004Du) == gal_77_v2,
+               "Phase 2D-1a: CGalacticObject slot reuse invalidates stale gen-3 handle and resolves gen-4");
+
+    // 2. CBypass (+0x08), CCountry (+0x20), CMegastructure (+0x08), and CCosmicStorm (+0x20) sparse & recycling checks
+    alignas(16) uint8_t null_bp[32]{}, bp_51_v1[32]{}, bp_51_v2[32]{};
+    *reinterpret_cast<uint32_t*>(null_bp  + mts::s4_ai_rva::kBypassHandleOff) = 0xFFFFFFFFu;
+    *reinterpret_cast<uint32_t*>(bp_51_v1 + mts::s4_ai_rva::kBypassHandleOff) = 0x02000033u;
+    *reinterpret_cast<uint32_t*>(bp_51_v2 + mts::s4_ai_rva::kBypassHandleOff) = 0x09000033u;
+    sparse_bp.init(64u, 51);
+    sparse_bp.put(51u, bp_51_v1);
+    check_cond(mts::s4_ai_test_resolve_bypass(sparse_bp.hdr, null_bp, 0x02000033u) == bp_51_v1 &&
+               mts::s4_ai_test_resolve_bypass(sparse_bp.hdr, null_bp, 0x02000005u) == null_bp,
+               "Phase 2D-1a: CBypass (+0x08) resolves high sparse slot 51 and skips interior hole 5");
+    sparse_bp.put(51u, bp_51_v2);
+    check_cond(mts::s4_ai_test_resolve_bypass(sparse_bp.hdr, null_bp, 0x02000033u) == null_bp &&
+               mts::s4_ai_test_resolve_bypass(sparse_bp.hdr, null_bp, 0x09000033u) == bp_51_v2,
+               "Phase 2D-1a: CBypass slot recycling invalidates old generation handle");
+
+    alignas(16) uint8_t null_c[64]{}, c_44[64]{};
+    *reinterpret_cast<uint32_t*>(null_c + mts::s4_ai_rva::kCountryHandleOff) = 0xFFFFFFFFu;
+    *reinterpret_cast<uint32_t*>(c_44   + mts::s4_ai_rva::kCountryHandleOff) = 0x0500002Cu;
+    sparse_country.init(64u, 44);
+    sparse_country.put(44u, c_44);
+    check_cond(mts::s4_ai_test_resolve_country(sparse_country.hdr, null_c, 0x0500002Cu) == c_44 &&
+               mts::s4_ai_test_resolve_country(sparse_country.hdr, null_c, 0x0600002Cu) == null_c,
+               "Phase 2D-1a: CCountry (+0x20) resolves sparse slot 44 and rejects wrong generation");
+
+    alignas(16) uint8_t null_m[32]{}, m_29[32]{};
+    *reinterpret_cast<uint32_t*>(null_m + mts::s4_ai_rva::kMegaHandleOff) = 0xFFFFFFFFu;
+    *reinterpret_cast<uint32_t*>(m_29   + mts::s4_ai_rva::kMegaHandleOff) = 0x0700001Du;
+    sparse_mega.init(64u, 29);
+    sparse_mega.put(29u, m_29);
+    check_cond(mts::s4_ai_test_resolve_megastructure(sparse_mega.hdr, null_m, 0x0700001Du) == m_29 &&
+               mts::s4_ai_test_resolve_megastructure(sparse_mega.hdr, null_m, 0x0800001Du) == null_m,
+               "Phase 2D-1a: CMegastructure (+0x08) resolves sparse slot 29 and rejects wrong generation");
+
+    alignas(16) uint8_t null_st[64]{}, st_19_v1[64]{}, st_19_v2[64]{};
+    *reinterpret_cast<uint32_t*>(null_st  + mts::s4_ai_rva::kStarbaseHandleOff) = 0xFFFFFFFFu;
+    *reinterpret_cast<uint32_t*>(st_19_v1 + mts::s4_ai_rva::kStarbaseHandleOff) = 0x01000013u;
+    *reinterpret_cast<uint32_t*>(st_19_v2 + mts::s4_ai_rva::kStarbaseHandleOff) = 0x80000013u;
+    sparse_storm.init(32u, 19);
+    sparse_storm.put(19u, st_19_v1);
+    check_cond(mts::s4_ai_test_resolve_cosmic_storm(sparse_storm.hdr, null_st, 0x01000013u) == st_19_v1 &&
+               mts::s4_ai_test_resolve_cosmic_storm(sparse_storm.hdr, null_st, 0x01000002u) == null_st,
+               "Phase 2D-1a: CCosmicStorm (+0x20, derived 0x80B pool) resolves sparse slot 19");
+    sparse_storm.put(19u, st_19_v2);
+    check_cond(mts::s4_ai_test_resolve_cosmic_storm(sparse_storm.hdr, null_st, 0x01000013u) == null_st &&
+               mts::s4_ai_test_resolve_cosmic_storm(sparse_storm.hdr, null_st, 0x80000013u) == st_19_v2,
+               "Phase 2D-1a: CCosmicStorm slot reuse invalidates stale handle and resolves MSB-set handle");
+}
+
 } // namespace
 
 int main() {
@@ -1239,6 +1346,7 @@ int main() {
     test_bypass_cross_phase_and_fleetpath();
     test_multithreaded_and_contract();
     test_live_pe64_stellaris();
+    test_phase2d_sparse_pool_resolvers();
 
     std::printf("\n=== Summary: %d PASS, %d FAIL ===\n", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;

@@ -1401,6 +1401,117 @@ static void run_test_live_detour_and_shadow_verifier() {
     check_cond(stats.verify_checks == 6u && stats.verify_mismatches == 0u,
                "MTS_S7_INTERIOR_VERIFY=all verified all 6 fast-path decisions with 0 mismatches");
 
+    // 4. Phase 2D-1a Sparse CEntityPool Verification (interior holes, high sparse slots >> active count,
+    //    slot reuse invalidating old generation handles, and empty pool max_id == -1 / cap == 0):
+    SetEnvironmentVariableW(L"MTS_S7_INTERIOR_VERIFY", L"0");
+    mts::mts_uninstall_all_detours();
+    mts::shutdown_opt_s7_interior(false);
+    check_cond(mts::init_opt_s7_interior(ctx).installed, "Re-initialized S7I with VERIFY=0 for sparse-pool contract checks");
+    {
+        auto make_sparse_pool = [](std::vector<uint8_t>& pool_mem, live_mock::PoolSlot16* ptr, uint32_t cap, int32_t max_id) {
+            pool_mem.assign(0x40, 0);
+            *reinterpret_cast<void**>(pool_mem.data() + 0x18u)    = ptr;
+            *reinterpret_cast<uint32_t*>(pool_mem.data() + 0x20u) = cap;
+            *reinterpret_cast<int32_t*>(pool_mem.data() + 0x24u)  = max_id;
+        };
+
+        // Sparse stars at slots 5 and 47 (only 2 active stars, interior holes 0..4 and 6..46!), gateway at slot 39 -> 58
+        std::vector<live_mock::PoolSlot16> sp_gal_slots(64), sp_bp_slots(64);
+        *reinterpret_cast<uint32_t*>(gal_objs[0].data() + 0x08u) = 0x03000005u; // Star A @ slot 5, gen 3
+        *reinterpret_cast<uint32_t*>(gal_objs[1].data() + 0x08u) = 0x0400002Fu; // Star B @ slot 47, gen 4
+        *reinterpret_cast<uint32_t*>(gal_objs[2].data() + 0x08u) = 0x05000039u; // Star C @ slot 57, gen 5
+        sp_gal_slots[5].ptr  = gal_objs[0].data();
+        sp_gal_slots[20].ptr = null_gal_obj.data(); // interior sentinel hole
+        sp_gal_slots[47].ptr = gal_objs[1].data();
+        sp_gal_slots[57].ptr = gal_objs[2].data();
+
+        // Hyperlanes on Star A: stale handle 0x0100002Fu (recycled slot 47!), empty hole 0x01000010u, valid 0x0400002Fu
+        uint32_t sp_hl[3] = { 0x0100002Fu, 0x01000010u, 0x0400002Fu };
+        *reinterpret_cast<uint32_t**>(gal_objs[0].data() + 0x1320u) = sp_hl;
+        *reinterpret_cast<int32_t*>(gal_objs[0].data() + 0x132cu)   = 3;
+
+        // Gateways at sparse slots 39 (Star A) and 58 (Star C)
+        *reinterpret_cast<uint32_t*>(bps[0].data() + 0x08u) = 0x02000027u; // slot 39, gen 2
+        *reinterpret_cast<uint32_t*>(bps[0].data() + 0x78u) = 0x03000005u;
+        uint32_t sp_bp0_conn[1] = { 0x0600003Au };
+        *reinterpret_cast<uint32_t**>(bps[0].data() + 0x40u) = sp_bp0_conn;
+        *reinterpret_cast<int32_t*>(bps[0].data() + 0x4cu)   = 1;
+
+        *reinterpret_cast<uint32_t*>(bps[1].data() + 0x08u) = 0x0600003Au; // slot 58, gen 6
+        *reinterpret_cast<uint32_t*>(bps[1].data() + 0x78u) = 0x05000039u;
+        uint32_t sp_bp1_conn[1] = { 0x02000027u };
+        *reinterpret_cast<uint32_t**>(bps[1].data() + 0x40u) = sp_bp1_conn;
+        *reinterpret_cast<int32_t*>(bps[1].data() + 0x4cu)   = 1;
+        sp_bp_slots[39].ptr = bps[0].data();
+        sp_bp_slots[58].ptr = bps[1].data();
+
+        uint32_t sp_s0_bp[1] = { 0x02000027u };
+        *reinterpret_cast<uint32_t**>(gal_objs[0].data() + 0x670u) = sp_s0_bp;
+        *reinterpret_cast<int32_t*>(gal_objs[0].data() + 0x67cu)   = 1;
+        *reinterpret_cast<int32_t*>(gal_objs[1].data() + 0x132cu)  = 0;
+        *reinterpret_cast<int32_t*>(gal_objs[1].data() + 0x67cu)   = 0;
+        *reinterpret_cast<int32_t*>(gal_objs[2].data() + 0x132cu)  = 0;
+        *reinterpret_cast<int32_t*>(gal_objs[2].data() + 0x67cu)   = 0;
+
+        make_sparse_pool(gal_pool, sp_gal_slots.data(), 64u, 57);
+        make_sparse_pool(bp_pool,  sp_bp_slots.data(),  64u, 58);
+        *reinterpret_cast<uint32_t*>(fleet.data() + 0x5a8u) = 0x03000005u;
+
+        mts::S7PdxSystemHopArray sp_out{};
+        fn_bfs(&sp_out, fleet.data(), 0u);
+        check_cond(sp_out.size == 3 &&
+                   sp_out.data[0].sys == gal_objs[0].data() && sp_out.data[0].hops == 0 &&
+                   sp_out.data[1].sys == gal_objs[1].data() && sp_out.data[1].hops == 1 &&
+                   sp_out.data[2].sys == gal_objs[2].data() && sp_out.data[2].hops == 1,
+                   "Phase 2D-1a S7I1: sparse CGalacticObject/CBypass pools visit exact 3 stars in order and skip holes + recycled generation handles");
+        live_mock::mock_pdx_free(sp_out.data);
+
+        // Recycle gateway slot 58 to gen 7 -> stale 0x0600003Au invalidated -> Star C no longer reachable!
+        *reinterpret_cast<uint32_t*>(bps[1].data() + 0x08u) = 0x0700003Au;
+        mts::S7PdxSystemHopArray sp_rec_out{};
+        fn_bfs(&sp_rec_out, fleet.data(), 0u);
+        check_cond(sp_rec_out.size == 2 &&
+                   sp_rec_out.data[0].sys == gal_objs[0].data() &&
+                   sp_rec_out.data[1].sys == gal_objs[1].data(),
+                   "Phase 2D-1a S7I1: CBypass slot reuse invalidates stale gateway handle");
+        live_mock::mock_pdx_free(sp_rec_out.data);
+
+        // Sparse CDistrict (+0x08 @ slot 29), CZoneSlot (+0x10 @ slot 41), CZone (+0x08 @ slot 53) + slot reuse
+        std::vector<live_mock::PoolSlot16> sp_d_slots(64), sp_zl_slots(64), sp_zs_slots(64);
+        *reinterpret_cast<uint32_t*>(dist.data()  + 0x08u) = 0x0200001Du;
+        *reinterpret_cast<uint32_t*>(zlink.data() + 0x10u) = 0x03000029u;
+        *reinterpret_cast<uint32_t*>(zlink.data() + 0x20u) = 0x04000035u;
+        *reinterpret_cast<uint32_t*>(zslot.data() + 0x08u) = 0x04000035u;
+        dist_h_arr[0]  = 0x0200001Du;
+        zlink_h_arr[0] = 0x03000029u;
+        sp_d_slots[29].ptr  = dist.data();
+        sp_zl_slots[41].ptr = zlink.data();
+        sp_zs_slots[53].ptr = zslot.data();
+        make_sparse_pool(d_pool,  sp_d_slots.data(),  64u, 29);
+        make_sparse_pool(zl_pool, sp_zl_slots.data(), 64u, 41);
+        make_sparse_pool(zs_pool, sp_zs_slots.data(), 64u, 53);
+
+        live_mock::g_mock_max_zone_slots = 4; // 3 built < 4 max -> free slot exists -> forwards to orig!
+        const uint64_t before_sp_cb = live_mock::g_orig_can_build_calls;
+        (void)fn_cb(bt_reg.data(), country.data(), planet.data(), null_zslot.data(), null_bldg.data(), false, false, nullptr);
+        check_cond(live_mock::g_orig_can_build_calls == before_sp_cb + 1u,
+                   "Phase 2D-1a S7I2a: sparse CDistrict (+0x08), CZoneSlot (+0x10), and CZone (+0x08) chain resolves at high slots");
+
+        // Recycle CZoneSlot (+0x10) at slot 41 to gen 9 -> stale 0x03000029u resolves to null_zlink -> fast-rejects without calling orig!
+        *reinterpret_cast<uint32_t*>(zlink.data() + 0x10u) = 0x09000029u;
+        check_cond(!fn_cb(bt_reg.data(), country.data(), planet.data(), null_zslot.data(), null_bldg.data(), false, false, nullptr) &&
+                   live_mock::g_orig_can_build_calls == before_sp_cb + 1u,
+                   "Phase 2D-1a S7I2a: CZoneSlot (+0x10) slot reuse invalidates stale handle and fast-rejects");
+
+        // Empty CGalacticObject pool (capacity == 0, max_id == -1): start_sys resolves to null_gal_obj -> 1 seed entry (null_gal_obj, 0), 0 expansions!
+        make_sparse_pool(gal_pool, nullptr, 0u, -1);
+        mts::S7PdxSystemHopArray empty_out{};
+        fn_bfs(&empty_out, fleet.data(), 0u);
+        check_cond(empty_out.size == 1 && empty_out.data[0].sys == null_gal_obj.data() && empty_out.data[0].hops == 0,
+                   "Phase 2D-1a S7I1: empty pool (cap==0, max_id==-1) resolves start_sys to null_gal_obj with 0 expansions");
+        live_mock::mock_pdx_free(empty_out.data);
+    }
+
     mts::mts_uninstall_all_detours();
     mts::shutdown_opt_s7_interior(false);
     SetEnvironmentVariableW(L"MTS_S7_INTERIOR_VERIFY", nullptr);

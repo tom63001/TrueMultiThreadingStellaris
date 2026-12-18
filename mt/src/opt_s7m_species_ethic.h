@@ -96,10 +96,6 @@ inline constexpr uint32_t kScopeVecVtable              = 0x025294c8u;
 inline constexpr uint32_t kCModifierVtable             = 0x02534200u;
 
 // Audited struct field offsets
-inline constexpr size_t   kPoolSlotsOff                = 0x18u;
-inline constexpr size_t   kPoolCapOff                  = 0x20u;
-inline constexpr size_t   kPoolMaxIdOff                = 0x24u;
-
 inline constexpr size_t   kEntityHandleOff             = 0x10u; // CPlanet, CPopGroup, CSpecies
 inline constexpr size_t   kEntityVtableSubObjOff       = 0x08u; // [entity + 8] -> vt[1] IsValid()
 

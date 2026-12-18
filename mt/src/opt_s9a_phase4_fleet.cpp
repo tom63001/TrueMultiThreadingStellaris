@@ -21,6 +21,9 @@
 #include <vector>
 #include <windows.h>
 
+#include "mts_sdk/ref_database_view.h"
+#include "win64_v462_9281/layouts.g.h"
+
 namespace mts::s9 {
 
 namespace {
@@ -745,40 +748,40 @@ void bind_s9a_from_exe_base(uintptr_t base) noexcept {
 }
 
 // ============================================================================
-// Entity Pool & Virtual Interface Helpers (100% Bit-Exact Engine Semantics)
+// Entity Pool (mts::sdk::PdxRefDatabaseView) & Virtual Interface Helpers
 // ============================================================================
+using V462RefDbHeaderLayout = ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseHeaderLayout;
+using V462RefDbSlotLayout   = ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseSlotLayout;
 
-__forceinline uint8_t* resolve_pool_entity(
-    const uint8_t* const* pp_pool,
-    void* const*          pp_null_sentinel,
-    uint32_t              handle,
-    size_t                handle_off) noexcept
-{
-    uint8_t* const fallback = pp_null_sentinel ? static_cast<uint8_t*>(*pp_null_sentinel) : nullptr;
-    if (!pp_pool) return fallback;
-    const uint8_t* const pool = *pp_pool;
-    if (!pool) return fallback;
-    const uint32_t idx = handle & s9a_rva::kHandleIndexMask;
-    const uint32_t cap = *reinterpret_cast<const uint32_t*>(pool + s9a_rva::kPoolCapOff);
-    if (idx >= cap) return fallback;
-    const uint8_t* const* const slots = *reinterpret_cast<const uint8_t* const* const*>(pool + s9a_rva::kPoolSlotsOff);
-    if (!slots) return fallback;
-    uint8_t* const ent = const_cast<uint8_t*>(slots[static_cast<size_t>(idx) * 2u + 1u]);
-    if (!ent) return fallback;
-    if (*reinterpret_cast<const uint32_t*>(ent + handle_off) != handle) return fallback;
-    return ent;
-}
+using V462ShipRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
+    V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CShipLayout>;
+using V462FleetRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
+    V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CFleetLayout>;
+using V462GalObjRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
+    V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CGalacticObjectLayout>;
 
 __forceinline uint8_t* resolve_ship(uint32_t handle) noexcept {
-    return resolve_pool_entity(g_s9a.p_ship_pool, g_s9a.p_null_ship, handle, s9a_rva::kShipHandleOff);
+    void* const fallback = g_s9a.p_null_ship ? *g_s9a.p_null_ship : nullptr;
+    const uint8_t* const pool = g_s9a.p_ship_pool ? *g_s9a.p_ship_pool : nullptr;
+    return static_cast<uint8_t*>(
+        ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CShip, V462ShipRefDbLayout>::from_raw(pool)
+            .resolve_or_null_object(::mts::sdk::PdxRef<::mts::sdk::CShip>::from_raw(handle), fallback));
 }
 
 __forceinline uint8_t* resolve_fleet(uint32_t handle) noexcept {
-    return resolve_pool_entity(g_s9a.p_fleet_pool, g_s9a.p_null_fleet, handle, s9a_rva::kFleetHandleOff);
+    void* const fallback = g_s9a.p_null_fleet ? *g_s9a.p_null_fleet : nullptr;
+    const uint8_t* const pool = g_s9a.p_fleet_pool ? *g_s9a.p_fleet_pool : nullptr;
+    return static_cast<uint8_t*>(
+        ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CFleet, V462FleetRefDbLayout>::from_raw(pool)
+            .resolve_or_null_object(::mts::sdk::PdxRef<::mts::sdk::CFleet>::from_raw(handle), fallback));
 }
 
 __forceinline uint8_t* resolve_galobj(uint32_t handle) noexcept {
-    return resolve_pool_entity(g_s9a.p_galobj_pool, g_s9a.p_null_galobj, handle, s9a_rva::kGalObjHandleOff);
+    void* const fallback = g_s9a.p_null_galobj ? *g_s9a.p_null_galobj : nullptr;
+    const uint8_t* const pool = g_s9a.p_galobj_pool ? *g_s9a.p_galobj_pool : nullptr;
+    return static_cast<uint8_t*>(
+        ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CGalacticObject, V462GalObjRefDbLayout>::from_raw(pool)
+            .resolve_or_null_object(::mts::sdk::PdxRef<::mts::sdk::CGalacticObject>::from_raw(handle), fallback));
 }
 
 __forceinline bool call_ship_vfn_is_valid_20(const uint8_t* ship) noexcept {

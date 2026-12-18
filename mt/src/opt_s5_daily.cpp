@@ -19,6 +19,9 @@
 #include <utility>
 #include <vector>
 
+#include "mts_sdk/ref_database_view.h"
+#include "win64_v462_9281/layouts.g.h"
+
 namespace mts {
 
 namespace {
@@ -673,26 +676,63 @@ inline uint32_t s5_fnv1a_u32(uint32_t key) noexcept {
     return h;
 }
 
-template <size_t HandleOffset>
-inline void* resolve_pool_obj(const uint8_t* pool, void* null_obj, uint32_t handle) noexcept {
-    if (pool) {
-        const uint32_t idx = handle & 0x00FFFFFFu;
-        const uint32_t cap = *reinterpret_cast<const uint32_t*>(pool + s5_daily_rva::kPoolCapOff);
-        if (idx < cap) {
-            const uint8_t* slots = *reinterpret_cast<const uint8_t* const*>(pool + s5_daily_rva::kPoolSlotsOff);
-            if (slots) {
-                void* obj = *reinterpret_cast<void* const*>(slots + static_cast<size_t>(idx) * 16u + 8u);
-                if (obj) {
-                    const uint32_t obj_h = *reinterpret_cast<const uint32_t*>(
-                        static_cast<const uint8_t*>(obj) + HandleOffset);
-                    if (obj_h == handle) {
-                        return obj;
-                    }
-                }
-            }
-        }
-    }
-    return null_obj;
+using V462RefDbHeaderLayout = ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseHeaderLayout;
+using V462RefDbSlotLayout   = ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseSlotLayout;
+
+using V462GalObjRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
+    V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CGalacticObjectLayout>;
+using V462ShipRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
+    V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CShipLayout>;
+using V462FleetRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
+    V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CFleetLayout>;
+using V462CountryRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
+    V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CCountryLayout>;
+using V462CosmicStormRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
+    V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CCosmicStormLayout>;
+
+__forceinline void* resolve_galobj_pool_obj(
+    const uint8_t*                                  pool,
+    void*                                           null_obj,
+    ::mts::sdk::PdxRef<::mts::sdk::CGalacticObject> handle) noexcept
+{
+    return ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CGalacticObject, V462GalObjRefDbLayout>::from_raw(pool)
+        .resolve_or_null_object(handle, null_obj);
+}
+
+__forceinline void* resolve_ship_pool_obj(
+    const uint8_t*                         pool,
+    void*                                  null_obj,
+    ::mts::sdk::PdxRef<::mts::sdk::CShip>  handle) noexcept
+{
+    return ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CShip, V462ShipRefDbLayout>::from_raw(pool)
+        .resolve_or_null_object(handle, null_obj);
+}
+
+__forceinline void* resolve_fleet_pool_obj(
+    const uint8_t*                          pool,
+    void*                                   null_obj,
+    ::mts::sdk::PdxRef<::mts::sdk::CFleet>  handle) noexcept
+{
+    return ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CFleet, V462FleetRefDbLayout>::from_raw(pool)
+        .resolve_or_null_object(handle, null_obj);
+}
+
+__forceinline void* resolve_country_pool_obj(
+    const uint8_t*                            pool,
+    void*                                     null_obj,
+    ::mts::sdk::PdxRef<::mts::sdk::CCountry>  handle) noexcept
+{
+    return ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CCountry, V462CountryRefDbLayout>::from_raw(pool)
+        .resolve_or_null_object(handle, null_obj);
+}
+
+__forceinline void* resolve_cosmic_storm_pool_obj(
+    const uint8_t*                                pool,
+    void*                                         null_obj,
+    ::mts::sdk::PdxRef<::mts::sdk::CCosmicStorm>  handle) noexcept
+{
+    return ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CCosmicStorm, V462CosmicStormRefDbLayout>::from_raw(pool)
+        .resolve_or_null_object(handle, null_obj);
 }
 
 inline bool galobj_is_valid(void* sys) noexcept {
@@ -768,13 +808,15 @@ void __fastcall detour_fleet_set_ships_cloak_vis(void* fleet, uint8_t vis) {
 
     for (int32_t i = 0; i < cnt; ++i) {
         if (i + 4 < cnt && ship_pool) {
-            void* pf = resolve_pool_obj<s5_daily_rva::kShipHandleOff>(ship_pool, null_ship, handles[i + 4]);
+            void* pf = resolve_ship_pool_obj(
+                ship_pool, null_ship, ::mts::sdk::PdxRef<::mts::sdk::CShip>::from_raw(handles[i + 4]));
             if (pf) {
                 _mm_prefetch(static_cast<const char*>(pf), _MM_HINT_T0);
                 _mm_prefetch(static_cast<const char*>(pf) + 0x510, _MM_HINT_T0);
             }
         }
-        void* ship = resolve_pool_obj<s5_daily_rva::kShipHandleOff>(ship_pool, null_ship, handles[i]);
+        void* ship = resolve_ship_pool_obj(
+            ship_pool, null_ship, ::mts::sdk::PdxRef<::mts::sdk::CShip>::from_raw(handles[i]));
         if (!ship) continue;
         void** svt = *reinterpret_cast<void***>(ship);
         if (reinterpret_cast<BoolVfn0Fn>(svt[4])(ship) == 0u) continue; // vfn + 0x20
@@ -822,7 +864,7 @@ void __fastcall detour_ship_daily_regen(void* ship) {
     void*          nullf = read_gvoidp(s5_daily_rva::kNullFleetPtr);
     const uint32_t fh    = *reinterpret_cast<const uint32_t*>(sb + s5_daily_rva::kShipFleetHandleOff);
     const auto* fleet = static_cast<const uint8_t*>(
-        resolve_pool_obj<s5_daily_rva::kFleetHandleOff>(fpool, nullf, fh));
+        resolve_fleet_pool_obj(fpool, nullf, ::mts::sdk::PdxRef<::mts::sdk::CFleet>::from_raw(fh)));
 
     bool can_fast_skip = false;
     if (fleet) {
@@ -1189,7 +1231,7 @@ void __fastcall detour_ship_calc_regen_all(void* ship) {
     void*          nullf = read_gvoidp(s5_daily_rva::kNullFleetPtr);
     const uint32_t fh    = *reinterpret_cast<const uint32_t*>(sb + s5_daily_rva::kShipFleetHandleOff);
     const auto* fleet = static_cast<const uint8_t*>(
-        resolve_pool_obj<s5_daily_rva::kFleetHandleOff>(fpool, nullf, fh));
+        resolve_fleet_pool_obj(fpool, nullf, ::mts::sdk::PdxRef<::mts::sdk::CFleet>::from_raw(fh)));
     if (!fleet) {
         ++st->regen_all_fallback;
         g_s5.orig_calc_regen_all(ship);
@@ -1203,20 +1245,22 @@ void __fastcall detour_ship_calc_regen_all(void* ship) {
     const bool has_extra_flag = (((*reinterpret_cast<const uint32_t*>(ship_size_b + 0x100u)) >> 14) & 1u) != 0u;
     const int64_t size_scale  = has_extra_flag ? *reinterpret_cast<const int64_t*>(ship_size_b + 0x6a8u) : 0;
 
-    // Single system + starbase check for all 3 regen penalties (Hull=bit0, Shield=bit1, Armor=bit2)
+    // Single system + cosmic storm check for all 3 regen penalties (Hull=bit0, Shield=bit1, Armor=bit2)
     uint32_t pen_bits = 0u;
     {
         const uint8_t* gpool = read_gptr(s5_daily_rva::kGalObjPoolPtr);
         void*          nullg = read_gvoidp(s5_daily_rva::kNullGalObjPtr);
         const uint32_t sysh  = *reinterpret_cast<const uint32_t*>(fleet + s5_daily_rva::kFleetSysHandleOff);
-        void* sys = resolve_pool_obj<s5_daily_rva::kGalObjHandleOff>(gpool, nullg, sysh);
+        void* sys = resolve_galobj_pool_obj(
+            gpool, nullg, ::mts::sdk::PdxRef<::mts::sdk::CGalacticObject>::from_raw(sysh));
         if (galobj_is_valid(sys)) {
             const uint8_t* sb_pool = read_gptr(s5_daily_rva::kStarbasePoolPtr);
             void*          null_sb = read_gvoidp(s5_daily_rva::kNullStarbasePtr);
             const uint32_t sb_h    = *reinterpret_cast<const uint32_t*>(
                 static_cast<const uint8_t*>(sys) + s5_daily_rva::kGalObjStarbaseHandleOff);
             const auto* starbase = static_cast<const uint8_t*>(
-                resolve_pool_obj<0x20u>(sb_pool, null_sb, sb_h));
+                resolve_cosmic_storm_pool_obj(
+                    sb_pool, null_sb, ::mts::sdk::PdxRef<::mts::sdk::CCosmicStorm>::from_raw(sb_h)));
             if (starbase) {
                 const uint8_t* sb_type = *reinterpret_cast<const uint8_t* const*>(starbase + 0x338u);
                 if (sb_type) {
@@ -1363,7 +1407,8 @@ int64_t* __fastcall detour_ship_calc_power(int64_t* out, void* ship) {
     const uint8_t* fpool = read_gptr(s5_daily_rva::kFleetPoolPtr);
     void*          nullf = read_gvoidp(s5_daily_rva::kNullFleetPtr);
     const uint32_t fh    = *reinterpret_cast<const uint32_t*>(sb + s5_daily_rva::kShipFleetHandleOff);
-    void* const fleet = resolve_pool_obj<s5_daily_rva::kFleetHandleOff>(fpool, nullf, fh);
+    void* const fleet = resolve_fleet_pool_obj(
+        fpool, nullf, ::mts::sdk::PdxRef<::mts::sdk::CFleet>::from_raw(fh));
 
     // Resolve CModifier* ONCE (vanilla calls vfn[18] 4x!)
     uint8_t* mod_iface = sb + 0x40u;
@@ -1698,8 +1743,8 @@ void s5_fleet_par_worker(void* raw_ctx, uint32_t /*wi*/, uint32_t /*nw*/) {
         for (size_t k = start; k < end; ++k) {
             const int32_t orig_idx = ctx->order[k];
             *reinterpret_cast<int32_t*>(tls_slot + 0x10u) = orig_idx;
-            void* fleet = resolve_pool_obj<s5_daily_rva::kFleetHandleOff>(
-                ctx->fpool, ctx->nullf, ctx->handles[orig_idx]);
+            void* fleet = resolve_fleet_pool_obj(
+                ctx->fpool, ctx->nullf, ::mts::sdk::PdxRef<::mts::sdk::CFleet>::from_raw(ctx->handles[orig_idx]));
             if (fleet && fleet_is_valid(fleet)) {
                 g_s5.fn_fleet_daily_par(fleet);
                 ++local_run;
@@ -1755,7 +1800,8 @@ void __fastcall detour_fleet_daily_par_wrapper(
 
     for (int32_t i = 0; i < count; ++i) {
         const auto* flt = static_cast<const uint8_t*>(
-            resolve_pool_obj<s5_daily_rva::kFleetHandleOff>(fpool, nullf, handles[begin + i]));
+            resolve_fleet_pool_obj(
+                fpool, nullf, ::mts::sdk::PdxRef<::mts::sdk::CFleet>::from_raw(handles[begin + i])));
         uint32_t w = 1u;
         if (flt && flt != nullf) {
             const int32_t sc = *reinterpret_cast<const int32_t*>(flt + s5_daily_rva::kFleetShipCountOff);
@@ -1825,7 +1871,8 @@ void __fastcall detour_fleet_update_ship_stats(void* fleet, uint8_t skip_recalc,
     S5ThreadStats* const st = get_s5_stats();
 
     for (int32_t i = 0; i < ship_cnt; ++i) {
-        void* ship = resolve_pool_obj<s5_daily_rva::kShipHandleOff>(spool, nulls, ship_handles[i]);
+        void* ship = resolve_ship_pool_obj(
+            spool, nulls, ::mts::sdk::PdxRef<::mts::sdk::CShip>::from_raw(ship_handles[i]));
         auto* const sb = static_cast<uint8_t*>(ship);
 
         // Exact alive check: [ship+0x20]->vfn[14]() (vfn + 0x70)
@@ -2325,7 +2372,8 @@ void __fastcall detour_pass1_wrapper(void* ctx, uint32_t edx_val, uint32_t count
             const int32_t   c_cnt  = *reinterpret_cast<const int32_t*>(gs + 0x35cu);
             if (ch_arr && c_cnt > 0) {
                 for (int32_t i = 0; i < c_cnt; ++i) {
-                    void* c = resolve_pool_obj<s5_daily_rva::kCountryHandleOff>(cpool, nullc, ch_arr[i]);
+                    void* c = resolve_country_pool_obj(
+                        cpool, nullc, ::mts::sdk::PdxRef<::mts::sdk::CCountry>::from_raw(ch_arr[i]));
                     if (!c || c == nullc) continue;
                     const uint32_t ch = *reinterpret_cast<const uint32_t*>(
                         static_cast<const uint8_t*>(c) + s5_daily_rva::kCountryHandleOff);
@@ -2570,8 +2618,8 @@ void s5_sys_blocks_worker(void* raw_ctx, uint32_t /*wi*/, uint32_t /*nw*/) {
         if (start >= ctx->sys_count) break;
         const int32_t end = (start + kChunk < ctx->sys_count) ? (start + kChunk) : ctx->sys_count;
         for (int32_t i = start; i < end; ++i) {
-            void* sys = resolve_pool_obj<s5_daily_rva::kGalObjHandleOff>(
-                ctx->gpool, ctx->nullg, ctx->sys_handles[i]);
+            void* sys = resolve_galobj_pool_obj(
+                ctx->gpool, ctx->nullg, ::mts::sdk::PdxRef<::mts::sdk::CGalacticObject>::from_raw(ctx->sys_handles[i]));
             ctx->out_flags[i] = (sys && galobj_is_valid(sys)) ? g_s5.fn_sys_blocks(ctx->rule_mgr, sys) : 0u;
         }
     }
@@ -2592,9 +2640,11 @@ void build_pass2_snapshot() {
     const uint8_t* gal_mgr = *reinterpret_cast<const uint8_t* const*>(gs + 0x750u);
     if (!gal_mgr) return;
 
-    const int32_t max_sys   = *reinterpret_cast<const int32_t*>(gpool + s5_daily_rva::kPoolMaxIdOff);
+    const int32_t max_sys = ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CGalacticObject, V462RefDbHeaderLayout>::from_raw(gpool)
+        .max_id();
     const int32_t max_flt   = *reinterpret_cast<const int32_t*>(gal_mgr + 0x106cu);
-    const int32_t max_cntry = *reinterpret_cast<const int32_t*>(cpool + s5_daily_rva::kPoolMaxIdOff);
+    const int32_t max_cntry = ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CCountry, V462RefDbHeaderLayout>::from_raw(cpool)
+        .max_id();
     if (max_sys < 0 || max_sys >= 65535 || max_flt < 0 || max_flt >= 262144 || max_cntry < 0 || max_cntry >= 4096) {
         return;
     }
@@ -2666,7 +2716,8 @@ void build_pass2_snapshot() {
         snap.fleets.reserve(static_cast<size_t>(flt_count));
         for (int32_t i = 0; i < flt_count; ++i) {
             const uint32_t fh = flt_handles[i];
-            void* flt = resolve_pool_obj<s5_daily_rva::kFleetHandleOff>(fpool, nullf, fh);
+            void* flt = resolve_fleet_pool_obj(
+                fpool, nullf, ::mts::sdk::PdxRef<::mts::sdk::CFleet>::from_raw(fh));
             if (!flt || !fleet_is_valid(flt)) continue;
 
             const auto* fb = static_cast<const uint8_t*>(flt);
@@ -2676,7 +2727,8 @@ void build_pass2_snapshot() {
             if (disabled >= ship_cnt || (((fflags >> 5) & 1u) != 0u)) continue;
 
             const uint32_t fowner_h = *reinterpret_cast<const uint32_t*>(fb + s5_daily_rva::kFleetOwnerHandleOff);
-            void* fowner = resolve_pool_obj<s5_daily_rva::kCountryHandleOff>(cpool, nullc, fowner_h);
+            void* fowner = resolve_country_pool_obj(
+                cpool, nullc, ::mts::sdk::PdxRef<::mts::sdk::CCountry>::from_raw(fowner_h));
             const uint32_t real_owner_h = fowner
                 ? *reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(fowner) + s5_daily_rva::kCountryHandleOff)
                 : 0xFFFFFFFFu;
@@ -2688,7 +2740,8 @@ void build_pass2_snapshot() {
             const uint32_t sidx   = sysh & 0x00FFFFFFu;
             uint8_t sys_valid = 0u;
             if (!is_hj) {
-                void* sys = resolve_pool_obj<s5_daily_rva::kGalObjHandleOff>(gpool, nullg, sysh);
+                void* sys = resolve_galobj_pool_obj(
+                    gpool, nullg, ::mts::sdk::PdxRef<::mts::sdk::CGalacticObject>::from_raw(sysh));
                 if (sys && galobj_is_valid(sys)) {
                     sys_valid = 1u;
                 }
@@ -2903,7 +2956,8 @@ void __fastcall detour_update_visible_fleets(void* country) {
         const uint32_t* ch_arr = *reinterpret_cast<const uint32_t* const*>(gs + 0x350u);
         const int32_t   c_cnt  = *reinterpret_cast<const int32_t*>(gs + 0x35cu);
         for (int32_t ci = 0; ci < c_cnt; ++ci) {
-            void* other = resolve_pool_obj<s5_daily_rva::kCountryHandleOff>(cpool, nullc, ch_arr[ci]);
+            void* other = resolve_country_pool_obj(
+                cpool, nullc, ::mts::sdk::PdxRef<::mts::sdk::CCountry>::from_raw(ch_arr[ci]));
             if (!other || other == country) continue;
             const auto* ob = static_cast<const uint8_t*>(other);
             const uint32_t oh   = *reinterpret_cast<const uint32_t*>(ob + s5_daily_rva::kCountryHandleOff);
@@ -3101,7 +3155,8 @@ bool build_pass4_snapshot(int32_t* out_dim) {
     g_s5.pass4_fleets.reserve(4096u);
 
     for (int32_t i = 0; i < sys_count; ++i) {
-        void* sys = resolve_pool_obj<s5_daily_rva::kGalObjHandleOff>(gpool, nullg, sys_handles[i]);
+        void* sys = resolve_galobj_pool_obj(
+            gpool, nullg, ::mts::sdk::PdxRef<::mts::sdk::CGalacticObject>::from_raw(sys_handles[i]));
         if (!sys || !galobj_is_valid(sys)) continue;
 
         const auto* sb = static_cast<const uint8_t*>(sys);
@@ -3110,11 +3165,14 @@ bool build_pass4_snapshot(int32_t* out_dim) {
         if (sidx < 0 || sidx >= dim) continue;
 
         const uint32_t own_h = *reinterpret_cast<const uint32_t*>(sb + s5_daily_rva::kGalObjOwnerHandleOff);
-        void* owner = resolve_pool_obj<s5_daily_rva::kCountryHandleOff>(cpool, nullc, own_h);
+        void* owner = resolve_country_pool_obj(
+            cpool, nullc, ::mts::sdk::PdxRef<::mts::sdk::CCountry>::from_raw(own_h));
 
         uint8_t sb_bit4 = 0u;
         const uint32_t sbh = *reinterpret_cast<const uint32_t*>(sb + s5_daily_rva::kGalObjStarbaseHandleOff);
-        const auto* starbase = static_cast<const uint8_t*>(resolve_pool_obj<0x20u>(spool, nulls, sbh));
+        const auto* starbase = static_cast<const uint8_t*>(
+            resolve_cosmic_storm_pool_obj(
+                spool, nulls, ::mts::sdk::PdxRef<::mts::sdk::CCosmicStorm>::from_raw(sbh)));
         if (starbase) {
             const uint8_t* sb_type = *reinterpret_cast<const uint8_t* const*>(starbase + 0x338u);
             if (sb_type && (((*reinterpret_cast<const uint32_t*>(sb_type + 0x80u)) >> 3) & 1u) != 0u) {
@@ -3127,13 +3185,15 @@ bool build_pass4_snapshot(int32_t* out_dim) {
         const uint32_t* f_arr = *reinterpret_cast<const uint32_t* const*>(sb + s5_daily_rva::kGalObjFleetsDataOff);
         const int32_t   f_cnt = *reinterpret_cast<const int32_t*>(sb + s5_daily_rva::kGalObjFleetsCountOff);
         for (int32_t fi = 0; fi < f_cnt; ++fi) {
-            void* flt = resolve_pool_obj<s5_daily_rva::kFleetHandleOff>(fpool, nullf, f_arr[fi]);
+            void* flt = resolve_fleet_pool_obj(
+                fpool, nullf, ::mts::sdk::PdxRef<::mts::sdk::CFleet>::from_raw(f_arr[fi]));
             if (!flt) continue;
             const auto* fb = static_cast<const uint8_t*>(flt);
             if (!fleet_passes_static_hostile_filter(fb)) continue;
 
             const uint32_t fo_h = *reinterpret_cast<const uint32_t*>(fb + s5_daily_rva::kFleetOwnerHandleOff);
-            void* fowner = resolve_pool_obj<s5_daily_rva::kCountryHandleOff>(cpool, nullc, fo_h);
+            void* fowner = resolve_country_pool_obj(
+                cpool, nullc, ::mts::sdk::PdxRef<::mts::sdk::CCountry>::from_raw(fo_h));
             const uint32_t fflags = *reinterpret_cast<const uint32_t*>(fb + s5_daily_rva::kFleetFlagsOff);
             const uint8_t  cloaked = static_cast<uint8_t>((fflags >> 13) & 1u);
             int32_t cstr = 0;
@@ -3237,7 +3297,8 @@ void compute_country_sys_access_from_snap(void* country, int32_t dim) {
             const uint32_t h = arr[i];
             const uint32_t idx = h & 0x00FFFFFFu;
             if (static_cast<int32_t>(idx) < dim) {
-                void* obj = resolve_pool_obj<s5_daily_rva::kGalObjHandleOff>(gpool, nullg, h);
+                void* obj = resolve_galobj_pool_obj(
+                    gpool, nullg, ::mts::sdk::PdxRef<::mts::sdk::CGalacticObject>::from_raw(h));
                 if (obj != nullg && *reinterpret_cast<const uint32_t*>(
                         static_cast<const uint8_t*>(obj) + s5_daily_rva::kGalObjHandleOff) == h) {
                     t_blk_gen[idx] = gen;
@@ -3253,7 +3314,8 @@ void compute_country_sys_access_from_snap(void* country, int32_t dim) {
             const uint32_t h = arr[i];
             const uint32_t idx = h & 0x00FFFFFFu;
             if (static_cast<int32_t>(idx) < dim) {
-                void* obj = resolve_pool_obj<s5_daily_rva::kGalObjHandleOff>(gpool, nullg, h);
+                void* obj = resolve_galobj_pool_obj(
+                    gpool, nullg, ::mts::sdk::PdxRef<::mts::sdk::CGalacticObject>::from_raw(h));
                 if (obj != nullg && *reinterpret_cast<const uint32_t*>(
                         static_cast<const uint8_t*>(obj) + s5_daily_rva::kGalObjHandleOff) == h) {
                     t_res_gen[idx] = gen;
@@ -4252,6 +4314,37 @@ void append_opt_s5_daily_json(char* buf, size_t buf_cap, size_t* pos) {
         static_cast<unsigned long long>(s.pass4_cloak_probes_saved),
         static_cast<unsigned long long>(s.verify_checks),
         static_cast<unsigned long long>(s.verify_mismatches));
+}
+
+void* s5_daily_test_resolve_galobj(const uint8_t* pool, void* null_obj, uint32_t handle) noexcept {
+    return resolve_galobj_pool_obj(pool, null_obj, ::mts::sdk::PdxRef<::mts::sdk::CGalacticObject>::from_raw(handle));
+}
+
+void* s5_daily_test_resolve_ship(const uint8_t* pool, void* null_obj, uint32_t handle) noexcept {
+    return resolve_ship_pool_obj(pool, null_obj, ::mts::sdk::PdxRef<::mts::sdk::CShip>::from_raw(handle));
+}
+
+void* s5_daily_test_resolve_fleet(const uint8_t* pool, void* null_obj, uint32_t handle) noexcept {
+    return resolve_fleet_pool_obj(pool, null_obj, ::mts::sdk::PdxRef<::mts::sdk::CFleet>::from_raw(handle));
+}
+
+void* s5_daily_test_resolve_country(const uint8_t* pool, void* null_obj, uint32_t handle) noexcept {
+    return resolve_country_pool_obj(pool, null_obj, ::mts::sdk::PdxRef<::mts::sdk::CCountry>::from_raw(handle));
+}
+
+void* s5_daily_test_resolve_cosmic_storm(const uint8_t* pool, void* null_obj, uint32_t handle) noexcept {
+    return resolve_cosmic_storm_pool_obj(pool, null_obj, ::mts::sdk::PdxRef<::mts::sdk::CCosmicStorm>::from_raw(handle));
+}
+
+void s5_daily_test_invoke_pass2_snapshot(uintptr_t mock_exe_base, int32_t* out_max_sys, int32_t* out_max_country) {
+    const uintptr_t saved_base = g_s5.exe_base;
+    g_s5.exe_base = mock_exe_base;
+    g_s5.pass2_snap.max_sys_id     = -999;
+    g_s5.pass2_snap.max_country_id = -999;
+    build_pass2_snapshot();
+    if (out_max_sys)     *out_max_sys     = g_s5.pass2_snap.max_sys_id;
+    if (out_max_country) *out_max_country = g_s5.pass2_snap.max_country_id;
+    g_s5.exe_base = saved_base;
 }
 
 } // namespace mts

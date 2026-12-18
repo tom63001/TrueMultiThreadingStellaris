@@ -16,6 +16,9 @@
 #include <cstring>
 #include <vector>
 
+#include "mts_sdk/ref_database_view.h"
+#include "win64_v462_9281/layouts.g.h"
+
 namespace mts {
 
 namespace {
@@ -517,26 +520,79 @@ inline bool should_verify_sample(S4AiThreadSlot* slot) noexcept {
 }
 
 // ============================================================================
-// Game Global & Pool Helpers
+// Game Global & Pool Helpers (mts::sdk::PdxRefDatabaseView)
 // ============================================================================
 inline const uint8_t* read_global_ptr(uint32_t rva) noexcept {
     return *reinterpret_cast<const uint8_t* const*>(g_s4a.exe_base + rva);
 }
 
-template <size_t kHandleOff>
-inline const uint8_t* resolve_pool_obj(const uint8_t* pool, const uint8_t* null_obj, uint32_t handle) noexcept {
-    if (pool != nullptr) {
-        const uint32_t idx = handle & 0x00FFFFFFu;
-        const uint32_t cap = *reinterpret_cast<const uint32_t*>(pool + s4_ai_rva::kPoolCapOff);
-        if (idx < cap) {
-            const uint8_t* slots = *reinterpret_cast<const uint8_t* const*>(pool + s4_ai_rva::kPoolSlotsOff);
-            const uint8_t* obj   = *reinterpret_cast<const uint8_t* const*>(slots + static_cast<size_t>(idx) * 16u + 8u);
-            if (obj != nullptr && *reinterpret_cast<const uint32_t*>(obj + kHandleOff) == handle) {
-                return obj;
-            }
-        }
-    }
-    return null_obj;
+using V462RefDbHeaderLayout = ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseHeaderLayout;
+using V462RefDbSlotLayout   = ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseSlotLayout;
+
+using V462GalObjRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
+    V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CGalacticObjectLayout>;
+using V462BypassRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
+    V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CBypassLayout>;
+using V462CountryRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
+    V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CCountryLayout>;
+using V462MegastructureRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
+    V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CMegastructureLayout>;
+using V462CosmicStormRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
+    V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CCosmicStormLayout>;
+
+__forceinline const uint8_t* resolve_galobj_pool_obj(
+    const uint8_t*                                  pool,
+    const uint8_t*                                  null_obj,
+    ::mts::sdk::PdxRef<::mts::sdk::CGalacticObject> handle) noexcept
+{
+    return static_cast<const uint8_t*>(
+        ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CGalacticObject, V462GalObjRefDbLayout>::from_raw(pool)
+            .resolve_or_null_object(handle, const_cast<uint8_t*>(null_obj)));
+}
+
+__forceinline const uint8_t* resolve_bypass_pool_obj(
+    const uint8_t*                          pool,
+    const uint8_t*                          null_obj,
+    ::mts::sdk::PdxRef<::mts::sdk::CBypass> handle) noexcept
+{
+    return static_cast<const uint8_t*>(
+        ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CBypass, V462BypassRefDbLayout>::from_raw(pool)
+            .resolve_or_null_object(handle, const_cast<uint8_t*>(null_obj)));
+}
+
+__forceinline const uint8_t* resolve_country_pool_obj(
+    const uint8_t*                           pool,
+    const uint8_t*                           null_obj,
+    ::mts::sdk::PdxRef<::mts::sdk::CCountry> handle) noexcept
+{
+    return static_cast<const uint8_t*>(
+        ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CCountry, V462CountryRefDbLayout>::from_raw(pool)
+            .resolve_or_null_object(handle, const_cast<uint8_t*>(null_obj)));
+}
+
+__forceinline const uint8_t* resolve_megastructure_pool_obj(
+    const uint8_t*                                 pool,
+    const uint8_t*                                 null_obj,
+    ::mts::sdk::PdxRef<::mts::sdk::CMegastructure> handle) noexcept
+{
+    return static_cast<const uint8_t*>(
+        ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CMegastructure, V462MegastructureRefDbLayout>::from_raw(pool)
+            .resolve_or_null_object(handle, const_cast<uint8_t*>(null_obj)));
+}
+
+__forceinline const uint8_t* resolve_cosmic_storm_pool_obj(
+    const uint8_t*                               pool,
+    const uint8_t*                               null_obj,
+    ::mts::sdk::PdxRef<::mts::sdk::CCosmicStorm> handle) noexcept
+{
+    return static_cast<const uint8_t*>(
+        ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CCosmicStorm, V462CosmicStormRefDbLayout>::from_raw(pool)
+            .resolve_or_null_object(handle, const_cast<uint8_t*>(null_obj)));
+}
+
+__forceinline int32_t read_galobj_pool_max_id(const uint8_t* gal_pool) noexcept {
+    return ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CGalacticObject, V462RefDbHeaderLayout>::from_raw(gal_pool)
+        .max_id();
 }
 
 // Read-only UpdateAI epoch detection (0 extra hooks, 0 probe collisions!)
@@ -946,14 +1002,16 @@ inline void build_cross_phase_stamps(
     const uint32_t sys78_h       = *reinterpret_cast<const uint32_t*>(bp_b + s4_ai_rva::kBypassSystemOff);
     const uint32_t sys18_h       = *reinterpret_cast<const uint32_t*>(bp_b + s4_ai_rva::kBypassSys18Off);
 
-    const uint8_t* const sys78 = resolve_pool_obj<s4_ai_rva::kGalObjHandleOff>(env.gal_pool, env.null_gal, sys78_h);
+    const uint8_t* const sys78 = resolve_galobj_pool_obj(
+        env.gal_pool, env.null_gal, ::mts::sdk::PdxRef<::mts::sdk::CGalacticObject>::from_raw(sys78_h));
     const uint32_t sys78_owner_h = sys78 ? *reinterpret_cast<const uint32_t*>(sys78 + s4_ai_rva::kGalObjOwnerCountryOff) : 0xFFFFFFFFu;
     const uint8_t  sys78_valid   = sys78 ? call_vt1_valid(sys78) : 0u;
 
     uint32_t mega_owner_h = 0xFFFFFFFFu;
     uint32_t owner_h      = sys78_owner_h;
     if (owner_type_60 == 6) {
-        const uint8_t* const mega = resolve_pool_obj<s4_ai_rva::kMegaHandleOff>(env.mega_pool, env.null_mega, owner_h_64);
+        const uint8_t* const mega = resolve_megastructure_pool_obj(
+            env.mega_pool, env.null_mega, ::mts::sdk::PdxRef<::mts::sdk::CMegastructure>::from_raw(owner_h_64));
         if (!env.mega_pool || !mega || mega == env.null_mega) {
             *out_diplo_ready = false;
             return;
@@ -962,19 +1020,23 @@ inline void build_cross_phase_stamps(
         owner_h      = mega_owner_h;
     }
 
-    const uint8_t* const owner = resolve_pool_obj<s4_ai_rva::kCountryHandleOff>(env.country_pool, env.null_country, owner_h);
+    const uint8_t* const owner = resolve_country_pool_obj(
+        env.country_pool, env.null_country, ::mts::sdk::PdxRef<::mts::sdk::CCountry>::from_raw(owner_h));
     const bool owner_valid = (owner != nullptr && call_vt1_valid(owner + s4_ai_rva::kCountryValidIfaceOff) != 0u);
 
-    const uint8_t* ctrl = resolve_pool_obj<s4_ai_rva::kCountryHandleOff>(env.country_pool, env.null_country, ctrl_h_6c);
+    const uint8_t* ctrl = resolve_country_pool_obj(
+        env.country_pool, env.null_country, ::mts::sdk::PdxRef<::mts::sdk::CCountry>::from_raw(ctrl_h_6c));
     bool ctrl_valid = (ctrl != nullptr && call_vt1_valid(ctrl + s4_ai_rva::kCountryValidIfaceOff) != 0u);
     uint32_t sys18_ctrl_h = 0xFFFFFFFFu;
     uint8_t  sys18_valid  = 0u;
     if (!ctrl_valid) {
-        const uint8_t* const sys18 = resolve_pool_obj<s4_ai_rva::kGalObjHandleOff>(env.gal_pool, env.null_gal, sys18_h);
+        const uint8_t* const sys18 = resolve_galobj_pool_obj(
+            env.gal_pool, env.null_gal, ::mts::sdk::PdxRef<::mts::sdk::CGalacticObject>::from_raw(sys18_h));
         sys18_valid = sys18 ? call_vt1_valid(sys18) : 0u;
         if (sys18_valid != 0u) {
             sys18_ctrl_h = *reinterpret_cast<const uint32_t*>(sys18 + s4_ai_rva::kGalObjCtrlCountryOff);
-            ctrl         = resolve_pool_obj<s4_ai_rva::kCountryHandleOff>(env.country_pool, env.null_country, sys18_ctrl_h);
+            ctrl         = resolve_country_pool_obj(
+                env.country_pool, env.null_country, ::mts::sdk::PdxRef<::mts::sdk::CCountry>::from_raw(sys18_ctrl_h));
             ctrl_valid   = (ctrl != nullptr && call_vt1_valid(ctrl + s4_ai_rva::kCountryValidIfaceOff) != 0u);
         } else {
             ctrl = nullptr;
@@ -1451,7 +1513,8 @@ void safepath_expand_node(
         const int32_t v = static_cast<int32_t>(v_s16);
         if (safepath_get_node_state(sc, v) >= 2u) continue;
 
-        const uint8_t* const sys_v = resolve_pool_obj<s4_ai_rva::kGalObjHandleOff>(gal_pool, null_gal, h);
+        const uint8_t* const sys_v = resolve_galobj_pool_obj(
+            gal_pool, null_gal, ::mts::sdk::PdxRef<::mts::sdk::CGalacticObject>::from_raw(h));
         if (sys_v == sys_u) continue;
         if (eval_enter(v, sys_v) == 0u) continue;
 
@@ -1469,14 +1532,16 @@ void safepath_expand_node(
     if (bp_cnt > 0) {
         const uint32_t* const bp_handles = *reinterpret_cast<const uint32_t* const*>(sys_u + s4_ai_rva::kGalObjBpDataOff);
         for (int32_t bi = 0; bi < bp_cnt; ++bi) {
-            const uint8_t* const src_bp = resolve_pool_obj<s4_ai_rva::kBypassHandleOff>(bp_pool, null_bp, bp_handles[bi]);
+            const uint8_t* const src_bp = resolve_bypass_pool_obj(
+                bp_pool, null_bp, ::mts::sdk::PdxRef<::mts::sdk::CBypass>::from_raw(bp_handles[bi]));
             if (bypass_can_use_cached(src_bp, country, slot, in_ai, ai_epoch) == 0u) continue;
 
             const int32_t conn_cnt = *reinterpret_cast<const int32_t*>(src_bp + s4_ai_rva::kBypassConnCntOff);
             if (conn_cnt <= 0) continue;
             const uint32_t* const conn_handles = *reinterpret_cast<const uint32_t* const*>(src_bp + s4_ai_rva::kBypassConnDataOff);
             for (int32_t ci = 0; ci < conn_cnt; ++ci) {
-                const uint8_t* const dst_bp = resolve_pool_obj<s4_ai_rva::kBypassHandleOff>(bp_pool, null_bp, conn_handles[ci]);
+                const uint8_t* const dst_bp = resolve_bypass_pool_obj(
+                    bp_pool, null_bp, ::mts::sdk::PdxRef<::mts::sdk::CBypass>::from_raw(conn_handles[ci]));
                 if (bypass_can_use_cached(dst_bp, country, slot, in_ai, ai_epoch) == 0u) continue;
 
                 const uint32_t dst_sys_h = *reinterpret_cast<const uint32_t*>(dst_bp + s4_ai_rva::kBypassSystemOff);
@@ -1485,7 +1550,8 @@ void safepath_expand_node(
                 const int32_t v = static_cast<int32_t>(v_s16);
                 if (safepath_get_node_state(sc, v) >= 2u) continue;
 
-                const uint8_t* const sys_v = resolve_pool_obj<s4_ai_rva::kGalObjHandleOff>(gal_pool, null_gal, dst_sys_h);
+                const uint8_t* const sys_v = resolve_galobj_pool_obj(
+                    gal_pool, null_gal, ::mts::sdk::PdxRef<::mts::sdk::CGalacticObject>::from_raw(dst_sys_h));
                 if (sys_v == sys_u) continue;
 
                 if (eval_pass(v, sys_v) == 2u) {
@@ -1522,7 +1588,7 @@ int64_t* __fastcall detour_ai_find_safe_path(
         return g_s4a.orig_ai_find_safe_path(out_cost, src_sys, dst_sys, out_path, ctx);
     }
 
-    const int32_t num_sys = *reinterpret_cast<const int32_t*>(gal_pool + s4_ai_rva::kPoolMaxIdOff) + 1;
+    const int32_t num_sys = read_galobj_pool_max_id(gal_pool) + 1;
     if (num_sys <= 0 || num_sys > kMaxPathNodes) {
         ++ts->safepath_fallbacks;
         return g_s4a.orig_ai_find_safe_path(out_cost, src_sys, dst_sys, out_path, ctx);
@@ -1776,9 +1842,10 @@ inline int64_t calc_fleet_bypass_edge_cost(
         }
     }
 
-    // Exact match to 0x00f8a2f1..0x00f8a34b (starbase cost bonus)
+    // Exact match to 0x00f8a2f1..0x00f8a34b (cosmic storm cost bonus; aliased kStarbasePoolPtr = 0x0335a338)
     const uint32_t sb_h = *reinterpret_cast<const uint32_t*>(sys_v + s4_ai_rva::kGalObjStarbaseHandleOff);
-    const uint8_t* const sb = resolve_pool_obj<s4_ai_rva::kStarbaseHandleOff>(sb_pool, null_sb, sb_h);
+    const uint8_t* const sb = resolve_cosmic_storm_pool_obj(
+        sb_pool, null_sb, ::mts::sdk::PdxRef<::mts::sdk::CCosmicStorm>::from_raw(sb_h));
     if (sb != nullptr) {
         const uint8_t* const iface = sb + s4_ai_rva::kStarbaseValidIfaceOff;
         const auto* const vt = *reinterpret_cast<void* const* const*>(iface);
@@ -1871,7 +1938,8 @@ void fleetpath_expand_node(
             const int32_t v = static_cast<int32_t>(v_s16);
             if (fleetpath_get_node_state(sc, v) >= 2u) continue;
 
-            const uint8_t* const sys_v = resolve_pool_obj<s4_ai_rva::kGalObjHandleOff>(gal_pool, null_gal, h);
+            const uint8_t* const sys_v = resolve_galobj_pool_obj(
+                gal_pool, null_gal, ::mts::sdk::PdxRef<::mts::sdk::CGalacticObject>::from_raw(h));
             if (sys_v == sys_u) continue;
             if (g_s4a.fn_fleet_hyper_allow(sys_u, sys_v, ctx) == 0u) continue;
 
@@ -1891,14 +1959,16 @@ void fleetpath_expand_node(
     if (bp_cnt > 0) {
         const uint32_t* const bp_handles = *reinterpret_cast<const uint32_t* const*>(sys_u + s4_ai_rva::kGalObjBpDataOff);
         for (int32_t bi = 0; bi < bp_cnt; ++bi) {
-            const uint8_t* const src_bp = resolve_pool_obj<s4_ai_rva::kBypassHandleOff>(bp_pool, null_bp, bp_handles[bi]);
+            const uint8_t* const src_bp = resolve_bypass_pool_obj(
+                bp_pool, null_bp, ::mts::sdk::PdxRef<::mts::sdk::CBypass>::from_raw(bp_handles[bi]));
             if (!country_can_use_bypass_fleet(country, src_bp, slot, in_ai, ai_epoch)) continue;
 
             const int32_t conn_cnt = *reinterpret_cast<const int32_t*>(src_bp + s4_ai_rva::kBypassConnCntOff);
             if (conn_cnt <= 0) continue;
             const uint32_t* const conn_handles = *reinterpret_cast<const uint32_t* const*>(src_bp + s4_ai_rva::kBypassConnDataOff);
             for (int32_t ci = 0; ci < conn_cnt; ++ci) {
-                const uint8_t* const dst_bp = resolve_pool_obj<s4_ai_rva::kBypassHandleOff>(bp_pool, null_bp, conn_handles[ci]);
+                const uint8_t* const dst_bp = resolve_bypass_pool_obj(
+                    bp_pool, null_bp, ::mts::sdk::PdxRef<::mts::sdk::CBypass>::from_raw(conn_handles[ci]));
                 if (!country_can_use_bypass_fleet(country, dst_bp, slot, in_ai, ai_epoch)) continue;
 
                 const uint32_t dst_sys_h = *reinterpret_cast<const uint32_t*>(dst_bp + s4_ai_rva::kBypassSystemOff);
@@ -1907,7 +1977,8 @@ void fleetpath_expand_node(
                 const int32_t v = static_cast<int32_t>(v_s16);
                 if (fleetpath_get_node_state(sc, v) >= 2u) continue;
 
-                const uint8_t* const sys_v = resolve_pool_obj<s4_ai_rva::kGalObjHandleOff>(gal_pool, null_gal, dst_sys_h);
+                const uint8_t* const sys_v = resolve_galobj_pool_obj(
+                    gal_pool, null_gal, ::mts::sdk::PdxRef<::mts::sdk::CGalacticObject>::from_raw(dst_sys_h));
                 if (sys_v == sys_u) continue;
 
                 if (eval_pass(v, sys_v) == 2u) {
@@ -1951,7 +2022,7 @@ int64_t* fleet_find_path_impl(
         return orig_fn(out_cost, src_sys, dst_sys, out_list, ctx, extra);
     }
 
-    const int32_t num_sys = *reinterpret_cast<const int32_t*>(gal_pool + s4_ai_rva::kPoolMaxIdOff) + 1;
+    const int32_t num_sys = read_galobj_pool_max_id(gal_pool) + 1;
     if (num_sys <= 0 || num_sys > kMaxPathNodes) {
         ++ts->fleetpath_fallbacks;
         return orig_fn(out_cost, src_sys, dst_sys, out_list, ctx, extra);
@@ -2178,7 +2249,8 @@ int64_t fleet_sort_key_fn(void* item, void* raw_ctx) {
     const uint32_t sys_h = (coord_state == 4)
         ? *reinterpret_cast<const uint32_t*>(f + s4_ai_rva::kFleetSysHandleAltOff)
         : *reinterpret_cast<const uint32_t*>(f + s4_ai_rva::kFleetSysHandleNormOff);
-    const void* const fleet_sys = resolve_pool_obj<s4_ai_rva::kGalObjHandleOff>(ctx->gal_pool, ctx->null_gal, sys_h);
+    const void* const fleet_sys = resolve_galobj_pool_obj(
+        ctx->gal_pool, ctx->null_gal, ::mts::sdk::PdxRef<::mts::sdk::CGalacticObject>::from_raw(sys_h));
 
     const uint32_t h0 = static_cast<uint32_t>((reinterpret_cast<uintptr_t>(fleet_sys) >> 6) * 2654435761u) & FleetSortKeyCtx::kDedupMask;
     for (uint32_t p = 0u; p < 8u; ++p) {
@@ -2219,7 +2291,8 @@ void fleet_sort_range_fast(void** first, void** last, const void* cmp, S4AiThrea
     if (!country_pp || !target) return;
 
     const uint32_t target_h = *reinterpret_cast<const uint32_t*>(target + 0x18);
-    const void* const target_sys = resolve_pool_obj<s4_ai_rva::kGalObjHandleOff>(gal_pool, null_gal, target_h);
+    const void* const target_sys = resolve_galobj_pool_obj(
+        gal_pool, null_gal, ::mts::sdk::PdxRef<::mts::sdk::CGalacticObject>::from_raw(target_h));
 
     const bool do_verify = should_verify_sample(slot);
     std::vector<void*> van_copy;
@@ -4431,6 +4504,30 @@ void append_opt_s4_ai_json(char* buf, size_t buf_cap, size_t* pos) {
         static_cast<unsigned long long>(s.trig_scope_fallbacks),
         static_cast<unsigned long long>(s.verify_checks),
         static_cast<unsigned long long>(s.verify_mismatches));
+}
+
+const uint8_t* s4_ai_test_resolve_galobj(const uint8_t* pool, const uint8_t* null_obj, uint32_t handle) noexcept {
+    return resolve_galobj_pool_obj(pool, null_obj, ::mts::sdk::PdxRef<::mts::sdk::CGalacticObject>::from_raw(handle));
+}
+
+const uint8_t* s4_ai_test_resolve_bypass(const uint8_t* pool, const uint8_t* null_obj, uint32_t handle) noexcept {
+    return resolve_bypass_pool_obj(pool, null_obj, ::mts::sdk::PdxRef<::mts::sdk::CBypass>::from_raw(handle));
+}
+
+const uint8_t* s4_ai_test_resolve_country(const uint8_t* pool, const uint8_t* null_obj, uint32_t handle) noexcept {
+    return resolve_country_pool_obj(pool, null_obj, ::mts::sdk::PdxRef<::mts::sdk::CCountry>::from_raw(handle));
+}
+
+const uint8_t* s4_ai_test_resolve_megastructure(const uint8_t* pool, const uint8_t* null_obj, uint32_t handle) noexcept {
+    return resolve_megastructure_pool_obj(pool, null_obj, ::mts::sdk::PdxRef<::mts::sdk::CMegastructure>::from_raw(handle));
+}
+
+const uint8_t* s4_ai_test_resolve_cosmic_storm(const uint8_t* pool, const uint8_t* null_obj, uint32_t handle) noexcept {
+    return resolve_cosmic_storm_pool_obj(pool, null_obj, ::mts::sdk::PdxRef<::mts::sdk::CCosmicStorm>::from_raw(handle));
+}
+
+int32_t s4_ai_test_read_galobj_max_id(const uint8_t* gal_pool) noexcept {
+    return read_galobj_pool_max_id(gal_pool);
 }
 
 } // namespace mts

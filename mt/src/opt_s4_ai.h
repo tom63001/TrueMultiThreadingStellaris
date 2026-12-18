@@ -154,10 +154,6 @@ inline constexpr size_t   kGameStateSubtickOff     = 0x0008u;
 inline constexpr size_t   kGameStateDateTicksOff   = 0x00c0u;
 inline constexpr size_t   kGameStateDateDaysOff    = 0x00c4u;
 
-inline constexpr size_t   kPoolSlotsOff            = 0x0018u;
-inline constexpr size_t   kPoolCapOff              = 0x0020u;
-inline constexpr size_t   kPoolMaxIdOff            = 0x0024u;
-
 inline constexpr size_t   kWorkerPoolPtrOff        = 0x0000u;
 inline constexpr size_t   kWorkerStateByteOff      = 0x0013u;
 inline constexpr size_t   kWorkerSleepFlagOff      = 0x0015u;
@@ -560,6 +556,14 @@ uint8_t s4_ai_bypass_can_use_eval(
 
 // S4A3: Fleet-pointer key relaxation predicate matching 0x00f81960/0x00f8a220/0x00f8a370/0x00f8a420.
 uint64_t s4_ai_fleet_effective_key(uint8_t variant, const uint64_t ctx_words[4]) noexcept;
+
+// Phase 2D unit-test entry points for typed PdxRefDatabaseView pool resolvers & max_id()
+const uint8_t* s4_ai_test_resolve_galobj(const uint8_t* pool, const uint8_t* null_obj, uint32_t handle) noexcept;
+const uint8_t* s4_ai_test_resolve_bypass(const uint8_t* pool, const uint8_t* null_obj, uint32_t handle) noexcept;
+const uint8_t* s4_ai_test_resolve_country(const uint8_t* pool, const uint8_t* null_obj, uint32_t handle) noexcept;
+const uint8_t* s4_ai_test_resolve_megastructure(const uint8_t* pool, const uint8_t* null_obj, uint32_t handle) noexcept;
+const uint8_t* s4_ai_test_resolve_cosmic_storm(const uint8_t* pool, const uint8_t* null_obj, uint32_t handle) noexcept;
+int32_t        s4_ai_test_read_galobj_max_id(const uint8_t* gal_pool) noexcept;
 
 // Verify-table & stats accessors
 size_t            get_s4_ai_verify_table(const S4AiVerifyEntry** out_entries);
