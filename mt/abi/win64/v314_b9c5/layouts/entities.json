@@ -1,0 +1,324 @@
+{
+  "schema_version": 1,
+  "target_id": "win64_v314_b9c5",
+  "domain": "entities",
+  "records": [
+    {
+      "semantic_id": "stellaris.CGalacticObject",
+      "cpp_name": "CGalacticObject",
+      "status": "verified",
+      "min_readable_size": 12,
+      "alignment": 8,
+      "fields": [
+        {
+          "name": "handle",
+          "semantic_id": "stellaris.CGalacticObject.handle",
+          "offset": 8,
+          "type": "uint32",
+          "access": "read"
+        }
+      ],
+      "provenance": {
+        "method": "static_disassembly_and_unit_parity",
+        "verified_against_target": "win64_v314_b9c5",
+        "summary": "Independently verified 32-bit TPdxReferenceObject<CGalacticObject> self-handle at +0x08 (8) on Stellaris v3.14.1592653 (b9c5) PE64 across SectorHopAllowUnassigned (0x00713a40) and CCountry::UpdateSystemAccessCache (0x0056a270) against kGalObjPoolPtr (0x02c11860, CGalaxyManager+0x0118, token 0x2d84 'galactic_object' at 0x0015ac3a) and kNullGalObjPtr (0x02af1f30)."
+      },
+      "evidence": [
+        {
+          "rva": "0x00713eb5",
+          "symbol": "SectorHopAllowUnassigned neighbor lookup (kGalObjPoolPtr 0x02c11860)",
+          "detail": "0x00713ec2 cmp eax,[rbx+0x20]; 0x00713ed0 mov rdx,[rax+rcx*8+8]; 0x00713ed5 test rdx,rdx; 0x00713eda cmp dword ptr [rdx+8],r8d (uint32 handle at +0x08)"
+        },
+        {
+          "rva": "0x0056a310",
+          "symbol": "CCountry::UpdateSystemAccessCache system loop (kGalObjPoolPtr 0x02c11860)",
+          "detail": "0x0056a33d mov rdi,[rax+rcx*8+8]; 0x0056a347 cmp dword ptr [rdi+8],r8d; 0x0056a34d mov rdi,[0x02af1f30] (kNullGalObjPtr); 0x0056a365 mov r14d,dword ptr [rdi+8]"
+        }
+      ],
+      "consumers": [
+        "opt_v314_daily"
+      ],
+      "consumer_contracts": {
+        "opt_v314_daily": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_galobj_pool_entity": [
+              "handle"
+            ]
+          }
+        }
+      },
+      "candidate_consumers": [
+        "opt_v314_ai",
+        "opt_v314_distmatrix",
+        "opt_v314_pops_trade"
+      ]
+    },
+    {
+      "semantic_id": "stellaris.CShip",
+      "cpp_name": "CShip",
+      "status": "verified",
+      "min_readable_size": 36,
+      "alignment": 8,
+      "fields": [
+        {
+          "name": "handle",
+          "semantic_id": "stellaris.CShip.handle",
+          "offset": 32,
+          "type": "uint32",
+          "access": "read"
+        }
+      ],
+      "provenance": {
+        "method": "static_disassembly_and_unit_parity",
+        "verified_against_target": "win64_v314_b9c5",
+        "summary": "Independently verified 32-bit TPdxReferenceObject<CShip> self-handle at +0x20 (32) — shifted vs v4.6.2 (+0x18) — on Stellaris v3.14.1592653 (b9c5) PE64 across CGameState::DailyUpdate serial ship loop (0x00172920) and CGalaxyManager ship passes (0x0015ed20, 0x00161110) against kShipPoolPtr (0x02c11870, CGalaxyManager+0x0000) and kNullShipPtr (0x02af24c8)."
+      },
+      "evidence": [
+        {
+          "rva": "0x00172920",
+          "symbol": "CGameState::DailyUpdate serial CShip loop (kShipPoolPtr 0x02c11870)",
+          "detail": "0x00172920 mov rdx,[0x02c11870]; 0x0017293c cmp eax,[rdx+0x20]; 0x0017294a mov rbx,[rax+rcx*8+8]; 0x00172954 cmp dword ptr [rbx+0x20],r8d; 0x0017295a mov rbx,[0x02af24c8] (kNullShipPtr)"
+        },
+        {
+          "rva": "0x0015ed20",
+          "symbol": "CGalaxyManager ship iteration loops (0x0015ed20 & 0x00161110, kShipPoolPtr 0x02c11870)",
+          "detail": "0x0015ed4d mov rcx,[rax+rcx*8+8]; 0x0015ed57 cmp dword ptr [rcx+0x20],r8d; 0x0015ed5d mov rcx,[0x02af24c8]; also 0x00161137..0x00161141 cmp dword ptr [rax+0x20],edx"
+        }
+      ],
+      "consumers": [
+        "opt_v314_daily"
+      ],
+      "consumer_contracts": {
+        "opt_v314_daily": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_ship_pool_entity": [
+              "handle"
+            ]
+          }
+        }
+      },
+      "candidate_consumers": []
+    },
+    {
+      "semantic_id": "stellaris.CFleet",
+      "cpp_name": "CFleet",
+      "status": "verified",
+      "min_readable_size": 36,
+      "alignment": 8,
+      "fields": [
+        {
+          "name": "handle",
+          "semantic_id": "stellaris.CFleet.handle",
+          "offset": 32,
+          "type": "uint32",
+          "access": "read"
+        }
+      ],
+      "provenance": {
+        "method": "static_disassembly_and_unit_parity",
+        "verified_against_target": "win64_v314_b9c5",
+        "summary": "Independently verified 32-bit TPdxReferenceObject<CFleet> self-handle at +0x20 (32) — shifted vs v4.6.2 (+0x30) — on Stellaris v3.14.1592653 (b9c5) PE64 across CCountry::UpdateSystemAccessCache (0x0056a3e8), CCountry::CanSeeFleet wrapper (0x00535fe0), and CShip::MicroUpdateSerial (0x00a5f260) against kFleetPoolPtr (0x02c11868, CGalaxyManager+0x0038, token 0x2c01 'fleet' at 0x0015b03d) and kNullFleetPtr (0x02af24e8)."
+      },
+      "evidence": [
+        {
+          "rva": "0x0056a3e8",
+          "symbol": "CCountry::UpdateSystemAccessCache hostile fleet loop (kFleetPoolPtr 0x02c11868)",
+          "detail": "0x0056a407 cmp eax,[r9+0x20]; 0x0056a414 mov rbx,[rbx+rax*8+8]; 0x0056a41e cmp dword ptr [rbx+0x20],ecx; fallback r8=[0x02af24e8]"
+        },
+        {
+          "rva": "0x00a5f260",
+          "symbol": "CShip::MicroUpdateSerial & CanSeeFleet wrapper (0x00a5f260 & 0x00535fe0, kFleetPoolPtr 0x02c11868)",
+          "detail": "0x00a5f275 mov r8d,[rcx+0xa8] (ship->fleet_handle); 0x00a5f292 mov rcx,[rax+rcx*8+8]; 0x00a5f29c cmp dword ptr [rcx+0x20],r8d; 0x00a5f2a2 mov rcx,[0x02af24e8]; also 0x00536017 cmp dword ptr [rdx+0x20],r9d"
+        }
+      ],
+      "consumers": [
+        "opt_v314_daily",
+        "opt_v314_micro"
+      ],
+      "consumer_contracts": {
+        "opt_v314_daily": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_fleet_pool_entity": [
+              "handle"
+            ]
+          }
+        },
+        "opt_v314_micro": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_fleet_pool_entity_micro": [
+              "handle"
+            ]
+          }
+        }
+      },
+      "candidate_consumers": [
+        "opt_v314_fastmath"
+      ]
+    },
+    {
+      "semantic_id": "stellaris.CCountry",
+      "cpp_name": "CCountry",
+      "status": "verified",
+      "min_readable_size": 20,
+      "alignment": 8,
+      "fields": [
+        {
+          "name": "handle",
+          "semantic_id": "stellaris.CCountry.handle",
+          "offset": 16,
+          "type": "uint32",
+          "access": "read"
+        }
+      ],
+      "provenance": {
+        "method": "static_disassembly_and_unit_parity",
+        "verified_against_target": "win64_v314_b9c5",
+        "summary": "Independently verified 32-bit TPdxReferenceObject<CCountry> self-handle at +0x10 (16) — shifted vs v4.6.2 (+0x20) — on Stellaris v3.14.1592653 (b9c5) PE64 across CCountry::UpdateSystemAccessCache (0x0056a4d7) and CCountry::CanSeeFleet (0x00536030) against kCountryPoolPtr (0x02c11880, CGalaxyManager+0x00a8, token 0x2c31 'country' at 0x0015ad63) and kNullCountryPtr (0x02af1f48)."
+      },
+      "evidence": [
+        {
+          "rva": "0x0056a4d7",
+          "symbol": "CCountry::UpdateSystemAccessCache fleet-owner lookup (kCountryPoolPtr 0x02c11880)",
+          "detail": "0x0056a4d7 mov rdx,[0x02c11880]; 0x0056a4e3 mov r8d,[rbx+0x318]; 0x0056a500 mov rcx,[rax+rcx*8+8]; 0x0056a50a cmp dword ptr [rcx+0x10],r8d; 0x0056a510 mov rcx,[0x02af1f48]"
+        },
+        {
+          "rva": "0x0053606e",
+          "symbol": "CCountry::CanSeeFleet self & owner handle comparison (kCountryPoolPtr 0x02c11880)",
+          "detail": "0x00536074 cmp edx,dword ptr [rsi+0x10] (this->handle at +0x10); 0x0053609f mov rbx,[rax+rcx*8+8]; 0x005360a9 cmp dword ptr [rbx+0x10],edx; 0x005360ae mov rbx,[0x02af1f48]"
+        }
+      ],
+      "consumers": [
+        "opt_v314_daily"
+      ],
+      "consumer_contracts": {
+        "opt_v314_daily": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_country_pool_entity": [
+              "handle"
+            ]
+          }
+        }
+      },
+      "candidate_consumers": [
+        "opt_v314_ai",
+        "opt_v314_pops_trade"
+      ]
+    },
+    {
+      "semantic_id": "stellaris.CCosmicStorm",
+      "cpp_name": "CCosmicStorm",
+      "status": "verified",
+      "min_readable_size": 20,
+      "alignment": 8,
+      "fields": [
+        {
+          "name": "handle",
+          "semantic_id": "stellaris.CCosmicStorm.handle",
+          "offset": 16,
+          "type": "uint32",
+          "access": "read"
+        }
+      ],
+      "provenance": {
+        "method": "static_disassembly_and_unit_parity",
+        "verified_against_target": "win64_v314_b9c5",
+        "summary": "Independently verified 32-bit TPdxReferenceObject<CCosmicStorm> self-handle at +0x10 (16) — shifted vs v4.6.2 (+0x20) — on Stellaris v3.14.1592653 (b9c5) PE64 against pool 0x02c11850 (CGalaxyManager+0x0c30, constructed at 0x00b46910, serialized under persistence token 0x41b1 'storms' at 0x0015c055) and sentinel 0x02af3308 across CCountry::UpdateSystemAccessCache bit-4 check (0x0056a62e) and CGalaxyManager storm iteration (0x0015f4e0)."
+      },
+      "evidence": [
+        {
+          "rva": "0x0056a62e",
+          "symbol": "CCountry::UpdateSystemAccessCache cosmic-storm bit-4 check (pool 0x02c11850)",
+          "detail": "0x0056a62e mov rdx,[0x02c11850]; 0x0056a63a mov r8d,[rdi+0x9d8] (sys->cosmic_storm_handle); 0x0056a657 mov rbx,[rax+rcx*8+8]; 0x0056a661 cmp dword ptr [rbx+0x10],r8d; 0x0056a667 mov rbx,[0x02af3308]"
+        },
+        {
+          "rva": "0x0015f4e0",
+          "symbol": "CGalaxyManager storm iteration & WriteMembers (pool 0x02c11850, CGalaxyManager+0x0c30)",
+          "detail": "0x0015f50e mov r10,[rcx+rdx*8+8]; 0x0015f518 cmp dword ptr [r10+0x10],eax; CGalaxyManager::WriteMembers 0x0015c055 serializes [mgr+0x0c30] (0x006bb390 -> 0x00b46910 -> 0x02c11850) under token 0x41b1 'storms' (distinct from 'starbase_mgr' at mgr+0x0150)"
+        }
+      ],
+      "consumers": [
+        "opt_v314_daily"
+      ],
+      "consumer_contracts": {
+        "opt_v314_daily": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_cosmic_storm_pool_entity": [
+              "handle"
+            ]
+          }
+        }
+      },
+      "candidate_consumers": [
+        "opt_v314_ai"
+      ],
+      "exclusions_note": "opt_v314_daily.h and opt_v314_ai.h historically aliased pool 0x02c11850 / sentinel 0x02af3308 as kStarbasePoolPtr / kNullStarbasePtr; v3.14 persistence token audit (0x0015c055 token 0x41b1 'storms' vs 0x0015ac4b token 0x3cad 'starbase_mgr') proves 0x02c11850 is TPdxRefDatabase<CCosmicStorm, 8u>."
+    },
+    {
+      "semantic_id": "stellaris.CShipDesign",
+      "cpp_name": "CShipDesign",
+      "status": "verified",
+      "min_readable_size": 20,
+      "alignment": 8,
+      "fields": [
+        {
+          "name": "handle",
+          "semantic_id": "stellaris.CShipDesign.handle",
+          "offset": 16,
+          "type": "uint32",
+          "access": "read"
+        }
+      ],
+      "provenance": {
+        "method": "static_disassembly_and_unit_parity",
+        "verified_against_target": "win64_v314_b9c5",
+        "summary": "Independently verified 32-bit TPdxReferenceObject<CShipDesign> self-handle at +0x10 (16) on Stellaris v3.14.1592653 (b9c5) PE64 across CShip::MoveTowardsFormationPosition (0x00a5ecca) and CFleetMoveManager::MicroUpdate Stage 4 worker (0x00b4f98d) against kShipDesignPoolPtr (0x02c11898, CGalaxyManager+0x05f8, token 0x2c1a 'ship_design' at 0x0015b744) and kNullShipDesignPtr (0x02af23a0)."
+      },
+      "evidence": [
+        {
+          "rva": "0x00a5ecca",
+          "symbol": "CShip::MoveTowardsFormationPosition design lookup (kShipDesignPoolPtr 0x02c11898)",
+          "detail": "0x00a5ecca mov rdx,[0x02c11898]; 0x00a5ecd6 mov r8d,[r14+0x4c] (ship->design_handle); 0x00a5ecf0 mov r9,[rax+rcx*8+8]; 0x00a5ecfa cmp dword ptr [r9+0x10],r8d; 0x00a5ed00 mov r9,[0x02af23a0] (kNullShipDesignPtr)"
+        },
+        {
+          "rva": "0x00b4f98d",
+          "symbol": "CFleetMoveManager::MicroUpdate Stage 4 ship kinematics worker (kShipDesignPoolPtr 0x02c11898)",
+          "detail": "0x00b4f98d mov rdx,[0x02c11898]; 0x00b4f999 mov r8d,[rbx+0x4c]; 0x00b4f9b3 mov rax,[rax+rcx*8+8]; 0x00b4f9bd cmp dword ptr [rax+0x10],r8d; 0x00b4f9c3 mov rax,[0x02af23a0]"
+        }
+      ],
+      "consumers": [
+        "opt_v314_micro"
+      ],
+      "consumer_contracts": {
+        "opt_v314_micro": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_ship_design_pool_entity_micro": [
+              "handle"
+            ]
+          }
+        }
+      },
+      "candidate_consumers": []
+    }
+  ]
+}

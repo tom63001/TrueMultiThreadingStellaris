@@ -137,10 +137,6 @@ inline constexpr uint32_t kScopeVecVtable           = 0x01e87bc0u;
 inline constexpr uint32_t kScopeMapVtable           = 0x01e87b28u;
 
 // --- Verified v3.14 Struct Field Offsets ---
-inline constexpr size_t   kPoolSlotsOff             = 0x18u;
-inline constexpr size_t   kPoolCapOff               = 0x20u;
-inline constexpr size_t   kPoolMaxIdOff             = 0x24u;
-
 inline constexpr size_t   kGameStateActGalDataOff   = 0x538u;
 inline constexpr size_t   kGameStateActGalCountOff  = 0x544u;
 inline constexpr size_t   kGameStateGalaxyPtrOff    = 0x838u;
@@ -328,6 +324,22 @@ struct DailyV314StatsSnapshot {
 };
 
 DailyV314StatsSnapshot get_v314_daily_stats() noexcept;
+
+// Phase 2D-2 unit-test entry points for typed win64_v314_b9c5 PdxRefDatabaseView resolvers & run_live_sector_bfs
+void* v314_daily_test_resolve_galobj(const uint8_t* pool, void* null_obj, uint32_t handle) noexcept;
+void* v314_daily_test_resolve_ship(const uint8_t* pool, void* null_obj, uint32_t handle) noexcept;
+void* v314_daily_test_resolve_fleet(const uint8_t* pool, void* null_obj, uint32_t handle) noexcept;
+void* v314_daily_test_resolve_country(const uint8_t* pool, void* null_obj, uint32_t handle) noexcept;
+void* v314_daily_test_resolve_cosmic_storm(const uint8_t* pool, void* null_obj, uint32_t handle) noexcept;
+uint16_t v314_daily_test_invoke_live_sector_bfs(
+    uintptr_t       mock_exe_base,
+    void*           src,
+    void*           dst,
+    uint16_t*       out_err,
+    const uint32_t* p_country_id,
+    void* const*    pp_sector,
+    const uint16_t* p_max_jumps,
+    bool            allow_unassigned) noexcept;
 
 // ============================================================================
 // Exact Required Module Entry Points (namespace mts::v314)

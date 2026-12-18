@@ -10,6 +10,9 @@
 #include <mutex>
 #include <vector>
 
+#include "mts_sdk/ref_database_view.h"
+#include "win64_v314_b9c5/layouts.g.h"
+
 namespace mts::v314 {
 
 namespace {
@@ -326,25 +329,30 @@ static void record_micro_mismatch(const char* tag) noexcept {
     }
 }
 
-static inline void* resolve_pool_entity_micro(
-    uintptr_t pool_global_addr,
-    uintptr_t null_sentinel_addr,
-    uint32_t  handle,
-    size_t    entity_handle_off) noexcept
+using V314MicroRefDbHeaderLayout = ::mts::sdk::gen::win64_v314_b9c5::CPdxRefDatabaseHeaderLayout;
+using V314MicroRefDbSlotLayout   = ::mts::sdk::gen::win64_v314_b9c5::CPdxRefDatabaseSlotLayout;
+
+using V314MicroFleetRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
+    V314MicroRefDbHeaderLayout, V314MicroRefDbSlotLayout, ::mts::sdk::gen::win64_v314_b9c5::CFleetLayout>;
+using V314MicroShipDesignRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
+    V314MicroRefDbHeaderLayout, V314MicroRefDbSlotLayout, ::mts::sdk::gen::win64_v314_b9c5::CShipDesignLayout>;
+
+static __forceinline void* resolve_fleet_pool_entity_micro(
+    const void*                             pool,
+    void*                                   null_obj,
+    ::mts::sdk::PdxRef<::mts::sdk::CFleet>  handle) noexcept
 {
-    const uint8_t* pool = *reinterpret_cast<const uint8_t* const*>(pool_global_addr);
-    if (pool) {
-        const uint32_t idx = handle & 0xFFFFFFu;
-        const uint32_t cap = *reinterpret_cast<const uint32_t*>(pool + micro_rva::kPoolCapOff);
-        if (idx < cap) {
-            const uint8_t* slots = *reinterpret_cast<const uint8_t* const*>(pool + micro_rva::kPoolSlotsOff);
-            void* obj = *reinterpret_cast<void* const*>(slots + static_cast<size_t>(idx) * 16u + 8u);
-            if (obj && *reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(obj) + entity_handle_off) == handle) {
-                return obj;
-            }
-        }
-    }
-    return *reinterpret_cast<void* const*>(null_sentinel_addr);
+    return ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CFleet, V314MicroFleetRefDbLayout>::from_raw(pool)
+        .resolve_or_null_object(handle, null_obj);
+}
+
+static __forceinline void* resolve_ship_design_pool_entity_micro(
+    const void*                                  pool,
+    void*                                        null_obj,
+    ::mts::sdk::PdxRef<::mts::sdk::CShipDesign>  handle) noexcept
+{
+    return ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CShipDesign, V314MicroShipDesignRefDbLayout>::from_raw(pool)
+        .resolve_or_null_object(handle, null_obj);
 }
 
 static inline bool call_vfn_bool_micro(void* sub_obj, size_t vtable_byte_off) noexcept {
@@ -387,9 +395,10 @@ static void __fastcall detour_ship_micro_update_serial(void* ship) {
 
     // Resolve fleet ONCE (vanilla 0x00a5f260 resolved [ship + 0xa8] TWICE in a row!)
     const uint32_t flt_h = *reinterpret_cast<const uint32_t*>(sb + micro_rva::kShipFleetHandleOff);
-    void*          fleet = resolve_pool_entity_micro(base + micro_rva::kFleetPoolPtr,
-                                                     base + micro_rva::kNullFleetPtr,
-                                                     flt_h, micro_rva::kFleetHandleOff);
+    const uint8_t* const flt_pool = *reinterpret_cast<const uint8_t* const*>(base + micro_rva::kFleetPoolPtr);
+    void* const          null_flt = *reinterpret_cast<void* const*>(base + micro_rva::kNullFleetPtr);
+    void*                fleet    = resolve_fleet_pool_entity_micro(
+        flt_pool, null_flt, ::mts::sdk::PdxRef<::mts::sdk::CFleet>::from_raw(flt_h));
     auto* fb = static_cast<uint8_t*>(fleet);
 
     if (!call_vfn_bool_micro(fb + 0x08u, 0x20u)) return;
@@ -480,10 +489,11 @@ static bool try_move_towards_formation_snap_fast(
         return true;
     }
 
-    const uint32_t des_h  = *reinterpret_cast<const uint32_t*>(sb + micro_rva::kShipDesignHandleOff);
-    void*          design = resolve_pool_entity_micro(base + micro_rva::kShipDesignPoolPtr,
-                                                      base + micro_rva::kNullShipDesignPtr,
-                                                      des_h, micro_rva::kShipDesignHandleFieldOff);
+    const uint32_t des_h = *reinterpret_cast<const uint32_t*>(sb + micro_rva::kShipDesignHandleOff);
+    const uint8_t* const design_pool = *reinterpret_cast<const uint8_t* const*>(base + micro_rva::kShipDesignPoolPtr);
+    void* const          null_design = *reinterpret_cast<void* const*>(base + micro_rva::kNullShipDesignPtr);
+    void*                design      = resolve_ship_design_pool_entity_micro(
+        design_pool, null_design, ::mts::sdk::PdxRef<::mts::sdk::CShipDesign>::from_raw(des_h));
     const uint8_t* max_turn_ptr = static_cast<const uint8_t*>(design) + micro_rva::kShipDesignMaxTurnOff;
 
     int64_t step = 0;
@@ -629,15 +639,16 @@ struct S4M1Stage12Ctx {
 };
 
 static void s4m1_stage1_worker(uint32_t /*worker_id*/, uint32_t beg, uint32_t end, void* raw_ctx) noexcept {
-    auto*           ctx        = static_cast<S4M1Stage12Ctx*>(raw_ctx);
-    const uintptr_t base       = g_micro.exe_base;
-    const uintptr_t flt_pool   = base + micro_rva::kFleetPoolPtr;
-    const uintptr_t null_flt   = base + micro_rva::kNullFleetPtr;
-    auto            stage1_fn  = reinterpret_cast<FleetMoveStageFn>(base + micro_rva::kFleetMoveStage1Body);
+    auto*                ctx      = static_cast<S4M1Stage12Ctx*>(raw_ctx);
+    const uintptr_t      base     = g_micro.exe_base;
+    const uint8_t* const flt_pool = *reinterpret_cast<const uint8_t* const*>(base + micro_rva::kFleetPoolPtr);
+    void* const          null_flt = *reinterpret_cast<void* const*>(base + micro_rva::kNullFleetPtr);
+    auto                 stage1_fn = reinterpret_cast<FleetMoveStageFn>(base + micro_rva::kFleetMoveStage1Body);
 
     for (uint32_t i = beg; i < end; ++i) {
         set_debug_thread_loop_index(static_cast<int32_t>(i));
-        void* flt = resolve_pool_entity_micro(flt_pool, null_flt, ctx->fleet_handles[i], micro_rva::kFleetHandleOff);
+        void* flt = resolve_fleet_pool_entity_micro(
+            flt_pool, null_flt, ::mts::sdk::PdxRef<::mts::sdk::CFleet>::from_raw(ctx->fleet_handles[i]));
         void* fm  = static_cast<uint8_t*>(flt) + micro_rva::kFleetMoveSubObjOff;
         ctx->fleet_moves[i] = fm;
         stage1_fn(fm);
@@ -684,17 +695,19 @@ static bool can_stationary_zero_write_skip_ship(const uint8_t* sb, uintptr_t bas
     }
 
     // 3. Must NOT be in combat movement mode
-    const uint32_t des_h  = *reinterpret_cast<const uint32_t*>(sb + micro_rva::kShipDesignHandleOff);
-    void*          design = resolve_pool_entity_micro(base + micro_rva::kShipDesignPoolPtr,
-                                                      base + micro_rva::kNullShipDesignPtr,
-                                                      des_h, micro_rva::kShipDesignHandleFieldOff);
+    const uint32_t des_h = *reinterpret_cast<const uint32_t*>(sb + micro_rva::kShipDesignHandleOff);
+    const uint8_t* const design_pool = *reinterpret_cast<const uint8_t* const*>(base + micro_rva::kShipDesignPoolPtr);
+    void* const          null_design = *reinterpret_cast<void* const*>(base + micro_rva::kNullShipDesignPtr);
+    void*                design      = resolve_ship_design_pool_entity_micro(
+        design_pool, null_design, ::mts::sdk::PdxRef<::mts::sdk::CShipDesign>::from_raw(des_h));
     const uint8_t* size_sub = *reinterpret_cast<const uint8_t* const*>(
         static_cast<const uint8_t*>(design) + micro_rva::kShipDesignSizeSubPtrOff);
     if (size_sub[micro_rva::kShipSizeImmobileByteOff] == 0) {
         const uint32_t flt_h = *reinterpret_cast<const uint32_t*>(sb + micro_rva::kShipFleetHandleOff);
-        void*          flt   = resolve_pool_entity_micro(base + micro_rva::kFleetPoolPtr,
-                                                         base + micro_rva::kNullFleetPtr,
-                                                         flt_h, micro_rva::kFleetHandleOff);
+        const uint8_t* const flt_pool = *reinterpret_cast<const uint8_t* const*>(base + micro_rva::kFleetPoolPtr);
+        void* const          null_flt = *reinterpret_cast<void* const*>(base + micro_rva::kNullFleetPtr);
+        void*                flt      = resolve_fleet_pool_entity_micro(
+            flt_pool, null_flt, ::mts::sdk::PdxRef<::mts::sdk::CFleet>::from_raw(flt_h));
         const auto*    fb    = static_cast<const uint8_t*>(flt);
         const uint8_t* cptr  = *reinterpret_cast<const uint8_t* const*>(fb + micro_rva::kFleetCombatPtrOff);
         if (cptr &&
@@ -734,6 +747,11 @@ static void s4m1_stage4_worker(uint32_t worker_id, uint32_t beg, uint32_t end, v
         ? &detour_ship_move_towards_formation
         : reinterpret_cast<ShipMoveTowardsFormFn>(base + micro_rva::kShipMoveTowardsFormation);
 
+    const uint8_t* const design_pool = *reinterpret_cast<const uint8_t* const*>(base + micro_rva::kShipDesignPoolPtr);
+    void* const          null_design = *reinterpret_cast<void* const*>(base + micro_rva::kNullShipDesignPtr);
+    const uint8_t* const flt_pool    = *reinterpret_cast<const uint8_t* const*>(base + micro_rva::kFleetPoolPtr);
+    void* const          null_flt    = *reinterpret_cast<void* const*>(base + micro_rva::kNullFleetPtr);
+
     uint64_t skipped = 0;
     for (uint32_t i = beg; i < end; ++i) {
         if (i + 2 < end) {
@@ -760,16 +778,14 @@ static void s4m1_stage4_worker(uint32_t worker_id, uint32_t beg, uint32_t end, v
             if (((sflags >> 5) & 1u) == 0 && ((sflags >> 8) & 1u) == 0) {
                 bool use_combat_move = false;
                 const uint32_t des_h  = *reinterpret_cast<const uint32_t*>(sb + micro_rva::kShipDesignHandleOff);
-                void*          design = resolve_pool_entity_micro(base + micro_rva::kShipDesignPoolPtr,
-                                                                  base + micro_rva::kNullShipDesignPtr,
-                                                                  des_h, micro_rva::kShipDesignHandleFieldOff);
+                void*          design = resolve_ship_design_pool_entity_micro(
+                    design_pool, null_design, ::mts::sdk::PdxRef<::mts::sdk::CShipDesign>::from_raw(des_h));
                 const uint8_t* size_sub = *reinterpret_cast<const uint8_t* const*>(
                     static_cast<const uint8_t*>(design) + micro_rva::kShipDesignSizeSubPtrOff);
                 if (size_sub[micro_rva::kShipSizeImmobileByteOff] == 0) {
                     const uint32_t flt_h = *reinterpret_cast<const uint32_t*>(sb + micro_rva::kShipFleetHandleOff);
-                    void*          flt   = resolve_pool_entity_micro(base + micro_rva::kFleetPoolPtr,
-                                                                     base + micro_rva::kNullFleetPtr,
-                                                                     flt_h, micro_rva::kFleetHandleOff);
+                    void*          flt   = resolve_fleet_pool_entity_micro(
+                        flt_pool, null_flt, ::mts::sdk::PdxRef<::mts::sdk::CFleet>::from_raw(flt_h));
                     const auto*    fb    = static_cast<const uint8_t*>(flt);
                     const uint8_t* cptr  = *reinterpret_cast<const uint8_t* const*>(fb + micro_rva::kFleetCombatPtrOff);
                     if (cptr &&
@@ -1024,12 +1040,13 @@ static void __fastcall detour_ship_aura_mgr_micro_update(uint32_t arg) {
 
     uint64_t empty_skipped = 0;
     if (flt_cnt > 0) {
-        const uint32_t* flt_handles = *reinterpret_cast<const uint32_t* const*>(gs + micro_rva::kGameStateActFleetsData);
-        const uintptr_t flt_pool    = base + micro_rva::kFleetPoolPtr;
-        const uintptr_t null_flt    = base + micro_rva::kNullFleetPtr;
+        const uint32_t*      flt_handles = *reinterpret_cast<const uint32_t* const*>(gs + micro_rva::kGameStateActFleetsData);
+        const uint8_t* const flt_pool    = *reinterpret_cast<const uint8_t* const*>(base + micro_rva::kFleetPoolPtr);
+        void* const          null_flt    = *reinterpret_cast<void* const*>(base + micro_rva::kNullFleetPtr);
 
         for (int32_t i = 0; i < flt_cnt; ++i) {
-            void* flt = resolve_pool_entity_micro(flt_pool, null_flt, flt_handles[i], micro_rva::kFleetHandleOff);
+            void* flt = resolve_fleet_pool_entity_micro(
+                flt_pool, null_flt, ::mts::sdk::PdxRef<::mts::sdk::CFleet>::from_raw(flt_handles[i]));
             auto* fb  = static_cast<uint8_t*>(flt);
             if (!call_vfn_bool_micro(fb + 0x08u, 0x20u)) continue;
             // 0x00b3d4b0 exits when fleet->ship_count_0x234 <= 0
@@ -1467,6 +1484,15 @@ void append_opt_micro_json(char* buf, size_t buf_cap, size_t* pos) {
         static_cast<unsigned long long>(s.s4m6_full_hangar_zero_write),
         static_cast<unsigned long long>(s.verify_checks),
         static_cast<unsigned long long>(s.verify_mismatches));
+}
+
+void* v314_micro_test_resolve_fleet(const uint8_t* pool, void* null_obj, uint32_t handle) noexcept {
+    return resolve_fleet_pool_entity_micro(pool, null_obj, ::mts::sdk::PdxRef<::mts::sdk::CFleet>::from_raw(handle));
+}
+
+void* v314_micro_test_resolve_ship_design(const uint8_t* pool, void* null_obj, uint32_t handle) noexcept {
+    return resolve_ship_design_pool_entity_micro(
+        pool, null_obj, ::mts::sdk::PdxRef<::mts::sdk::CShipDesign>::from_raw(handle));
 }
 
 } // namespace mts::v314

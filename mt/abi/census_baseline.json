@@ -9224,6 +9224,252 @@
       ],
       "function": "hk_ShipGraphicsTransform",
       "reason": "Phase 2D-1b entity-pool hoisted/sparse caller migration (hk_ShipGraphicsTransform)"
+    },
+    {
+      "access": "defs",
+      "file": "mt/src/v314/opt_v314_daily.h",
+      "forbid_patterns": [
+        "\\bkPool(?:Slots|Cap|MaxId)Off\\b"
+      ],
+      "reason": "Phase 2D-2 Win64 v3.14 header kPoolSlotsOff/kPoolCapOff/kPoolMaxIdOff elimination"
+    },
+    {
+      "access": "defs",
+      "file": "mt/src/v314/opt_v314_micro.h",
+      "forbid_patterns": [
+        "\\bkPool(?:Slots|Cap|MaxId)Off\\b"
+      ],
+      "reason": "Phase 2D-2 Win64 v3.14 header kPoolSlotsOff/kPoolCapOff elimination"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/v314/opt_v314_daily.cpp",
+      "forbid_all_raw_offsets": true,
+      "function": "resolve_galobj_pool_entity",
+      "reason": "Phase 2D-2 typed Win64 v3.14 entity-pool helper migration (resolve_galobj_pool_entity)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/v314/opt_v314_daily.cpp",
+      "forbid_all_raw_offsets": true,
+      "function": "resolve_ship_pool_entity",
+      "reason": "Phase 2D-2 typed Win64 v3.14 entity-pool helper migration (resolve_ship_pool_entity)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/v314/opt_v314_daily.cpp",
+      "forbid_all_raw_offsets": true,
+      "function": "resolve_fleet_pool_entity",
+      "reason": "Phase 2D-2 typed Win64 v3.14 entity-pool helper migration (resolve_fleet_pool_entity)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/v314/opt_v314_daily.cpp",
+      "forbid_all_raw_offsets": true,
+      "function": "resolve_country_pool_entity",
+      "reason": "Phase 2D-2 typed Win64 v3.14 entity-pool helper migration (resolve_country_pool_entity)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/v314/opt_v314_daily.cpp",
+      "forbid_all_raw_offsets": true,
+      "function": "resolve_cosmic_storm_pool_entity",
+      "reason": "Phase 2D-2 typed Win64 v3.14 entity-pool helper migration (resolve_cosmic_storm_pool_entity)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/v314/opt_v314_daily.cpp",
+      "forbid_all_raw_offsets": true,
+      "function": "v314_daily_test_resolve_galobj",
+      "reason": "Phase 2D-2 Win64 v3.14 test entrypoint raw-offset prohibition (v314_daily_test_resolve_galobj)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/v314/opt_v314_daily.cpp",
+      "forbid_all_raw_offsets": true,
+      "function": "v314_daily_test_resolve_ship",
+      "reason": "Phase 2D-2 Win64 v3.14 test entrypoint raw-offset prohibition (v314_daily_test_resolve_ship)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/v314/opt_v314_daily.cpp",
+      "forbid_all_raw_offsets": true,
+      "function": "v314_daily_test_resolve_fleet",
+      "reason": "Phase 2D-2 Win64 v3.14 test entrypoint raw-offset prohibition (v314_daily_test_resolve_fleet)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/v314/opt_v314_daily.cpp",
+      "forbid_all_raw_offsets": true,
+      "function": "v314_daily_test_resolve_country",
+      "reason": "Phase 2D-2 Win64 v3.14 test entrypoint raw-offset prohibition (v314_daily_test_resolve_country)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/v314/opt_v314_daily.cpp",
+      "forbid_all_raw_offsets": true,
+      "function": "v314_daily_test_resolve_cosmic_storm",
+      "reason": "Phase 2D-2 Win64 v3.14 test entrypoint raw-offset prohibition (v314_daily_test_resolve_cosmic_storm)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/v314/opt_v314_daily.cpp",
+      "forbid_all_raw_offsets": true,
+      "function": "v314_daily_test_invoke_live_sector_bfs",
+      "reason": "Phase 2D-2 Win64 v3.14 test entrypoint raw-offset prohibition (v314_daily_test_invoke_live_sector_bfs)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/v314/opt_v314_daily.cpp",
+      "forbid_patterns": [
+        "\\bkPool(?:Slots|Cap|MaxId)Off\\b",
+        "\\bgal_pool\\b",
+        "\\bresolve_pool_entity\\b"
+      ],
+      "forbid_raw_offsets": [
+        24,
+        36
+      ],
+      "function": "run_live_sector_bfs",
+      "reason": "Phase 2D-2 Win64 v3.14 run_live_sector_bfs capacity/max_id & CGalacticObject pool lookup migration"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/v314/opt_v314_daily.cpp",
+      "forbid_patterns": [
+        "\\bkPool(?:Slots|Cap|MaxId)Off\\b",
+        "\\bship_pool\\b",
+        "\\bresolve_pool_entity\\b"
+      ],
+      "function": "detour_ship_daily_post_loop_flush",
+      "reason": "Phase 2D-2 Win64 v3.14 entity-pool caller migration (detour_ship_daily_post_loop_flush)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/v314/opt_v314_daily.cpp",
+      "forbid_patterns": [
+        "\\bkPool(?:Slots|Cap|MaxId)Off\\b",
+        "\\b(?:gal|fleet|country|storm|sb)_pool\\b",
+        "\\bresolve_pool_entity\\b"
+      ],
+      "function": "run_country_update_sys_access",
+      "reason": "Phase 2D-2 Win64 v3.14 entity-pool caller migration (run_country_update_sys_access)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/v314/opt_v314_daily.cpp",
+      "forbid_patterns": [
+        "\\bkPool(?:Slots|Cap|MaxId)Off\\b",
+        "\\bcountry_pool\\b",
+        "\\bresolve_pool_entity\\b"
+      ],
+      "function": "run_country_can_see_fleet_fast",
+      "reason": "Phase 2D-2 Win64 v3.14 entity-pool caller migration (run_country_can_see_fleet_fast)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/v314/opt_v314_daily.cpp",
+      "forbid_patterns": [
+        "\\bkPool(?:Slots|Cap|MaxId)Off\\b",
+        "\\bship_pool\\b",
+        "\\bresolve_pool_entity\\b"
+      ],
+      "function": "detour_fleet_update_ship_stats",
+      "reason": "Phase 2D-2 Win64 v3.14 entity-pool caller migration (detour_fleet_update_ship_stats)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/v314/opt_v314_micro.cpp",
+      "forbid_all_raw_offsets": true,
+      "function": "resolve_fleet_pool_entity_micro",
+      "reason": "Phase 2D-2 typed Win64 v3.14 entity-pool helper migration (resolve_fleet_pool_entity_micro)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/v314/opt_v314_micro.cpp",
+      "forbid_all_raw_offsets": true,
+      "function": "resolve_ship_design_pool_entity_micro",
+      "reason": "Phase 2D-2 typed Win64 v3.14 entity-pool helper migration (resolve_ship_design_pool_entity_micro)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/v314/opt_v314_micro.cpp",
+      "forbid_all_raw_offsets": true,
+      "function": "v314_micro_test_resolve_fleet",
+      "reason": "Phase 2D-2 Win64 v3.14 test entrypoint raw-offset prohibition (v314_micro_test_resolve_fleet)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/v314/opt_v314_micro.cpp",
+      "forbid_all_raw_offsets": true,
+      "function": "v314_micro_test_resolve_ship_design",
+      "reason": "Phase 2D-2 Win64 v3.14 test entrypoint raw-offset prohibition (v314_micro_test_resolve_ship_design)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/v314/opt_v314_micro.cpp",
+      "forbid_patterns": [
+        "\\bkPool(?:Slots|Cap|MaxId)Off\\b",
+        "\\bflt_pool\\b",
+        "\\bresolve_pool_entity_micro\\b"
+      ],
+      "function": "detour_ship_micro_update_serial",
+      "reason": "Phase 2D-2 Win64 v3.14 entity-pool caller migration (detour_ship_micro_update_serial)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/v314/opt_v314_micro.cpp",
+      "forbid_patterns": [
+        "\\bkPool(?:Slots|Cap|MaxId)Off\\b",
+        "\\bdesign_pool\\b",
+        "\\bresolve_pool_entity_micro\\b"
+      ],
+      "function": "try_move_towards_formation_snap_fast",
+      "reason": "Phase 2D-2 Win64 v3.14 entity-pool caller migration (try_move_towards_formation_snap_fast)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/v314/opt_v314_micro.cpp",
+      "forbid_patterns": [
+        "\\bkPool(?:Slots|Cap|MaxId)Off\\b",
+        "\\bflt_pool\\b",
+        "\\bresolve_pool_entity_micro\\b"
+      ],
+      "function": "s4m1_stage1_worker",
+      "reason": "Phase 2D-2 Win64 v3.14 entity-pool caller migration (s4m1_stage1_worker)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/v314/opt_v314_micro.cpp",
+      "forbid_patterns": [
+        "\\bkPool(?:Slots|Cap|MaxId)Off\\b",
+        "\\b(?:design|flt)_pool\\b",
+        "\\bresolve_pool_entity_micro\\b"
+      ],
+      "function": "can_stationary_zero_write_skip_ship",
+      "reason": "Phase 2D-2 Win64 v3.14 entity-pool caller migration (can_stationary_zero_write_skip_ship)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/v314/opt_v314_micro.cpp",
+      "forbid_patterns": [
+        "\\bkPool(?:Slots|Cap|MaxId)Off\\b",
+        "\\b(?:design|flt)_pool\\b",
+        "\\bresolve_pool_entity_micro\\b"
+      ],
+      "function": "s4m1_stage4_worker",
+      "reason": "Phase 2D-2 Win64 v3.14 entity-pool caller migration (s4m1_stage4_worker)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/v314/opt_v314_micro.cpp",
+      "forbid_patterns": [
+        "\\bkPool(?:Slots|Cap|MaxId)Off\\b",
+        "\\bflt_pool\\b",
+        "\\bresolve_pool_entity_micro\\b"
+      ],
+      "function": "detour_ship_aura_mgr_micro_update",
+      "reason": "Phase 2D-2 Win64 v3.14 entity-pool caller migration (detour_ship_aura_mgr_micro_update)"
     }
   ],
   "files": {

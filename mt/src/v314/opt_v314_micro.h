@@ -88,9 +88,6 @@ inline constexpr uint32_t kShipDesignPoolPtr        = 0x02c11898u;
 inline constexpr uint32_t kNullShipDesignPtr        = 0x02af23a0u;
 
 // --- Verified v3.14 Struct Offsets ---
-inline constexpr size_t   kPoolSlotsOff             = 0x18u;
-inline constexpr size_t   kPoolCapOff               = 0x20u;
-
 inline constexpr size_t   kGameStateActFleetsData   = 0x4a8u;
 inline constexpr size_t   kGameStateActFleetsCount  = 0x4b4u;
 
@@ -233,6 +230,10 @@ struct MicroV314StatsSnapshot {
 };
 
 MicroV314StatsSnapshot get_v314_micro_stats() noexcept;
+
+// Phase 2D-2 unit-test entry points for typed win64_v314_b9c5 PdxRefDatabaseView resolvers
+void* v314_micro_test_resolve_fleet(const uint8_t* pool, void* null_obj, uint32_t handle) noexcept;
+void* v314_micro_test_resolve_ship_design(const uint8_t* pool, void* null_obj, uint32_t handle) noexcept;
 
 // ============================================================================
 // Exact Required Module Entry Points (namespace mts::v314)

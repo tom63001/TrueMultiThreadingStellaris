@@ -3,6 +3,10 @@
 #include "../src/v314/opt_v314_daily.h"
 #include "../src/v314/opt_v314_micro.h"
 
+#include "mts_sdk/pdx_ref.h"
+#include "mts_sdk/ref_database_view.h"
+#include "win64_v314_b9c5/layouts.g.h"
+
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
@@ -604,6 +608,333 @@ static void test_module_contract_and_live_detour() {
     }
 }
 
+// ============================================================================
+// Test 7: Phase 2D-2 Win64 v3.14 SDK Entity Pool Layouts, Sparse Pool,
+//         Slot Reuse, PAGE_NOACCESS Safety & Live Sector BFS Sparse Bounds
+// ============================================================================
+struct MockV314RefDbPool {
+    alignas(16) uint8_t hdr[64] = {};
+    std::vector<uint8_t> slots_buf;
+
+    void init(uint32_t capacity, int32_t max_id, bool alloc_slots = true) {
+        std::memset(hdr, 0, sizeof(hdr));
+        if (alloc_slots && capacity > 0u) {
+            slots_buf.assign(static_cast<size_t>(capacity) * 16u, 0u);
+            *reinterpret_cast<uint8_t**>(hdr + 0x18u) = slots_buf.data();
+        } else {
+            slots_buf.clear();
+            *reinterpret_cast<uint8_t**>(hdr + 0x18u) = nullptr;
+        }
+        *reinterpret_cast<uint32_t*>(hdr + 0x20u) = capacity;
+        *reinterpret_cast<int32_t*>(hdr + 0x24u)  = max_id;
+    }
+
+    void put(uint32_t idx, void* obj) {
+        *reinterpret_cast<void**>(slots_buf.data() + static_cast<size_t>(idx) * 16u + 0x08u) = obj;
+    }
+};
+
+static void test_phase2d_v314_sdk_sparse_pools_and_live_bfs() {
+    std::printf("\n[TEST 7] Phase 2D-2 win64_v314_b9c5 SDK layouts, shifted handle offsets, sparse pools & PAGE_NOACCESS\n");
+
+    namespace v314_gen = ::mts::sdk::gen::win64_v314_b9c5;
+
+    // 7A. Compile-time layout invariants & cross-version v3.14 vs v4.6.2 offset shift assertions
+    static_assert(!v314_gen::CPdxRefDatabaseHeaderLayout::kHasKnownExactSize);
+    static_assert(v314_gen::CPdxRefDatabaseHeaderLayout::kMinReadableSize == 40u);
+    static_assert(v314_gen::CPdxRefDatabaseHeaderLayout::kSlotsOffset.bytes() == 0x18u);
+    static_assert(v314_gen::CPdxRefDatabaseHeaderLayout::kCapacityOffset.bytes() == 0x20u);
+    static_assert(v314_gen::CPdxRefDatabaseHeaderLayout::kMaxIdOffset.bytes() == 0x24u);
+
+    static_assert(v314_gen::CPdxRefDatabaseSlotLayout::kHasKnownExactSize);
+    static_assert(v314_gen::CPdxRefDatabaseSlotLayout::kKnownExactSize == 16u);
+    static_assert(v314_gen::CPdxRefDatabaseSlotLayout::kObjectOffset.bytes() == 0x08u);
+
+    static_assert(v314_gen::CGalacticObjectLayout::kHandleOffset.bytes() == 0x08u);
+    static_assert(v314_gen::CShipLayout::kHandleOffset.bytes() == 0x20u);        // shifted +8 B vs v4.6.2 (+0x18)
+    static_assert(v314_gen::CFleetLayout::kHandleOffset.bytes() == 0x20u);       // shifted -16 B vs v4.6.2 (+0x30)
+    static_assert(v314_gen::CCountryLayout::kHandleOffset.bytes() == 0x10u);     // shifted -16 B vs v4.6.2 (+0x20)
+    static_assert(v314_gen::CCosmicStormLayout::kHandleOffset.bytes() == 0x10u); // shifted -16 B vs v4.6.2 (+0x20)
+    static_assert(v314_gen::CShipDesignLayout::kHandleOffset.bytes() == 0x10u);
+
+    static_assert(sizeof(::mts::sdk::PdxRef<::mts::sdk::CShipDesign>) == sizeof(uint32_t));
+    static_assert(!std::is_convertible_v<::mts::sdk::PdxRef<::mts::sdk::CShipDesign>,
+                                         ::mts::sdk::PdxRef<::mts::sdk::CShip>>);
+    static_assert(!std::is_convertible_v<::mts::sdk::PdxRef<::mts::sdk::CShipDesign>,
+                                         ::mts::sdk::PdxRef<::mts::sdk::CFleet>>);
+
+    // 7B. Production resolver parity across all 6 v3.14 entities (with wrong-version decoy canaries!)
+    auto stamp_decoy_handles = [](uint8_t* buf, size_t len) {
+        std::memset(buf, 0, len);
+        for (size_t off : {size_t(0x04u), size_t(0x08u), size_t(0x10u), size_t(0x18u), size_t(0x20u), size_t(0x30u)}) {
+            if (off + sizeof(uint32_t) <= len) {
+                *reinterpret_cast<uint32_t*>(buf + off) = 0xDEAD4620u;
+            }
+        }
+    };
+
+    // 1) CGalacticObject (+0x08) — sparse pool with interior nullptr + sentinel holes & slot recycling
+    alignas(16) uint8_t null_gal[64], gal_slot5_gen1[64], gal_slot5_gen2[64], gal_slot47[64];
+    stamp_decoy_handles(null_gal, sizeof(null_gal));
+    stamp_decoy_handles(gal_slot5_gen1, sizeof(gal_slot5_gen1));
+    stamp_decoy_handles(gal_slot5_gen2, sizeof(gal_slot5_gen2));
+    stamp_decoy_handles(gal_slot47, sizeof(gal_slot47));
+    *reinterpret_cast<uint32_t*>(null_gal + 0x08u)       = 0xFFFFFFFFu;
+    *reinterpret_cast<uint32_t*>(gal_slot5_gen1 + 0x08u) = 0x02000005u;
+    *reinterpret_cast<uint32_t*>(gal_slot5_gen2 + 0x08u) = 0x03000005u;
+    *reinterpret_cast<uint32_t*>(gal_slot47 + 0x08u)     = 0x0700002Fu;
+
+    MockV314RefDbPool gal_pool;
+    gal_pool.init(64u, 47);
+    gal_pool.put(2u, null_gal);        // interior null_sentinel hole
+    gal_pool.put(5u, gal_slot5_gen1);  // active entity (gen 2)
+    gal_pool.put(47u, gal_slot47);     // highest valid slot >> active count (2 active vs max_id=47)
+
+    CHECK(mts::v314::v314_daily_test_resolve_galobj(gal_pool.hdr, null_gal, 0x02000005u) == gal_slot5_gen1,
+          "v314_daily CGalacticObject (+0x08) resolves slot 5 gen 2");
+    CHECK(mts::v314::v314_daily_test_resolve_galobj(gal_pool.hdr, null_gal, 0x0700002Fu) == gal_slot47,
+          "v314_daily CGalacticObject (+0x08) resolves sparse highest valid slot 47 (active=2)");
+    CHECK(mts::v314::v314_daily_test_resolve_galobj(gal_pool.hdr, null_gal, 0x01000003u) == null_gal,
+          "v314_daily CGalacticObject interior nullptr hole at slot 3 returns null_gal");
+    CHECK(mts::v314::v314_daily_test_resolve_galobj(gal_pool.hdr, null_gal, 0x01000002u) == null_gal,
+          "v314_daily CGalacticObject interior null_sentinel hole at slot 2 rejects mismatched handle");
+    CHECK(mts::v314::v314_daily_test_resolve_galobj(gal_pool.hdr, nullptr, 0xFFFFFFFFu) == nullptr,
+          "v314_daily CGalacticObject 0xFFFFFFFF handle returns caller nullptr when null_obj==nullptr");
+    CHECK(mts::v314::v314_daily_test_resolve_galobj(nullptr, null_gal, 0x02000005u) == null_gal,
+          "v314_daily CGalacticObject nullptr pool returns null_gal");
+
+    // Slot 5 destruction -> interior hole -> slot 5 reuse with gen 3 invalidates stale gen 2 handle
+    gal_pool.put(5u, nullptr);
+    CHECK(mts::v314::v314_daily_test_resolve_galobj(gal_pool.hdr, null_gal, 0x02000005u) == null_gal,
+          "v314_daily destroyed slot 5 rejects old gen 2 handle");
+    gal_pool.put(5u, gal_slot5_gen2);
+    CHECK(mts::v314::v314_daily_test_resolve_galobj(gal_pool.hdr, null_gal, 0x02000005u) == null_gal &&
+          mts::v314::v314_daily_test_resolve_galobj(gal_pool.hdr, null_gal, 0x03000005u) == gal_slot5_gen2,
+          "v314_daily recycled slot 5 invalidates stale gen 2 handle and resolves new gen 3 handle");
+
+    // 2) CShip (+0x20 in v3.14 vs +0x18 decoy in v4.6.2)
+    alignas(16) uint8_t null_ship[64], ship_33[64];
+    stamp_decoy_handles(null_ship, sizeof(null_ship));
+    stamp_decoy_handles(ship_33, sizeof(ship_33));
+    *reinterpret_cast<uint32_t*>(null_ship + 0x20u) = 0xFFFFFFFFu;
+    *reinterpret_cast<uint32_t*>(ship_33 + 0x20u)   = 0x0B000021u; // +0x18 still holds 0xDEAD4620u!
+    MockV314RefDbPool ship_pool;
+    ship_pool.init(48u, 33);
+    ship_pool.put(33u, ship_33);
+    CHECK(mts::v314::v314_daily_test_resolve_ship(ship_pool.hdr, null_ship, 0x0B000021u) == ship_33 &&
+          mts::v314::v314_daily_test_resolve_ship(ship_pool.hdr, null_ship, 0x0C000021u) == null_ship &&
+          mts::v314::v314_daily_test_resolve_ship(ship_pool.hdr, null_ship, 0xDEAD4620u) == null_ship,
+          "v314_daily CShip (+0x20 shifted vs v4.6.2 +0x18) resolves slot 33 and ignores +0x18 decoy");
+
+    // 3) CFleet (+0x20 in v3.14 vs +0x30 decoy in v4.6.2) — tested in BOTH opt_v314_daily AND opt_v314_micro!
+    alignas(16) uint8_t null_fleet[64], fleet_19[64];
+    stamp_decoy_handles(null_fleet, sizeof(null_fleet));
+    stamp_decoy_handles(fleet_19, sizeof(fleet_19));
+    *reinterpret_cast<uint32_t*>(null_fleet + 0x20u) = 0xFFFFFFFFu;
+    *reinterpret_cast<uint32_t*>(fleet_19 + 0x20u)   = 0x04000013u; // +0x30 still holds 0xDEAD4620u!
+    MockV314RefDbPool fleet_pool;
+    fleet_pool.init(32u, 19);
+    fleet_pool.put(19u, fleet_19);
+    CHECK(mts::v314::v314_daily_test_resolve_fleet(fleet_pool.hdr, null_fleet, 0x04000013u) == fleet_19 &&
+          mts::v314::v314_daily_test_resolve_fleet(fleet_pool.hdr, null_fleet, 0x05000013u) == null_fleet,
+          "v314_daily CFleet (+0x20 shifted vs v4.6.2 +0x30) resolves slot 19 and ignores +0x30 decoy");
+    CHECK(mts::v314::v314_micro_test_resolve_fleet(fleet_pool.hdr, null_fleet, 0x04000013u) == fleet_19 &&
+          mts::v314::v314_micro_test_resolve_fleet(fleet_pool.hdr, null_fleet, 0x05000013u) == null_fleet,
+          "v314_micro CFleet (+0x20 shifted vs v4.6.2 +0x30) resolves slot 19 and ignores +0x30 decoy");
+
+    // 4) CCountry (+0x10 in v3.14 vs +0x20 decoy in v4.6.2)
+    alignas(16) uint8_t null_country[64], country_14[64];
+    stamp_decoy_handles(null_country, sizeof(null_country));
+    stamp_decoy_handles(country_14, sizeof(country_14));
+    *reinterpret_cast<uint32_t*>(null_country + 0x10u) = 0xFFFFFFFFu;
+    *reinterpret_cast<uint32_t*>(country_14 + 0x10u)   = 0x0100000Eu; // +0x20 still holds 0xDEAD4620u!
+    MockV314RefDbPool country_pool;
+    country_pool.init(24u, 14);
+    country_pool.put(14u, country_14);
+    CHECK(mts::v314::v314_daily_test_resolve_country(country_pool.hdr, null_country, 0x0100000Eu) == country_14 &&
+          mts::v314::v314_daily_test_resolve_country(country_pool.hdr, null_country, 0x0200000Eu) == null_country,
+          "v314_daily CCountry (+0x10 shifted vs v4.6.2 +0x20) resolves slot 14 and ignores +0x20 decoy");
+
+    // 5) CCosmicStorm (+0x10 in v3.14 vs +0x20 decoy in v4.6.2; pool 0x02c11850 aliased kStarbasePoolPtr)
+    alignas(16) uint8_t null_storm[64], storm_9[64];
+    stamp_decoy_handles(null_storm, sizeof(null_storm));
+    stamp_decoy_handles(storm_9, sizeof(storm_9));
+    *reinterpret_cast<uint32_t*>(null_storm + 0x10u) = 0xFFFFFFFFu;
+    *reinterpret_cast<uint32_t*>(storm_9 + 0x10u)    = 0x06000009u; // +0x20 still holds 0xDEAD4620u!
+    MockV314RefDbPool storm_pool;
+    storm_pool.init(16u, 9);
+    storm_pool.put(9u, storm_9);
+    CHECK(mts::v314::v314_daily_test_resolve_cosmic_storm(storm_pool.hdr, null_storm, 0x06000009u) == storm_9 &&
+          mts::v314::v314_daily_test_resolve_cosmic_storm(storm_pool.hdr, null_storm, 0x07000009u) == null_storm,
+          "v314_daily CCosmicStorm (+0x10 shifted vs v4.6.2 +0x20) resolves slot 9 and ignores +0x20 decoy");
+
+    // 6) CShipDesign (+0x10 in opt_v314_micro)
+    alignas(16) uint8_t null_design[64], design_22[64];
+    stamp_decoy_handles(null_design, sizeof(null_design));
+    stamp_decoy_handles(design_22, sizeof(design_22));
+    *reinterpret_cast<uint32_t*>(null_design + 0x10u) = 0xFFFFFFFFu;
+    *reinterpret_cast<uint32_t*>(design_22 + 0x10u)   = 0x08000016u;
+    MockV314RefDbPool design_pool;
+    design_pool.init(32u, 22);
+    design_pool.put(22u, design_22);
+    CHECK(mts::v314::v314_micro_test_resolve_ship_design(design_pool.hdr, null_design, 0x08000016u) == design_22 &&
+          mts::v314::v314_micro_test_resolve_ship_design(design_pool.hdr, null_design, 0x09000016u) == null_design,
+          "v314_micro CShipDesign (+0x10) resolves slot 22 and rejects mismatched generation");
+
+    // 7C. PAGE_NOACCESS OOB short-circuit & empty-pool (capacity=0, max_id=-1) safety
+    //     Page 0 (RW): 2-slot table ending at +4096 -> Page 1 (+4096, PAGE_NOACCESS)
+    //     Page 2 (RW): 20-byte CShipDesign prefix ending at +12288 -> Page 3 (+12288, PAGE_NOACCESS)
+    uint8_t* guard_region = static_cast<uint8_t*>(VirtualAlloc(nullptr, 16384u, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+    CHECK(guard_region != nullptr, "Allocated 4-page VirtualAlloc region for PAGE_NOACCESS boundary checks");
+    if (guard_region) {
+        DWORD old_prot1 = 0, old_prot3 = 0;
+        const bool prot_ok =
+            (VirtualProtect(guard_region + 4096u,  4096u, PAGE_NOACCESS, &old_prot1) != 0) &&
+            (VirtualProtect(guard_region + 12288u, 4096u, PAGE_NOACCESS, &old_prot3) != 0);
+        CHECK(prot_ok, "Armed PAGE_NOACCESS guard pages at +4096 and +12288");
+        if (prot_ok) {
+            uint8_t* slots_at_edge  = guard_region + 4096u - 32u;
+            uint8_t* design_at_edge = guard_region + 12288u - 20u;
+            std::memset(slots_at_edge, 0, 32u);
+            std::memset(design_at_edge, 0, 20u);
+            *reinterpret_cast<uint32_t*>(design_at_edge + 0x10u) = 0x01000001u;
+            *reinterpret_cast<void**>(slots_at_edge + 1u * 16u + 0x08u) = design_at_edge;
+
+            alignas(16) uint8_t edge_hdr[64] = {};
+            *reinterpret_cast<uint8_t**>(edge_hdr + 0x18u) = slots_at_edge;
+            *reinterpret_cast<uint32_t*>(edge_hdr + 0x20u) = 2u;
+            *reinterpret_cast<int32_t*>(edge_hdr + 0x24u)  = 1;
+
+            CHECK(mts::v314::v314_micro_test_resolve_ship_design(edge_hdr, null_design, 0x01000001u) == design_at_edge,
+                  "PAGE_NOACCESS edge: in-bounds slot 1 resolves 20B CShipDesign prefix without reading past +0x14");
+            CHECK(mts::v314::v314_micro_test_resolve_ship_design(edge_hdr, null_design, 0x01000002u) == null_design,
+                  "PAGE_NOACCESS edge: idx == capacity (2) short-circuits before touching unmapped slot 2");
+            CHECK(mts::v314::v314_micro_test_resolve_ship_design(edge_hdr, null_design, 0xFFFFFFFFu) == null_design,
+                  "PAGE_NOACCESS edge: 0xFFFFFFFFu short-circuits before touching unmapped memory");
+
+            // Empty pool (capacity == 0, max_id == -1) with slots pointing directly at PAGE_NOACCESS!
+            alignas(16) uint8_t empty_noaccess_hdr[64] = {};
+            *reinterpret_cast<uint8_t**>(empty_noaccess_hdr + 0x18u) = guard_region + 4096u;
+            *reinterpret_cast<uint32_t*>(empty_noaccess_hdr + 0x20u) = 0u;
+            *reinterpret_cast<int32_t*>(empty_noaccess_hdr + 0x24u)  = -1;
+            CHECK(mts::v314::v314_daily_test_resolve_galobj(empty_noaccess_hdr, null_gal, 0u) == null_gal &&
+                  mts::v314::v314_micro_test_resolve_fleet(empty_noaccess_hdr, null_fleet, 0u) == null_fleet,
+                  "PAGE_NOACCESS edge: empty pool (capacity=0, max_id=-1) never dereferences slots pointer");
+        }
+        VirtualFree(guard_region, 0, MEM_RELEASE);
+    }
+
+    // 7D. Production run_live_sector_bfs sparse pool (max_id=91 >> active num_sys=4) & empty pool (max_id=-1)
+    constexpr size_t kMockV314ImageSize = 0x03011000u;
+    uint8_t* mock_pe = static_cast<uint8_t*>(VirtualAlloc(nullptr, kMockV314ImageSize, MEM_RESERVE, PAGE_NOACCESS));
+    CHECK(mock_pe != nullptr, "Reserved sparse 0x03011000-byte mock v3.14 PE image for run_live_sector_bfs");
+    if (mock_pe) {
+        auto commit_rva = [&](uint32_t rva) -> bool {
+            const uintptr_t page = (reinterpret_cast<uintptr_t>(mock_pe) + rva) & ~uintptr_t{0xFFFu};
+            return VirtualAlloc(reinterpret_cast<void*>(page), 0x2000u, MEM_COMMIT, PAGE_READWRITE) != nullptr;
+        };
+        const uint32_t rvas[] = {
+            mts::v314::daily_rva::kGameStatePtr,
+            mts::v314::daily_rva::kGalObjPoolPtr,
+            mts::v314::daily_rva::kNullGalObjPtr,
+            mts::v314::daily_rva::kGlobalHopValuesPtr,
+            mts::v314::daily_rva::kGlobalHopRowOffPtr,
+            mts::v314::daily_rva::kGlobalHopRowOffSize,
+        };
+        bool ok_commit = true;
+        for (uint32_t r : rvas) {
+            if (!commit_rva(r)) ok_commit = false;
+        }
+        CHECK(ok_commit, "Committed mock v3.14 PE globals for run_live_sector_bfs");
+        if (ok_commit) {
+            std::vector<uint8_t> gs(0x900u, 0u);
+            std::vector<uint8_t> sys_src_85(0xD00u, 0u), sys_mid_1(0xD00u, 0u), sys_dst_3(0xD00u, 0u);
+            std::vector<uint8_t> sys_oob_100(0xD00u, 0u), sys_null_sentinel(0xD00u, 0u);
+            alignas(16) uint8_t  sector_obj[32] = {};
+
+            constexpr uint32_t kCountryH = 0x01000007u;
+            constexpr uint32_t kSectorH  = 0x01000002u;
+            *reinterpret_cast<uint32_t*>(sector_obj + mts::v314::daily_rva::kSectorHandleOff) = kSectorH;
+
+            auto init_sys = [&](std::vector<uint8_t>& s, uint32_t h, uint32_t owner_h, uint32_t sec_h) {
+                std::memset(s.data(), 0, s.size());
+                *reinterpret_cast<uint32_t*>(s.data() + mts::v314::daily_rva::kGalObjHandleOff)      = h;
+                *reinterpret_cast<uint32_t*>(s.data() + mts::v314::daily_rva::kGalObjOwnerHandleOff) = owner_h;
+                *reinterpret_cast<uint32_t*>(s.data() + mts::v314::daily_rva::kGalObjSectorOff)      = sec_h;
+            };
+            init_sys(sys_null_sentinel, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu);
+            init_sys(sys_src_85,        0x03000055u, kCountryH,   kSectorH); // slot 85 >> active num_sys=4!
+            init_sys(sys_mid_1,         0x04000001u, kCountryH,   kSectorH); // slot 1
+            init_sys(sys_dst_3,         0x09000003u, kCountryH,   kSectorH); // slot 3
+            init_sys(sys_oob_100,       0x02000064u, kCountryH,   kSectorH); // slot 100 > max_id=91 (but < cap=128)
+
+            // Hyperlane adjacency (0x20 stride, +0x08 uint32 target handle):
+            // sys_src_85 has edge 0 -> stale handle 0x99000002u (interior hole slot 2 -> null_sentinel, skipped)
+            // and edge 1 -> sys_mid_1 (0x04000001u); sys_mid_1 has edge 0 -> sys_dst_3 (0x09000003u).
+            std::vector<uint8_t> hl_src(2u * mts::v314::daily_rva::kHyperlaneStride, 0u);
+            *reinterpret_cast<uint32_t*>(hl_src.data() + 0u * 0x20u + 0x08u) = 0x99000002u;
+            *reinterpret_cast<uint32_t*>(hl_src.data() + 1u * 0x20u + 0x08u) = 0x04000001u;
+            *reinterpret_cast<uint8_t**>(sys_src_85.data() + mts::v314::daily_rva::kGalObjHyperlanesDataOff) = hl_src.data();
+            *reinterpret_cast<int32_t*>(sys_src_85.data() + mts::v314::daily_rva::kGalObjHyperlanesCountOff) = 2;
+
+            std::vector<uint8_t> hl_mid(1u * mts::v314::daily_rva::kHyperlaneStride, 0u);
+            *reinterpret_cast<uint32_t*>(hl_mid.data() + 0u * 0x20u + 0x08u) = 0x09000003u;
+            *reinterpret_cast<uint8_t**>(sys_mid_1.data() + mts::v314::daily_rva::kGalObjHyperlanesDataOff) = hl_mid.data();
+            *reinterpret_cast<int32_t*>(sys_mid_1.data() + mts::v314::daily_rva::kGalObjHyperlanesCountOff) = 1;
+
+            // Active num_sys = 4, while sparse gal_pool has capacity = 128, max_id = 91 (88 interior holes!)
+            *reinterpret_cast<int32_t*>(gs.data() + mts::v314::daily_rva::kGameStateActGalCountOff) = 4;
+
+            MockV314RefDbPool sparse_gal_pool;
+            sparse_gal_pool.init(128u, 91);
+            sparse_gal_pool.put(1u,  sys_mid_1.data());
+            sparse_gal_pool.put(2u,  sys_null_sentinel.data()); // interior sentinel hole
+            sparse_gal_pool.put(3u,  sys_dst_3.data());
+            sparse_gal_pool.put(85u, sys_src_85.data());        // sparse high slot >> num_sys=4
+
+            *reinterpret_cast<void**>(mock_pe + mts::v314::daily_rva::kGameStatePtr)          = gs.data();
+            *reinterpret_cast<void**>(mock_pe + mts::v314::daily_rva::kGalObjPoolPtr)         = sparse_gal_pool.hdr;
+            *reinterpret_cast<void**>(mock_pe + mts::v314::daily_rva::kNullGalObjPtr)         = sys_null_sentinel.data();
+            *reinterpret_cast<void**>(mock_pe + mts::v314::daily_rva::kGlobalHopValuesPtr)    = nullptr;
+            *reinterpret_cast<void**>(mock_pe + mts::v314::daily_rva::kGlobalHopRowOffPtr)    = nullptr;
+            *reinterpret_cast<int32_t*>(mock_pe + mts::v314::daily_rva::kGlobalHopRowOffSize) = 0;
+
+            void*    p_sec    = sector_obj;
+            uint16_t max_jmp  = 8u;
+            uint16_t err_out  = 0x4242u;
+            const uint16_t hops_sparse = mts::v314::v314_daily_test_invoke_live_sector_bfs(
+                reinterpret_cast<uintptr_t>(mock_pe),
+                sys_src_85.data(), sys_dst_3.data(), &err_out,
+                &kCountryH, &p_sec, &max_jmp, false);
+            CHECK(hops_sparse == 2u && err_out == 0x4242u,
+                  "run_live_sector_bfs: sparse src slot 85 >> active num_sys=4 traverses 85->1->3 in 2 hops via max_id+1=92");
+
+            // Slot 100 >= max_id + 1 (92) despite < capacity (128) must be rejected by pool_bound = min(cap, max_id+1)
+            uint16_t err_oob = 0u;
+            const uint16_t hops_oob = mts::v314::v314_daily_test_invoke_live_sector_bfs(
+                reinterpret_cast<uintptr_t>(mock_pe),
+                sys_oob_100.data(), sys_dst_3.data(), &err_oob,
+                &kCountryH, &p_sec, &max_jmp, false);
+            CHECK(hops_oob == 0xFFFFu && err_oob == 0xFFFFu,
+                  "run_live_sector_bfs: slot 100 >= max_id+1 (92) clamped by signed max_id despite capacity=128");
+
+            // Empty pool (capacity == 0, max_id == -1, num_sys == 0) aborts cleanly
+            MockV314RefDbPool empty_gal_pool;
+            empty_gal_pool.init(0u, -1, false);
+            *reinterpret_cast<int32_t*>(gs.data() + mts::v314::daily_rva::kGameStateActGalCountOff) = 0;
+            *reinterpret_cast<void**>(mock_pe + mts::v314::daily_rva::kGalObjPoolPtr)               = empty_gal_pool.hdr;
+            uint16_t err_empty = 0u;
+            const uint16_t hops_empty = mts::v314::v314_daily_test_invoke_live_sector_bfs(
+                reinterpret_cast<uintptr_t>(mock_pe),
+                sys_mid_1.data(), sys_dst_3.data(), &err_empty,
+                &kCountryH, &p_sec, &max_jmp, true);
+            CHECK(hops_empty == 0xFFFFu && err_empty == 0xFFFFu,
+                  "run_live_sector_bfs: empty pool (capacity=0, max_id=-1) returns 0xFFFF cleanly");
+        }
+        VirtualFree(mock_pe, 0, MEM_RELEASE);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -614,6 +945,7 @@ int main() {
     test_ship_kinematics_copy_and_sync();
     test_noncombat_hangar_regen();
     test_module_contract_and_live_detour();
+    test_phase2d_v314_sdk_sparse_pools_and_live_bfs();
 
     std::printf("\n=== SUMMARY: %d passed, %d failed ===\n", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;

@@ -25,6 +25,7 @@ struct CZoneSlot;
 struct CZone;
 struct CSpecies;
 struct CPopFaction;
+struct CShipDesign;
 
 // ============================================================================
 // Typed 32-bit Clausewitz / Stellaris entity reference handle wrapper.

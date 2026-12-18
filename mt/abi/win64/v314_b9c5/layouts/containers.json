@@ -1,0 +1,204 @@
+{
+  "schema_version": 1,
+  "target_id": "win64_v314_b9c5",
+  "domain": "containers",
+  "records": [
+    {
+      "semantic_id": "clausewitz.CPdxRefDatabaseHeader",
+      "cpp_name": "CPdxRefDatabaseHeader",
+      "common_contract": "clausewitz.CPdxRefDatabaseHeader",
+      "status": "verified",
+      "min_readable_size": 40,
+      "alignment": 8,
+      "fields": [
+        {
+          "name": "slots",
+          "semantic_id": "clausewitz.CPdxRefDatabaseHeader.slots",
+          "offset": 24,
+          "type": "pointer64",
+          "access": "read"
+        },
+        {
+          "name": "capacity",
+          "semantic_id": "clausewitz.CPdxRefDatabaseHeader.capacity",
+          "offset": 32,
+          "type": "uint32",
+          "access": "read"
+        },
+        {
+          "name": "max_id",
+          "semantic_id": "clausewitz.CPdxRefDatabaseHeader.max_id",
+          "offset": 36,
+          "type": "int32",
+          "access": "read"
+        }
+      ],
+      "provenance": {
+        "method": "static_disassembly_and_unit_parity",
+        "verified_against_target": "win64_v314_b9c5",
+        "summary": "Independently verified across all six Phase 2D TPdxRefDatabase<T, 8u> pools in Stellaris v3.14.1592653 (b9c5) PE64 disassembly: 64-bit slot array pointer slots at +0x18, unsigned 32-bit capacity at +0x20 (cmp reg32,[pool+0x20]; jae; ReserveSlots 0x0009cd72 cmp edi,0xffffff; ja), and signed 32-bit max_id at +0x24 (-1 empty init at 0x006b9465/0x006b9ab4/0x00b4691c; signed inc/test/jle at 0x0056a2a7..0x0056a2b1 and 0x00845f11 -> 0x00846860 cmp edi,[rdx+0x14]; jle). Omits known_exact_size because base TPdxRefDatabase<T, 8u> is 0x38 (56) bytes (scalar deleting dtor 0x006d9689 mov edx,0x38; CGalaxyManager ctor 0x006b9434..0x006b9a8e stride 0x38) whereas derived CCosmicStorm pool (0x00b46910..0x00b46a87, global 0x02c11850) extends past +0x38 to >= 0x78 bytes."
+      },
+      "evidence": [
+        {
+          "rva": "0x0056a2a0",
+          "symbol": "CCountry::UpdateSystemAccessCache (kGalObjPoolPtr 0x02c11860 @ CGalaxyManager+0x118)",
+          "detail": "0x0056a2a7 mov ebx,[rax+0x13c] (0x118+0x24 = gal_pool->max_id); 0x0056a2ad inc ebx; 0x0056a2af test ebx,ebx; 0x0056a2b1 jle (signed int32); 0x0056a32f cmp eax,[rdx+0x20]; 0x0056a332 jae (uint32 capacity); 0x0056a339 mov rax,[rdx+0x18] (pointer64 slots)"
+        },
+        {
+          "rva": "0x00845f0a",
+          "symbol": "RecalcGalacticDistanceMatrix & InitTriangularRowOffsets (kGalObjPoolPtr 0x02c11860)",
+          "detail": "0x00845f0a mov rax,[0x02c11860]; 0x00845f11 mov ebx,[rax+0x24] (int32 max_id); 0x00845f2c lea ecx,[rbx+1]; 0x00845f2f call 0x00846850 -> 0x0084685a lea edi,[rcx-1]; 0x00846860 cmp edi,[rdx+0x14]; 0x00846863 jle (signed)"
+        },
+        {
+          "rva": "0x0009cd50",
+          "symbol": "TPdxRefDatabase::ReserveSlots & CShip pool scalar deleting dtor (0x006d9670)",
+          "detail": "0x0009cd69 cmp edi,[rcx+0x20]; jbe; 0x0009cd72 cmp edi,0xffffff; ja (enforces uint32 capacity <= 0x00FFFFFF); 0x006d9689 mov edx,0x38 (base sizeof 56 B, empty init 0x006b9465 [rbx+0x24]=0xffffffff) vs derived CCosmicStorm pool ctor 0x00b46910..0x00b46a87 initializing +0x38..+0x70 (>= 0x78 B)"
+        }
+      ],
+      "consumers": [
+        "opt_v314_daily",
+        "opt_v314_micro"
+      ],
+      "consumer_contracts": {
+        "opt_v314_daily": {
+          "required_fields": [
+            "slots",
+            "capacity",
+            "max_id"
+          ],
+          "functions": {
+            "resolve_galobj_pool_entity": [
+              "slots",
+              "capacity"
+            ],
+            "resolve_ship_pool_entity": [
+              "slots",
+              "capacity"
+            ],
+            "resolve_fleet_pool_entity": [
+              "slots",
+              "capacity"
+            ],
+            "resolve_country_pool_entity": [
+              "slots",
+              "capacity"
+            ],
+            "resolve_cosmic_storm_pool_entity": [
+              "slots",
+              "capacity"
+            ],
+            "run_live_sector_bfs": [
+              "capacity",
+              "max_id"
+            ]
+          }
+        },
+        "opt_v314_micro": {
+          "required_fields": [
+            "slots",
+            "capacity"
+          ],
+          "functions": {
+            "resolve_fleet_pool_entity_micro": [
+              "slots",
+              "capacity"
+            ],
+            "resolve_ship_design_pool_entity_micro": [
+              "slots",
+              "capacity"
+            ]
+          }
+        }
+      },
+      "candidate_consumers": [
+        "opt_v314_ai",
+        "opt_v314_distmatrix",
+        "opt_v314_fastmath",
+        "opt_v314_pops_trade"
+      ],
+      "exclusions_note": "opt_v314_ai and opt_v314_distmatrix define kPoolSlotsOffset/kPoolCapacityOffset/kPoolMaxIdOffset (outside the 16 kPoolSlotsOff definitions), and opt_v314_pops_trade / opt_v314_fastmath use raw pool offsets; tracked for Phase 3."
+    },
+    {
+      "semantic_id": "clausewitz.CPdxRefDatabaseSlot",
+      "cpp_name": "CPdxRefDatabaseSlot",
+      "common_contract": "clausewitz.CPdxRefDatabaseSlot",
+      "status": "verified",
+      "min_readable_size": 16,
+      "known_exact_size": 16,
+      "alignment": 8,
+      "fields": [
+        {
+          "name": "object",
+          "semantic_id": "clausewitz.CPdxRefDatabaseSlot.object",
+          "offset": 8,
+          "type": "pointer64",
+          "access": "read"
+        }
+      ],
+      "provenance": {
+        "method": "static_disassembly_and_unit_parity",
+        "verified_against_target": "win64_v314_b9c5",
+        "summary": "Independently verified across Stellaris v3.14.1592653 (b9c5) PE64 ReserveSlots (0x0009cd50), pool constructors (0x006b943f/0x00b46937), and entity lookup sites: exact 16-byte slot stride (shl rdx,4 realloc in 0x0009cd84; 0x4000-byte initial buffer for 0x400 slots; add rcx,rcx + [slots+rcx*8+8] indexing) with 64-bit T* object pointer at +0x08 (+0x00/+0x04 uint32 freelist links omitted)."
+      },
+      "evidence": [
+        {
+          "rva": "0x0009cd7e",
+          "symbol": "TPdxRefDatabase::ReserveSlots & CCosmicStorm pool slot init (0x00b46937..0x00b469c7)",
+          "detail": "0x0009cd84 shl rdx,4 (exact 16-byte slot stride); 0x00b46937 mov edx,0x4000 for 0x400 slots; 0x00b4698f add r8,r8; 0x00b46992 mov dword ptr [rax+r8*8+4],0xffffff; 0x00b4699f mov qword ptr [rax+r8*8+8],rdi (+0x08 pointer64 object); 0x00b469c1 mov dword ptr [rax+r8*8],ecx"
+        },
+        {
+          "rva": "0x0056a334",
+          "symbol": "CCountry::UpdateSystemAccessCache & CShip::MicroUpdateSerial slot lookups",
+          "detail": "0x0056a336 add rcx,rcx; 0x0056a339 mov rax,[rdx+0x18]; 0x0056a33d mov rdi,[rax+rcx*8+8]; identical 16-byte stride +0x08 object loads at 0x0056a40d..0x0056a414, 0x0056a4f9..0x0056a500, 0x0056a650..0x0056a657, and 0x00a5f28f..0x00a5f292"
+        }
+      ],
+      "consumers": [
+        "opt_v314_daily",
+        "opt_v314_micro"
+      ],
+      "consumer_contracts": {
+        "opt_v314_daily": {
+          "required_fields": [
+            "object"
+          ],
+          "functions": {
+            "resolve_galobj_pool_entity": [
+              "object"
+            ],
+            "resolve_ship_pool_entity": [
+              "object"
+            ],
+            "resolve_fleet_pool_entity": [
+              "object"
+            ],
+            "resolve_country_pool_entity": [
+              "object"
+            ],
+            "resolve_cosmic_storm_pool_entity": [
+              "object"
+            ]
+          }
+        },
+        "opt_v314_micro": {
+          "required_fields": [
+            "object"
+          ],
+          "functions": {
+            "resolve_fleet_pool_entity_micro": [
+              "object"
+            ],
+            "resolve_ship_design_pool_entity_micro": [
+              "object"
+            ]
+          }
+        }
+      },
+      "candidate_consumers": [
+        "opt_v314_ai",
+        "opt_v314_distmatrix",
+        "opt_v314_fastmath",
+        "opt_v314_pops_trade"
+      ]
+    }
+  ]
+}
