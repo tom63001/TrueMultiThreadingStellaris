@@ -30,15 +30,57 @@ namespace {
 int g_pass = 0;
 int g_fail = 0;
 
-#define CHECK(cond, msg)                                                      \
-    do {                                                                      \
-        if (cond) {                                                           \
-            ++g_pass;                                                         \
-        } else {                                                              \
-            ++g_fail;                                                         \
-            std::printf("  [FAIL] %s (line %d)\n", msg, __LINE__);            \
-        }                                                                     \
-    } while (0)
+struct CheckSinkState {
+    int*   pass_ptr       = &g_pass;
+    int*   fail_ptr       = &g_fail;
+    bool   emit_to_stdout = true;
+    char*  capture_buf    = nullptr;
+    size_t capture_cap    = 0u;
+};
+
+CheckSinkState g_check_sink{};
+
+class ScopedCheckSandbox {
+public:
+    int  local_pass    = 0;
+    int  local_fail    = 0;
+    char fail_log[256] = {};
+
+    ScopedCheckSandbox() noexcept : prev_(g_check_sink) {
+        g_check_sink.pass_ptr       = &local_pass;
+        g_check_sink.fail_ptr       = &local_fail;
+        g_check_sink.emit_to_stdout = false;
+        g_check_sink.capture_buf    = fail_log;
+        g_check_sink.capture_cap    = sizeof(fail_log);
+    }
+
+    ~ScopedCheckSandbox() noexcept {
+        g_check_sink = prev_;
+    }
+
+    ScopedCheckSandbox(const ScopedCheckSandbox&)            = delete;
+    ScopedCheckSandbox& operator=(const ScopedCheckSandbox&) = delete;
+
+private:
+    CheckSinkState prev_;
+};
+
+void record_daily_check(bool cond, const char* msg, int line) {
+    if (cond) {
+        ++(*g_check_sink.pass_ptr);
+    } else {
+        ++(*g_check_sink.fail_ptr);
+        if (g_check_sink.capture_buf != nullptr && g_check_sink.capture_cap > 0u) {
+            std::snprintf(g_check_sink.capture_buf, g_check_sink.capture_cap,
+                          "  [FAIL] %s (line %d)\n", msg, line);
+        }
+        if (g_check_sink.emit_to_stdout) {
+            std::printf("  [FAIL] %s (line %d)\n", msg, line);
+        }
+    }
+}
+
+#define CHECK(cond, msg) record_daily_check(((cond) ? true : false), (msg), __LINE__)
 
 // ============================================================================
 // Mock Stellaris CEntityPool + CGalacticObject layout matching exact offsets
@@ -1611,38 +1653,89 @@ void test_phase2b_pdx_ref_and_d2_queue() {
 // ============================================================================
 extern "C" ULONG _tls_index;
 
-struct ScopedMockPeTlsSlotForDailyTest {
-    void**               orig_arr      = nullptr;
-    void*                custom_arr[8] = {};
-    std::vector<uint8_t> tls_block;
-    uint32_t             slot_idx      = 1u;
-    bool                 installed     = false;
+class ScopedVirtualAlloc {
+public:
+    explicit ScopedVirtualAlloc(void* ptr = nullptr, bool* out_freed = nullptr) noexcept
+        : ptr_(static_cast<uint8_t*>(ptr)), out_freed_(out_freed) {}
 
-    explicit ScopedMockPeTlsSlotForDailyTest(uint8_t* mock_pe, uint32_t pe_tls_rva)
-        : tls_block(0x11000u, 0u)
-    {
-        orig_arr = reinterpret_cast<void**>(__readgsqword(0x58));
-        if (orig_arr != nullptr && _tls_index < 6u) {
-            for (ULONG i = 0; i <= _tls_index; ++i) {
-                custom_arr[i] = orig_arr[i];
+    ~ScopedVirtualAlloc() noexcept {
+        reset();
+    }
+
+    ScopedVirtualAlloc(const ScopedVirtualAlloc&)            = delete;
+    ScopedVirtualAlloc& operator=(const ScopedVirtualAlloc&) = delete;
+
+    uint8_t* get() const noexcept { return ptr_; }
+    explicit operator bool() const noexcept { return ptr_ != nullptr; }
+
+    void reset() noexcept {
+        if (ptr_ != nullptr) {
+            const BOOL ok = VirtualFree(ptr_, 0, MEM_RELEASE);
+            if (out_freed_ != nullptr) {
+                *out_freed_ = (ok != FALSE);
             }
-            slot_idx             = static_cast<uint32_t>(_tls_index + 1u);
-            custom_arr[slot_idx] = tls_block.data();
-            *reinterpret_cast<uint32_t*>(mock_pe + pe_tls_rva) = slot_idx;
-            __writegsqword(0x58, reinterpret_cast<uintptr_t>(custom_arr));
-            installed = true;
+            ptr_ = nullptr;
+        }
+    }
+
+private:
+    uint8_t* ptr_       = nullptr;
+    bool*    out_freed_ = nullptr;
+};
+
+enum class MockPeTlsInstallMode : uint8_t {
+    kNormal = 0,
+    kForceFailNullTebArray,
+    kForceFailTlsIndexOutOfRange,
+};
+
+class ScopedMockPeTlsSlotForDailyTest {
+public:
+    explicit ScopedMockPeTlsSlotForDailyTest(
+        uint8_t*             mock_pe,
+        uint32_t             pe_tls_rva,
+        MockPeTlsInstallMode mode = MockPeTlsInstallMode::kNormal)
+        : tls_block_(0x11000u, 0u)
+    {
+        void** const real_teb_arr = reinterpret_cast<void**>(__readgsqword(0x58));
+        orig_arr_ = (mode == MockPeTlsInstallMode::kForceFailNullTebArray) ? nullptr : real_teb_arr;
+        const ULONG eff_tls_index =
+            (mode == MockPeTlsInstallMode::kForceFailTlsIndexOutOfRange) ? 64u : _tls_index;
+
+        if (mock_pe != nullptr && orig_arr_ != nullptr && eff_tls_index < 6u) {
+            for (ULONG i = 0; i <= eff_tls_index; ++i) {
+                custom_arr_[i] = orig_arr_[i];
+            }
+            slot_idx_              = static_cast<uint32_t>(eff_tls_index + 1u);
+            custom_arr_[slot_idx_] = tls_block_.data();
+            *reinterpret_cast<uint32_t*>(mock_pe + pe_tls_rva) = slot_idx_;
+            __writegsqword(0x58, reinterpret_cast<uintptr_t>(custom_arr_));
+            installed_ = true;
         }
     }
 
     ~ScopedMockPeTlsSlotForDailyTest() noexcept {
-        if (installed) {
-            __writegsqword(0x58, reinterpret_cast<uintptr_t>(orig_arr));
+        if (installed_) {
+            __writegsqword(0x58, reinterpret_cast<uintptr_t>(orig_arr_));
         }
     }
 
+    bool installed() const noexcept { return installed_; }
+    uint8_t* tls_block_data() noexcept { return tls_block_.data(); }
+    const uint8_t* tls_block_data() const noexcept { return tls_block_.data(); }
+
     ScopedMockPeTlsSlotForDailyTest(const ScopedMockPeTlsSlotForDailyTest&)            = delete;
     ScopedMockPeTlsSlotForDailyTest& operator=(const ScopedMockPeTlsSlotForDailyTest&) = delete;
+
+private:
+    void**               orig_arr_      = nullptr;
+    void*                custom_arr_[8] = {};
+    std::vector<uint8_t> tls_block_;
+    uint32_t             slot_idx_      = 1u;
+    bool                 installed_     = false;
 };
+
+using ScopedMockExePeTls = ScopedMockPeTlsSlotForDailyTest;
 
 struct MockP2cDerivedPool {
     uint8_t bytes[0x80]; // >= 0x78 bytes (matching derived CStarbase pool > 0x38 base sizeof)
@@ -1804,6 +1897,213 @@ void* const kMockP2cD5TriggerVtbl[4] = {
     nullptr, nullptr, nullptr, reinterpret_cast<void*>(&mock_p2c_d5_trigger_eval)
 };
 
+struct ScopedDailyPhase2cReset {
+    ScopedDailyPhase2cReset() noexcept = default;
+    ~ScopedDailyPhase2cReset() noexcept {
+        g_p2c_d5_tls_block_ptr = nullptr;
+        mts::reset_opt_daily_phase2c_for_test();
+    }
+    ScopedDailyPhase2cReset(const ScopedDailyPhase2cReset&)            = delete;
+    ScopedDailyPhase2cReset& operator=(const ScopedDailyPhase2cReset&) = delete;
+};
+
+void run_phase2c_d5_focus_pe_tls_test(
+    MockPeTlsInstallMode tls_mode          = MockPeTlsInstallMode::kNormal,
+    bool*                out_body_entered  = nullptr,
+    uintptr_t*           out_alloc_addr    = nullptr,
+    bool*                out_virtual_freed = nullptr)
+{
+    if (out_body_entered)  *out_body_entered  = false;
+    if (out_alloc_addr)    *out_alloc_addr    = 0u;
+    if (out_virtual_freed) *out_virtual_freed = false;
+
+    constexpr size_t kMockPeSpan = 0x03500000u;
+    ScopedVirtualAlloc mock_pe_alloc(
+        VirtualAlloc(nullptr, kMockPeSpan, MEM_RESERVE, PAGE_NOACCESS),
+        out_virtual_freed);
+    uint8_t* const mock_pe = mock_pe_alloc.get();
+    CHECK(mock_pe != nullptr, "Reserved sparse mock PE image for D5 PE TLS entrypoint verification");
+    if (!mock_pe) {
+        return;
+    }
+    if (out_alloc_addr) {
+        *out_alloc_addr = reinterpret_cast<uintptr_t>(mock_pe);
+    }
+
+    auto commit_rva = [&](uint32_t rva) -> bool {
+        const uintptr_t page = (reinterpret_cast<uintptr_t>(mock_pe) + rva) & ~uintptr_t{0xFFFu};
+        return VirtualAlloc(reinterpret_cast<void*>(page), 0x2000u, MEM_COMMIT, PAGE_READWRITE) != nullptr;
+    };
+
+    const uint32_t kD5NeededRvas[] = {
+        mts::daily_rva::kFocusCardPoolPtr,
+        mts::daily_rva::kNullFocusCardPtr,
+        mts::daily_rva::kCountryPoolPtr,
+        mts::daily_rva::kScriptProfilerFlag,
+        mts::daily_rva::kGlobalOpinionCachePtr,
+        mts::daily_rva::kPeTlsIndex,
+    };
+    bool all_committed = true;
+    for (uint32_t rva : kD5NeededRvas) {
+        if (!commit_rva(rva)) all_committed = false;
+    }
+    CHECK(all_committed, "Committed all mock global RVA pages for D5 PE TLS entrypoint");
+    if (!all_committed) {
+        return;
+    }
+
+    ScopedMockExePeTls tls_guard(mock_pe, mts::daily_rva::kPeTlsIndex, tls_mode);
+    CHECK(tls_guard.installed(), "Installed temporary mock PE TLS slot for D5 NativeOpinionCache verification");
+    if (!tls_guard.installed()) {
+        return;
+    }
+
+    // Declared after mock_pe_alloc and tls_guard so teardown resets opt_daily before releasing TLS/virtual memory.
+    ScopedDailyPhase2cReset reset_guard;
+    if (out_body_entered) {
+        *out_body_entered = true;
+    }
+    g_p2c_d5_tls_block_ptr = tls_guard.tls_block_data();
+
+    const uintptr_t mock_base     = reinterpret_cast<uintptr_t>(mock_pe);
+    void* const* mock_trigger_obj = kMockP2cD5TriggerVtbl;
+    std::vector<uint8_t> card_type_obj(0x200u, 0u);
+    *reinterpret_cast<const void**>(card_type_obj.data() + mts::daily_rva::kFocusCardTypeTriggerOff) = &mock_trigger_obj;
+
+    std::vector<uint8_t> null_card(0x40u, 0u); // card_type at +0x18 == nullptr -> fallback if resolved to null_card!
+    *reinterpret_cast<uint32_t*>(null_card.data() + mts::daily_rva::kFocusCardHandleOff) = 0xFFFFFFFFu;
+
+    constexpr uint32_t kActiveCardH    = 0x04000002u;
+    constexpr uint32_t kCompletedCardH = 0x01000003u;
+    std::vector<uint8_t> active_card(0x40u, 0u);
+    *reinterpret_cast<uint32_t*>(active_card.data() + mts::daily_rva::kFocusCardHandleOff)    = kActiveCardH;
+    *reinterpret_cast<uint8_t**>(active_card.data() + mts::daily_rva::kFocusCardTypePtrOff)   = card_type_obj.data();
+    *reinterpret_cast<uint8_t*>(active_card.data()  + mts::daily_rva::kFocusCardCompletedOff) = 0u;
+
+    std::vector<uint8_t> completed_card(0x40u, 0u);
+    *reinterpret_cast<uint32_t*>(completed_card.data() + mts::daily_rva::kFocusCardHandleOff)    = kCompletedCardH;
+    *reinterpret_cast<uint8_t*>(completed_card.data()  + mts::daily_rva::kFocusCardCompletedOff) = 1u;
+
+    std::vector<MockPoolSlot> card_slots(8u, MockPoolSlot{0u, nullptr});
+    card_slots[2].ptr = active_card.data();
+    card_slots[3].ptr = completed_card.data();
+    MockEntityPool card_pool{};
+    card_pool.init(card_slots.data(), 8u, 3);
+
+    std::vector<uint8_t> focus_country(0x40u, 0u);
+    constexpr uint32_t kFocusCountryH = 0x07000005u;
+    *reinterpret_cast<uint32_t*>(focus_country.data() + mts::daily_rva::kCountryHandleOff) = kFocusCountryH;
+
+    uint32_t active_handles[2] = { kCompletedCardH, kActiveCardH };
+    std::vector<uint8_t> focus_mgr(0x60u, 0u);
+    *reinterpret_cast<uint8_t**>(focus_mgr.data()  + mts::daily_rva::kFocusMgrCountryPtrOff)   = focus_country.data();
+    *reinterpret_cast<uint32_t**>(focus_mgr.data() + mts::daily_rva::kFocusMgrActiveDataOff)   = active_handles;
+    *reinterpret_cast<int32_t*>(focus_mgr.data()   + mts::daily_rva::kFocusMgrActiveCountOff)  = 2;
+    *reinterpret_cast<int32_t*>(focus_mgr.data()   + mts::daily_rva::kFocusMgrDismissCountOff) = 0;
+
+    MockEntityPool country_pool{};
+    *reinterpret_cast<void**>(mock_pe + mts::daily_rva::kFocusCardPoolPtr)      = card_pool.bytes;
+    *reinterpret_cast<void**>(mock_pe + mts::daily_rva::kNullFocusCardPtr)      = null_card.data();
+    *reinterpret_cast<void**>(mock_pe + mts::daily_rva::kCountryPoolPtr)        = country_pool.bytes;
+    *reinterpret_cast<uint8_t*>(mock_pe + mts::daily_rva::kScriptProfilerFlag)  = 0u;
+    *reinterpret_cast<void**>(mock_pe + mts::daily_rva::kGlobalOpinionCachePtr) = nullptr;
+
+    mts::DailyD5TestCallbacks d5_cb{};
+    d5_cb.orig_focus_daily    = &mock_p2c_d5_orig_focus;
+    d5_cb.fn_scope_vec_dtor   = &mock_p2c_d5_scope_vec_dtor;
+    d5_cb.fn_scope_empty_data = &mock_p2c_d5_scope_empty_data;
+    d5_cb.fn_scope_map_clear  = &mock_p2c_d5_scope_map_clear;
+    d5_cb.fn_crt_free         = &mock_p2c_d5_crt_free;
+    mts::configure_opt_daily_d5_for_test(mock_base, d5_cb, 1u);
+
+    auto run_d5_for_max_c = [&](int32_t max_c) -> uint32_t {
+        country_pool.init(nullptr, 0u, max_c);
+        g_p2c_d5_orig_calls         = 0u;
+        g_p2c_d5_trigger_calls      = 0u;
+        g_p2c_d5_trigger_ret_val    = 0u;
+        g_p2c_d5_observed_cache_dim = 0xFFFFFFFFu;
+        g_p2c_d5_observed_scope_h   = 0u;
+        mts::invoke_opt_daily_focus_daily_for_test(focus_mgr.data());
+        return g_p2c_d5_observed_cache_dim;
+    };
+
+    // Signed max_id() boundaries in D5: -1 -> dim=0 (unbound), 0 -> dim=1, 510 -> dim=511, 511 -> dim=512, 512 -> dim=0
+    CHECK(run_d5_for_max_c(-1) == 0u && g_p2c_d5_trigger_calls == 1u &&
+          g_p2c_d5_orig_calls == 0u && g_p2c_d5_observed_scope_h == kFocusCountryH,
+          "D5 detour_focus_daily: country_pool max_id == -1 keeps country_dim == 0 while evaluating active CCountryFocusCard");
+    CHECK(run_d5_for_max_c(0)   == 1u   && g_p2c_d5_orig_calls == 0u &&
+          run_d5_for_max_c(9)   == 10u  && g_p2c_d5_orig_calls == 0u &&
+          run_d5_for_max_c(510) == 511u && g_p2c_d5_orig_calls == 0u &&
+          run_d5_for_max_c(511) == 512u && g_p2c_d5_orig_calls == 0u &&
+          run_d5_for_max_c(512) == 0u   && g_p2c_d5_orig_calls == 0u,
+          "D5 detour_focus_daily: signed max_id() boundaries (0->1, 9->10, 510->511, 511->512, 512->0) exact");
+
+    // Recycle slot 2 to generation 5 -> stale kActiveCardH (gen 4) resolves to null_card -> safe fallback to orig_focus_daily!
+    *reinterpret_cast<uint32_t*>(active_card.data() + mts::daily_rva::kFocusCardHandleOff) = 0x05000002u;
+    g_p2c_d5_orig_calls    = 0u;
+    g_p2c_d5_trigger_calls = 0u;
+    mts::invoke_opt_daily_focus_daily_for_test(focus_mgr.data());
+    CHECK(g_p2c_d5_trigger_calls == 0u && g_p2c_d5_orig_calls == 1u,
+          "D5 detour_focus_daily: recycled CCountryFocusCard slot invalidates stale handle and falls back cleanly");
+}
+
+void test_phase2c_d5_mock_pe_tls_install_failure_abort() {
+    void** const orig_teb_arr = reinterpret_cast<void**>(__readgsqword(0x58));
+    const ULONG  snap_count   = (orig_teb_arr != nullptr && _tls_index < 8u) ? (_tls_index + 1u) : 0u;
+    void*        saved_slots[8] = {};
+    for (ULONG i = 0; i < snap_count; ++i) {
+        saved_slots[i] = orig_teb_arr[i];
+    }
+
+    const MockPeTlsInstallMode kFailureModes[2] = {
+        MockPeTlsInstallMode::kForceFailTlsIndexOutOfRange,
+        MockPeTlsInstallMode::kForceFailNullTebArray,
+    };
+
+    for (size_t m = 0; m < 2u; ++m) {
+        mts::reset_opt_daily_phase2c_for_test();
+        g_p2c_d5_tls_block_ptr = nullptr;
+        g_p2c_d5_orig_calls    = 0u;
+        g_p2c_d5_trigger_calls = 0u;
+
+        bool      body_entered  = false;
+        uintptr_t alloc_addr    = 0u;
+        bool      virtual_freed = false;
+        int       sandbox_pass  = 0;
+        int       sandbox_fail  = 0;
+        bool      has_fail_tag  = false;
+        {
+            ScopedCheckSandbox sandbox;
+            run_phase2c_d5_focus_pe_tls_test(kFailureModes[m], &body_entered, &alloc_addr, &virtual_freed);
+            sandbox_pass = sandbox.local_pass;
+            sandbox_fail = sandbox.local_fail;
+            has_fail_tag = (std::strstr(sandbox.fail_log, "[FAIL]") != nullptr);
+        }
+
+        MEMORY_BASIC_INFORMATION mbi{};
+        const SIZE_T vq = (alloc_addr != 0u)
+            ? VirtualQuery(reinterpret_cast<const void*>(alloc_addr), &mbi, sizeof(mbi))
+            : 0u;
+
+        void** const cur_teb_arr = reinterpret_cast<void**>(__readgsqword(0x58));
+        bool teb_intact = (cur_teb_arr == orig_teb_arr);
+        for (ULONG i = 0; teb_intact && i < snap_count; ++i) {
+            if (cur_teb_arr[i] != saved_slots[i]) {
+                teb_intact = false;
+            }
+        }
+
+        CHECK(sandbox_fail == 1 && sandbox_pass == 2 && has_fail_tag,
+              "D5 mock PE TLS failure self-test: failure counter increments by 1 and logs [FAIL] on forced TLS install failure");
+        CHECK(!body_entered && g_p2c_d5_tls_block_ptr == nullptr &&
+              g_p2c_d5_orig_calls == 0u && g_p2c_d5_trigger_calls == 0u &&
+              !mts::get_opt_daily_stats().enabled,
+              "D5 mock PE TLS failure self-test: aborts immediately before configure_opt_daily_d5_for_test or production detour entry");
+        CHECK(alloc_addr != 0u && virtual_freed && vq != 0u && mbi.State == MEM_FREE && teb_intact,
+              "D5 mock PE TLS failure self-test: releases mock VirtualAlloc pages cleanly and keeps real TEB TLS array 100% intact");
+    }
+}
+
 void test_phase2c_ref_database_view_and_daily_pools() {
     std::printf("[Test 9] Phase 2C mts::sdk::PdxRefDatabaseView<T, Layout> & D1/D2/D4/D5 pool migrations...\n");
 
@@ -1834,8 +2134,9 @@ void test_phase2c_ref_database_view_and_daily_pools() {
     // ------------------------------------------------------------------------
     // 9A: Side-by-side PdxRefDatabaseView contract matrix & PAGE_NOACCESS proofs
     // ------------------------------------------------------------------------
-    uint8_t* const noaccess_page = static_cast<uint8_t*>(
+    ScopedVirtualAlloc noaccess_alloc(
         VirtualAlloc(nullptr, 0x1000u, MEM_RESERVE, PAGE_NOACCESS));
+    uint8_t* const noaccess_page = noaccess_alloc.get();
     CHECK(noaccess_page != nullptr, "Allocated PAGE_NOACCESS page for short-circuit hardware verification");
     if (!noaccess_page) return;
 
@@ -1980,8 +2281,9 @@ void test_phase2c_ref_database_view_and_daily_pools() {
         //     resolve_or_null_object has NO upfront 0xFFFFFFFFu check and resolves slot 0x00FFFFFF if handle == 0xFFFFFFFFu,
         //     whereas try_resolve rejects 0xFFFFFFFFu upfront!
         constexpr size_t kBigSlotsBytes = 0x10000000ULL; // 16M slots * 16B = 256 MB virtual reserve, 4 KB physical commit
-        uint8_t* const sparse_slots = static_cast<uint8_t*>(
+        ScopedVirtualAlloc sparse_slots_alloc(
             VirtualAlloc(nullptr, kBigSlotsBytes, MEM_RESERVE, PAGE_NOACCESS));
+        uint8_t* const sparse_slots = sparse_slots_alloc.get();
         CHECK(sparse_slots != nullptr, "Reserved 256 MB virtual address window for slot 0x00FFFFFF contrast test");
         if (sparse_slots) {
             uint8_t* const tail_page = static_cast<uint8_t*>(
@@ -2000,7 +2302,6 @@ void test_phase2c_ref_database_view_and_daily_pools() {
                       big_view.try_resolve(ShipRef::from_raw(0xFFFFFFFFu), readable_sentinel) == nullptr,
                       "0xFFFFFFFFu contract contrast: resolve_or_null_object checks slot[0x00FFFFFF] without upfront short-circuit; try_resolve rejects upfront");
             }
-            VirtualFree(sparse_slots, 0, MEM_RELEASE);
         }
 
         // (c) Non-null sentinel short-circuit contrast:
@@ -2023,55 +2324,52 @@ void test_phase2c_ref_database_view_and_daily_pools() {
               "Even if readable_sentinel had matching handle, try_resolve still rejects obj == sentinel upfront");
     }
 
-    VirtualFree(noaccess_page, 0, MEM_RELEASE);
+    noaccess_alloc.reset();
 
     // ------------------------------------------------------------------------
     // 9B: Real Production opt_daily Entrypoints (D1, D4, D5 + Pool Swap Re-Fetch)
     //     Covering all 6 Daily entity layouts + CPdxRefDatabaseHeader/Slot
     // ------------------------------------------------------------------------
-    constexpr size_t kMockPeSpan = 0x03500000u;
-    uint8_t* const mock_pe = static_cast<uint8_t*>(
-        VirtualAlloc(nullptr, kMockPeSpan, MEM_RESERVE, PAGE_NOACCESS));
-    CHECK(mock_pe != nullptr, "Reserved sparse mock PE image for D1/D4/D5 production entrypoint verification");
-    if (!mock_pe) return;
+    {
+        constexpr size_t kMockPeSpan = 0x03500000u;
+        ScopedVirtualAlloc mock_pe_alloc(
+            VirtualAlloc(nullptr, kMockPeSpan, MEM_RESERVE, PAGE_NOACCESS));
+        uint8_t* const mock_pe = mock_pe_alloc.get();
+        CHECK(mock_pe != nullptr, "Reserved sparse mock PE image for D1/D4 production entrypoint verification");
+        if (!mock_pe) return;
 
-    auto commit_rva = [&](uint32_t rva) -> bool {
-        const uintptr_t page = (reinterpret_cast<uintptr_t>(mock_pe) + rva) & ~uintptr_t{0xFFFu};
-        return VirtualAlloc(reinterpret_cast<void*>(page), 0x2000u, MEM_COMMIT, PAGE_READWRITE) != nullptr;
-    };
+        auto commit_rva = [&](uint32_t rva) -> bool {
+            const uintptr_t page = (reinterpret_cast<uintptr_t>(mock_pe) + rva) & ~uintptr_t{0xFFFu};
+            return VirtualAlloc(reinterpret_cast<void*>(page), 0x2000u, MEM_COMMIT, PAGE_READWRITE) != nullptr;
+        };
 
-    const uint32_t kNeededRvas[] = {
-        mts::daily_rva::kGameStatePtr,
-        mts::daily_rva::kGalObjPoolPtr,
-        mts::daily_rva::kNullGalObjPtr,
-        mts::daily_rva::kFleetPoolPtr,
-        mts::daily_rva::kNullFleetPtr,
-        mts::daily_rva::kCountryPoolPtr,
-        mts::daily_rva::kNullCountryPtr,
-        mts::daily_rva::kStarbasePoolPtr,
-        mts::daily_rva::kNullStarbasePtr,
-        mts::daily_rva::kFocusCardPoolPtr,
-        mts::daily_rva::kNullFocusCardPtr,
-        mts::daily_rva::kGlobalHopValuesPtr,
-        mts::daily_rva::kGlobalHopRowOffPtr,
-        mts::daily_rva::kGlobalHopRowOffSize,
-        mts::daily_rva::kGlobalFowFlag,
-        mts::daily_rva::kGlobalAiObserveFlag,
-        mts::daily_rva::kScriptProfilerFlag,
-        mts::daily_rva::kGlobalOpinionCachePtr,
-        mts::daily_rva::kPeTlsIndex,
-    };
-    bool all_committed = true;
-    for (uint32_t rva : kNeededRvas) {
-        if (!commit_rva(rva)) all_committed = false;
-    }
-    CHECK(all_committed, "Committed all mock global RVA pages for D1/D4/D5 entrypoints");
-    if (!all_committed) {
-        VirtualFree(mock_pe, 0, MEM_RELEASE);
-        return;
-    }
+        const uint32_t kNeededRvas[] = {
+            mts::daily_rva::kGameStatePtr,
+            mts::daily_rva::kGalObjPoolPtr,
+            mts::daily_rva::kNullGalObjPtr,
+            mts::daily_rva::kFleetPoolPtr,
+            mts::daily_rva::kNullFleetPtr,
+            mts::daily_rva::kCountryPoolPtr,
+            mts::daily_rva::kNullCountryPtr,
+            mts::daily_rva::kStarbasePoolPtr,
+            mts::daily_rva::kNullStarbasePtr,
+            mts::daily_rva::kGlobalHopValuesPtr,
+            mts::daily_rva::kGlobalHopRowOffPtr,
+            mts::daily_rva::kGlobalHopRowOffSize,
+            mts::daily_rva::kGlobalFowFlag,
+            mts::daily_rva::kGlobalAiObserveFlag,
+        };
+        bool all_committed = true;
+        for (uint32_t rva : kNeededRvas) {
+            if (!commit_rva(rva)) all_committed = false;
+        }
+        CHECK(all_committed, "Committed all mock global RVA pages for D1/D4 entrypoints");
+        if (!all_committed) {
+            return;
+        }
 
-    const uintptr_t mock_base = reinterpret_cast<uintptr_t>(mock_pe);
+        ScopedDailyPhase2cReset reset_guard;
+        const uintptr_t mock_base = reinterpret_cast<uintptr_t>(mock_pe);
 
     // 9B.1: Production D1 detour_sector_hop<true/false> signed max_id() boundary & fallback checks
     {
@@ -2302,99 +2600,19 @@ void test_phase2c_ref_database_view_and_daily_pools() {
         CHECK(out_arr->data[0] == 0x2A0Bu, // bit 4 (0x10) cleared after starbase pool swap!
               "D4 detour_country_sys_access re-fetches swapped global starbase pool on next tick (bit 4 cleared)");
     }
+    }
+
+    // 9B.3-neg: Isolated negative self-test proving mock PE TLS install failure logs [FAIL],
+    //           increments failure count, releases VirtualAlloc pages, never touches real thread TLS
+    //           or production entrypoints, and leaves subsequent normal tests clean
+    test_phase2c_d5_mock_pe_tls_install_failure_abort();
 
     // 9B.3: Production D5 detour_focus_daily covering CCountryFocusCard (+0x10)
     //       & CCountry pool signed max_id() (-1, 0, 511, 512) via PE TLS NativeOpinionCache
-    {
-        ScopedMockPeTlsSlotForDailyTest tls_scope(mock_pe, mts::daily_rva::kPeTlsIndex);
-        CHECK(tls_scope.installed, "Installed temporary mock PE TLS slot for D5 NativeOpinionCache verification");
-        g_p2c_d5_tls_block_ptr = tls_scope.tls_block.data();
-
-        void* const* mock_trigger_obj = kMockP2cD5TriggerVtbl;
-        std::vector<uint8_t> card_type_obj(0x200u, 0u);
-        *reinterpret_cast<const void**>(card_type_obj.data() + mts::daily_rva::kFocusCardTypeTriggerOff) = &mock_trigger_obj;
-
-        std::vector<uint8_t> null_card(0x40u, 0u); // card_type at +0x18 == nullptr -> fallback if resolved to null_card!
-        *reinterpret_cast<uint32_t*>(null_card.data() + mts::daily_rva::kFocusCardHandleOff) = 0xFFFFFFFFu;
-
-        constexpr uint32_t kActiveCardH    = 0x04000002u;
-        constexpr uint32_t kCompletedCardH = 0x01000003u;
-        std::vector<uint8_t> active_card(0x40u, 0u);
-        *reinterpret_cast<uint32_t*>(active_card.data() + mts::daily_rva::kFocusCardHandleOff)    = kActiveCardH;
-        *reinterpret_cast<uint8_t**>(active_card.data() + mts::daily_rva::kFocusCardTypePtrOff)   = card_type_obj.data();
-        *reinterpret_cast<uint8_t*>(active_card.data()  + mts::daily_rva::kFocusCardCompletedOff) = 0u;
-
-        std::vector<uint8_t> completed_card(0x40u, 0u);
-        *reinterpret_cast<uint32_t*>(completed_card.data() + mts::daily_rva::kFocusCardHandleOff)    = kCompletedCardH;
-        *reinterpret_cast<uint8_t*>(completed_card.data()  + mts::daily_rva::kFocusCardCompletedOff) = 1u;
-
-        std::vector<MockPoolSlot> card_slots(8u, MockPoolSlot{0u, nullptr});
-        card_slots[2].ptr = active_card.data();
-        card_slots[3].ptr = completed_card.data();
-        MockEntityPool card_pool{};
-        card_pool.init(card_slots.data(), 8u, 3);
-
-        std::vector<uint8_t> focus_country(0x40u, 0u);
-        constexpr uint32_t kFocusCountryH = 0x07000005u;
-        *reinterpret_cast<uint32_t*>(focus_country.data() + mts::daily_rva::kCountryHandleOff) = kFocusCountryH;
-
-        uint32_t active_handles[2] = { kCompletedCardH, kActiveCardH };
-        std::vector<uint8_t> focus_mgr(0x60u, 0u);
-        *reinterpret_cast<uint8_t**>(focus_mgr.data()  + mts::daily_rva::kFocusMgrCountryPtrOff)   = focus_country.data();
-        *reinterpret_cast<uint32_t**>(focus_mgr.data() + mts::daily_rva::kFocusMgrActiveDataOff)   = active_handles;
-        *reinterpret_cast<int32_t*>(focus_mgr.data()   + mts::daily_rva::kFocusMgrActiveCountOff)  = 2;
-        *reinterpret_cast<int32_t*>(focus_mgr.data()   + mts::daily_rva::kFocusMgrDismissCountOff) = 0;
-
-        MockEntityPool country_pool{};
-        *reinterpret_cast<void**>(mock_pe + mts::daily_rva::kFocusCardPoolPtr)      = card_pool.bytes;
-        *reinterpret_cast<void**>(mock_pe + mts::daily_rva::kNullFocusCardPtr)      = null_card.data();
-        *reinterpret_cast<void**>(mock_pe + mts::daily_rva::kCountryPoolPtr)        = country_pool.bytes;
-        *reinterpret_cast<uint8_t*>(mock_pe + mts::daily_rva::kScriptProfilerFlag)  = 0u;
-        *reinterpret_cast<void**>(mock_pe + mts::daily_rva::kGlobalOpinionCachePtr) = nullptr;
-
-        mts::DailyD5TestCallbacks d5_cb{};
-        d5_cb.orig_focus_daily    = &mock_p2c_d5_orig_focus;
-        d5_cb.fn_scope_vec_dtor   = &mock_p2c_d5_scope_vec_dtor;
-        d5_cb.fn_scope_empty_data = &mock_p2c_d5_scope_empty_data;
-        d5_cb.fn_scope_map_clear  = &mock_p2c_d5_scope_map_clear;
-        d5_cb.fn_crt_free         = &mock_p2c_d5_crt_free;
-        mts::configure_opt_daily_d5_for_test(mock_base, d5_cb, 1u);
-
-        auto run_d5_for_max_c = [&](int32_t max_c) -> uint32_t {
-            country_pool.init(nullptr, 0u, max_c);
-            g_p2c_d5_orig_calls         = 0u;
-            g_p2c_d5_trigger_calls      = 0u;
-            g_p2c_d5_trigger_ret_val    = 0u;
-            g_p2c_d5_observed_cache_dim = 0xFFFFFFFFu;
-            g_p2c_d5_observed_scope_h   = 0u;
-            mts::invoke_opt_daily_focus_daily_for_test(focus_mgr.data());
-            return g_p2c_d5_observed_cache_dim;
-        };
-
-        // Signed max_id() boundaries in D5: -1 -> dim=0 (unbound), 0 -> dim=1, 510 -> dim=511, 511 -> dim=512, 512 -> dim=0
-        CHECK(run_d5_for_max_c(-1) == 0u && g_p2c_d5_trigger_calls == 1u &&
-              g_p2c_d5_orig_calls == 0u && g_p2c_d5_observed_scope_h == kFocusCountryH,
-              "D5 detour_focus_daily: country_pool max_id == -1 keeps country_dim == 0 while evaluating active CCountryFocusCard");
-        CHECK(run_d5_for_max_c(0)   == 1u   && g_p2c_d5_orig_calls == 0u &&
-              run_d5_for_max_c(9)   == 10u  && g_p2c_d5_orig_calls == 0u &&
-              run_d5_for_max_c(510) == 511u && g_p2c_d5_orig_calls == 0u &&
-              run_d5_for_max_c(511) == 512u && g_p2c_d5_orig_calls == 0u &&
-              run_d5_for_max_c(512) == 0u   && g_p2c_d5_orig_calls == 0u,
-              "D5 detour_focus_daily: signed max_id() boundaries (0->1, 9->10, 510->511, 511->512, 512->0) exact");
-
-        // Recycle slot 2 to generation 5 -> stale kActiveCardH (gen 4) resolves to null_card -> safe fallback to orig_focus_daily!
-        *reinterpret_cast<uint32_t*>(active_card.data() + mts::daily_rva::kFocusCardHandleOff) = 0x05000002u;
-        g_p2c_d5_orig_calls    = 0u;
-        g_p2c_d5_trigger_calls = 0u;
-        mts::invoke_opt_daily_focus_daily_for_test(focus_mgr.data());
-        CHECK(g_p2c_d5_trigger_calls == 0u && g_p2c_d5_orig_calls == 1u,
-              "D5 detour_focus_daily: recycled CCountryFocusCard slot invalidates stale handle and falls back cleanly");
-
-        g_p2c_d5_tls_block_ptr = nullptr;
-    }
-
-    mts::reset_opt_daily_phase2c_for_test();
-    VirtualFree(mock_pe, 0, MEM_RELEASE);
+    bool normal_d5_entered = false;
+    run_phase2c_d5_focus_pe_tls_test(MockPeTlsInstallMode::kNormal, &normal_d5_entered);
+    CHECK(normal_d5_entered,
+          "D5 detour_focus_daily normal PE TLS test executes and passes cleanly after isolated failure-abort self-test");
 }
 
 } // namespace

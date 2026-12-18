@@ -141,11 +141,7 @@ inline constexpr size_t   kPeTlsOpinionInitOff         = 0x10620u;
 inline constexpr size_t   kPeTlsOpinionUseGlobOff      = 0x10624u;
 inline constexpr size_t   kPeTlsOpinionCachePtrOff     = 0x10628u;
 
-// Verified CEntityPool & CPdxArray offsets
-inline constexpr size_t   kPoolSlotsOff                = 0x18u;
-inline constexpr size_t   kPoolCapOff                  = 0x20u;
-inline constexpr size_t   kPoolMaxIdOff                = 0x24u;
-
+// Verified CPdxArray offsets
 inline constexpr size_t   kPdxArrayDataOff             = 0x08u;
 inline constexpr size_t   kPdxArrayCapOff              = 0x10u;
 inline constexpr size_t   kPdxArraySizeOff             = 0x14u;

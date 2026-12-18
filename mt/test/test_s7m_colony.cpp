@@ -24,12 +24,52 @@ namespace {
 int g_pass = 0;
 int g_fail = 0;
 
+struct CheckSinkState {
+    int*   pass_ptr       = &g_pass;
+    int*   fail_ptr       = &g_fail;
+    bool   emit_to_stdout = true;
+    char*  capture_buf    = nullptr;
+    size_t capture_cap    = 0u;
+};
+
+CheckSinkState g_check_sink{};
+
+class ScopedCheckSandbox {
+public:
+    int  local_pass    = 0;
+    int  local_fail    = 0;
+    char fail_log[256] = {};
+
+    ScopedCheckSandbox() noexcept : prev_(g_check_sink) {
+        g_check_sink.pass_ptr       = &local_pass;
+        g_check_sink.fail_ptr       = &local_fail;
+        g_check_sink.emit_to_stdout = false;
+        g_check_sink.capture_buf    = fail_log;
+        g_check_sink.capture_cap    = sizeof(fail_log);
+    }
+
+    ~ScopedCheckSandbox() noexcept {
+        g_check_sink = prev_;
+    }
+
+    ScopedCheckSandbox(const ScopedCheckSandbox&)            = delete;
+    ScopedCheckSandbox& operator=(const ScopedCheckSandbox&) = delete;
+
+private:
+    CheckSinkState prev_;
+};
+
 void check(bool cond, const char* msg) {
     if (cond) {
-        ++g_pass;
+        ++(*g_check_sink.pass_ptr);
     } else {
-        ++g_fail;
-        std::printf("[FAIL] %s\n", msg);
+        ++(*g_check_sink.fail_ptr);
+        if (g_check_sink.capture_buf != nullptr && g_check_sink.capture_cap > 0u) {
+            std::snprintf(g_check_sink.capture_buf, g_check_sink.capture_cap, "[FAIL] %s\n", msg);
+        }
+        if (g_check_sink.emit_to_stdout) {
+            std::printf("[FAIL] %s\n", msg);
+        }
     }
 }
 
@@ -1015,9 +1055,15 @@ void build_synthetic_world(SyntheticWorld& w, bool enable_mid_mutation) {
         w.country_slots[c * 3].ptr = w.countries[c].data();
     }
     w.country_pool.assign(0x40, 0u);
-    *reinterpret_cast<SyntheticWorld::PoolSlot**>(w.country_pool.data() + colony_rva::kPoolSlotsOff) = w.country_slots.data();
-    *reinterpret_cast<uint32_t*>(w.country_pool.data() + colony_rva::kPoolCapOff)   = static_cast<uint32_t>(w.country_slots.size());
-    *reinterpret_cast<int32_t*>(w.country_pool.data() + colony_rva::kPoolMaxIdOff)  = 9;
+    {
+        using HeaderLayout = ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseHeaderLayout;
+        SyntheticWorld::PoolSlot* const slots_ptr = w.country_slots.data();
+        const uint32_t                  cap_val   = static_cast<uint32_t>(w.country_slots.size());
+        const int32_t                   max_val   = 9;
+        std::memcpy(w.country_pool.data() + HeaderLayout::kSlotsOffset.bytes(), &slots_ptr, sizeof(slots_ptr));
+        std::memcpy(w.country_pool.data() + HeaderLayout::kCapacityOffset.bytes(), &cap_val, sizeof(cap_val));
+        std::memcpy(w.country_pool.data() + HeaderLayout::kMaxIdOffset.bytes(), &max_val, sizeof(max_val));
+    }
 
     // 48 Active Colonies placed sparsely at even pool slots 0, 2, 4, .. 94 (pool cap = 128)
     constexpr int32_t kNumColonies = 48;
@@ -1127,14 +1173,24 @@ void build_synthetic_world(SyntheticWorld& w, bool enable_mid_mutation) {
     }
 
     w.colony_pool.assign(0x40, 0u);
-    *reinterpret_cast<SyntheticWorld::PoolSlot**>(w.colony_pool.data() + colony_rva::kPoolSlotsOff) = w.colony_slots.data();
-    *reinterpret_cast<uint32_t*>(w.colony_pool.data() + colony_rva::kPoolCapOff)  = static_cast<uint32_t>(w.colony_slots.size());
-    *reinterpret_cast<int32_t*>(w.colony_pool.data() + colony_rva::kPoolMaxIdOff) = 94;
-
     w.pg_pool.assign(0x40, 0u);
-    *reinterpret_cast<SyntheticWorld::PoolSlot**>(w.pg_pool.data() + colony_rva::kPoolSlotsOff) = w.pg_slots.data();
-    *reinterpret_cast<uint32_t*>(w.pg_pool.data() + colony_rva::kPoolCapOff)  = static_cast<uint32_t>(w.pg_slots.size());
-    *reinterpret_cast<int32_t*>(w.pg_pool.data() + colony_rva::kPoolMaxIdOff) = static_cast<int32_t>(kNumColonies * 8);
+    {
+        using HeaderLayout = ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseHeaderLayout;
+
+        SyntheticWorld::PoolSlot* const col_slots_ptr = w.colony_slots.data();
+        const uint32_t                  col_cap_val   = static_cast<uint32_t>(w.colony_slots.size());
+        const int32_t                   col_max_val   = 94;
+        std::memcpy(w.colony_pool.data() + HeaderLayout::kSlotsOffset.bytes(), &col_slots_ptr, sizeof(col_slots_ptr));
+        std::memcpy(w.colony_pool.data() + HeaderLayout::kCapacityOffset.bytes(), &col_cap_val, sizeof(col_cap_val));
+        std::memcpy(w.colony_pool.data() + HeaderLayout::kMaxIdOffset.bytes(), &col_max_val, sizeof(col_max_val));
+
+        SyntheticWorld::PoolSlot* const pg_slots_ptr = w.pg_slots.data();
+        const uint32_t                  pg_cap_val   = static_cast<uint32_t>(w.pg_slots.size());
+        const int32_t                   pg_max_val   = static_cast<int32_t>(kNumColonies * 8);
+        std::memcpy(w.pg_pool.data() + HeaderLayout::kSlotsOffset.bytes(), &pg_slots_ptr, sizeof(pg_slots_ptr));
+        std::memcpy(w.pg_pool.data() + HeaderLayout::kCapacityOffset.bytes(), &pg_cap_val, sizeof(pg_cap_val));
+        std::memcpy(w.pg_pool.data() + HeaderLayout::kMaxIdOffset.bytes(), &pg_max_val, sizeof(pg_max_val));
+    }
 
     w.colony_mgr.assign(0x28, 0u);
     *reinterpret_cast<uint32_t**>(w.colony_mgr.data() + colony_rva::kColonyMgrDataOff) = w.mgr_handles.data();
@@ -1393,38 +1449,89 @@ void test_end_to_end_2stage_occ_prng_and_verify() {
 // ============================================================================
 extern "C" ULONG _tls_index;
 
-struct ScopedMockPeTlsSlotForColonyTest {
-    void**               orig_arr      = nullptr;
-    void*                custom_arr[8] = {};
-    std::vector<uint8_t> tls_block;
-    uint32_t             slot_idx      = 1u;
-    bool                 installed     = false;
+class ScopedVirtualAlloc {
+public:
+    explicit ScopedVirtualAlloc(void* ptr = nullptr, bool* out_freed = nullptr) noexcept
+        : ptr_(static_cast<uint8_t*>(ptr)), out_freed_(out_freed) {}
 
-    explicit ScopedMockPeTlsSlotForColonyTest(uint8_t* mock_pe, uint32_t pe_tls_rva)
-        : tls_block(0x11000u, 0u)
-    {
-        orig_arr = reinterpret_cast<void**>(__readgsqword(0x58));
-        if (orig_arr != nullptr && _tls_index < 6u) {
-            for (ULONG i = 0; i <= _tls_index; ++i) {
-                custom_arr[i] = orig_arr[i];
+    ~ScopedVirtualAlloc() noexcept {
+        reset();
+    }
+
+    ScopedVirtualAlloc(const ScopedVirtualAlloc&)            = delete;
+    ScopedVirtualAlloc& operator=(const ScopedVirtualAlloc&) = delete;
+
+    uint8_t* get() const noexcept { return ptr_; }
+    explicit operator bool() const noexcept { return ptr_ != nullptr; }
+
+    void reset() noexcept {
+        if (ptr_ != nullptr) {
+            const BOOL ok = VirtualFree(ptr_, 0, MEM_RELEASE);
+            if (out_freed_ != nullptr) {
+                *out_freed_ = (ok != FALSE);
             }
-            slot_idx             = static_cast<uint32_t>(_tls_index + 1u);
-            custom_arr[slot_idx] = tls_block.data();
-            *reinterpret_cast<uint32_t*>(mock_pe + pe_tls_rva) = slot_idx;
-            __writegsqword(0x58, reinterpret_cast<uintptr_t>(custom_arr));
-            installed = true;
+            ptr_ = nullptr;
+        }
+    }
+
+private:
+    uint8_t* ptr_       = nullptr;
+    bool*    out_freed_ = nullptr;
+};
+
+enum class MockPeTlsInstallMode : uint8_t {
+    kNormal = 0,
+    kForceFailNullTebArray,
+    kForceFailTlsIndexOutOfRange,
+};
+
+class ScopedMockPeTlsSlotForColonyTest {
+public:
+    explicit ScopedMockPeTlsSlotForColonyTest(
+        uint8_t*             mock_pe,
+        uint32_t             pe_tls_rva,
+        MockPeTlsInstallMode mode = MockPeTlsInstallMode::kNormal)
+        : tls_block_(0x11000u, 0u)
+    {
+        void** const real_teb_arr = reinterpret_cast<void**>(__readgsqword(0x58));
+        orig_arr_ = (mode == MockPeTlsInstallMode::kForceFailNullTebArray) ? nullptr : real_teb_arr;
+        const ULONG eff_tls_index =
+            (mode == MockPeTlsInstallMode::kForceFailTlsIndexOutOfRange) ? 64u : _tls_index;
+
+        if (mock_pe != nullptr && orig_arr_ != nullptr && eff_tls_index < 6u) {
+            for (ULONG i = 0; i <= eff_tls_index; ++i) {
+                custom_arr_[i] = orig_arr_[i];
+            }
+            slot_idx_              = static_cast<uint32_t>(eff_tls_index + 1u);
+            custom_arr_[slot_idx_] = tls_block_.data();
+            *reinterpret_cast<uint32_t*>(mock_pe + pe_tls_rva) = slot_idx_;
+            __writegsqword(0x58, reinterpret_cast<uintptr_t>(custom_arr_));
+            installed_ = true;
         }
     }
 
     ~ScopedMockPeTlsSlotForColonyTest() noexcept {
-        if (installed) {
-            __writegsqword(0x58, reinterpret_cast<uintptr_t>(orig_arr));
+        if (installed_) {
+            __writegsqword(0x58, reinterpret_cast<uintptr_t>(orig_arr_));
         }
     }
 
+    bool installed() const noexcept { return installed_; }
+    uint8_t* tls_block_data() noexcept { return tls_block_.data(); }
+    const uint8_t* tls_block_data() const noexcept { return tls_block_.data(); }
+
     ScopedMockPeTlsSlotForColonyTest(const ScopedMockPeTlsSlotForColonyTest&)            = delete;
     ScopedMockPeTlsSlotForColonyTest& operator=(const ScopedMockPeTlsSlotForColonyTest&) = delete;
+
+private:
+    void**               orig_arr_      = nullptr;
+    void*                custom_arr_[8] = {};
+    std::vector<uint8_t> tls_block_;
+    uint32_t             slot_idx_      = 1u;
+    bool                 installed_     = false;
 };
+
+using ScopedMockExePeTls = ScopedMockPeTlsSlotForColonyTest;
 
 struct MockS7NativeOpinionCache {
     uint32_t dim;
@@ -1434,8 +1541,10 @@ struct MockS7NativeOpinionCache {
 
 const uint8_t* g_p2c_s7_tls_block_ptr       = nullptr;
 uint32_t       g_p2c_s7_observed_cache_dim  = 0u;
+uint32_t       g_p2c_s7_probe_calls         = 0u;
 
 void* __fastcall mock_p2c_coord_to_planet_with_tls_probe(void* coord_ptr) {
+    ++g_p2c_s7_probe_calls;
     if (g_p2c_s7_tls_block_ptr) {
         const auto* cache = *reinterpret_cast<const MockS7NativeOpinionCache* const*>(
             g_p2c_s7_tls_block_ptr + mts::s7m::colony_rva::kPeTlsOpinionCachePtrOff);
@@ -1444,6 +1553,184 @@ void* __fastcall mock_p2c_coord_to_planet_with_tls_probe(void* coord_ptr) {
         }
     }
     return SyntheticWorld::fn_coord_to_planet(coord_ptr);
+}
+
+struct ScopedColonyPhase2cReset {
+    ScopedColonyPhase2cReset() noexcept = default;
+    ~ScopedColonyPhase2cReset() noexcept {
+        g_p2c_s7_tls_block_ptr = nullptr;
+        mts::s7m::configure_s7m_colony_test_env(nullptr);
+        mts::s7m::shutdown_s7m_colony(false);
+        g_active_world = nullptr;
+    }
+    ScopedColonyPhase2cReset(const ScopedColonyPhase2cReset&)            = delete;
+    ScopedColonyPhase2cReset& operator=(const ScopedColonyPhase2cReset&) = delete;
+};
+
+void run_phase2c_stage1_pe_tls_test(
+    MockPeTlsInstallMode tls_mode          = MockPeTlsInstallMode::kNormal,
+    bool*                out_body_entered  = nullptr,
+    uintptr_t*           out_alloc_addr    = nullptr,
+    bool*                out_virtual_freed = nullptr)
+{
+    using namespace mts::s7m;
+    using HeaderLayout = ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseHeaderLayout;
+
+    if (out_body_entered)  *out_body_entered  = false;
+    if (out_alloc_addr)    *out_alloc_addr    = 0u;
+    if (out_virtual_freed) *out_virtual_freed = false;
+
+    constexpr size_t kMockPeSpan = 0x03500000u;
+    ScopedVirtualAlloc mock_pe_alloc(
+        VirtualAlloc(nullptr, kMockPeSpan, MEM_RESERVE, PAGE_NOACCESS),
+        out_virtual_freed);
+    uint8_t* const mock_pe = mock_pe_alloc.get();
+    check(mock_pe != nullptr, "Phase 2C: reserved sparse mock PE image for Stage-1 TLS country_dim probe");
+    if (!mock_pe) {
+        return;
+    }
+    if (out_alloc_addr) {
+        *out_alloc_addr = reinterpret_cast<uintptr_t>(mock_pe);
+    }
+
+    auto commit_rva = [&](uint32_t rva) -> bool {
+        const uintptr_t page = (reinterpret_cast<uintptr_t>(mock_pe) + rva) & ~uintptr_t{0xFFFu};
+        return VirtualAlloc(reinterpret_cast<void*>(page), 0x2000u, MEM_COMMIT, PAGE_READWRITE) != nullptr;
+    };
+    const bool pe_ok = commit_rva(colony_rva::kPeTlsIndex) && commit_rva(colony_rva::kGlobalAiOpinionCache);
+    check(pe_ok, "Phase 2C: committed mock kPeTlsIndex & kGlobalAiOpinionCache pages");
+    if (!pe_ok) {
+        return;
+    }
+
+    ScopedMockExePeTls tls_guard(mock_pe, colony_rva::kPeTlsIndex, tls_mode);
+    check(tls_guard.installed(), "Phase 2C: installed temporary mock PE TLS slot for S7ScopedWorkerTlsGuard");
+    if (!tls_guard.installed()) {
+        return;
+    }
+
+    // Declared after mock_pe_alloc and tls_guard so teardown resets s7m_colony before releasing TLS/virtual memory.
+    ScopedColonyPhase2cReset reset_guard;
+    if (out_body_entered) {
+        *out_body_entered = true;
+    }
+    g_p2c_s7_tls_block_ptr = tls_guard.tls_block_data();
+
+    auto probe_stage1_for_pool_hdr = [&](uint32_t col_cap_override, int32_t max_cid_override, bool null_cntry_pool,
+                                         uint64_t* out_inspected) -> uint32_t {
+        SyntheticWorld w;
+        build_synthetic_world(w, false);
+        std::memcpy(
+            w.colony_pool.data() + HeaderLayout::kCapacityOffset.bytes(),
+            &col_cap_override,
+            sizeof(col_cap_override));
+        std::memcpy(
+            w.country_pool.data() + HeaderLayout::kMaxIdOffset.bytes(),
+            &max_cid_override,
+            sizeof(max_cid_override));
+        g_active_world = &w;
+
+        S7ColonyTestEnv env = make_test_env(w, 1u, 0u); // 1 thread -> stage1_worker_fn runs inline on current thread
+        if (null_cntry_pool) {
+            env.country_pool_ptr = nullptr;
+        }
+        env.fn_planet_get_coord = &mock_p2c_coord_to_planet_with_tls_probe;
+        env.mock_exe_base       = reinterpret_cast<uintptr_t>(mock_pe);
+        configure_s7m_colony_test_env(&env);
+
+        g_p2c_s7_observed_cache_dim = 0u;
+        const uint32_t date_ticks = 240000u;
+        test_invoke_colony_mgr_monthly(w.colony_mgr.data(), &date_ticks, w.rand_arr_1000);
+        if (out_inspected) {
+            *out_inspected = get_s7m_colony_stats().stage1_colonies_inspected;
+        }
+        configure_s7m_colony_test_env(nullptr);
+        g_active_world = nullptr;
+        return g_p2c_s7_observed_cache_dim;
+    };
+
+    // col_pool_view.capacity() guard rails: 0 and (1u << 20) + 1 skip Stage 1 cleanly
+    uint64_t inspected_0 = 999u, inspected_big = 999u, inspected_ok = 0u;
+    probe_stage1_for_pool_hdr(0u, 9, false, &inspected_0);
+    probe_stage1_for_pool_hdr((1u << 20) + 1u, 9, false, &inspected_big);
+    const uint32_t dim_9 = probe_stage1_for_pool_hdr(128u, 9, false, &inspected_ok);
+    check(inspected_0 == 0u && inspected_big == 0u && inspected_ok == 48u && dim_9 == 10u,
+          "Phase 2C: Stage-1 col_pool_view.capacity() enforces [1, 1<<20] bounds and max_cid==9 sets country_dim==10");
+
+    // cntry_pool_view.max_id() signed boundaries:
+    //   -1 -> default 128; 0 -> 1; 510 -> 511; 511 -> default 128; 32767 -> 128; 32768 -> 128
+    check(probe_stage1_for_pool_hdr(128u, -1,    false, nullptr) == 128u &&
+          probe_stage1_for_pool_hdr(128u, 0,     false, nullptr) == 1u   &&
+          probe_stage1_for_pool_hdr(128u, 510,   false, nullptr) == 511u &&
+          probe_stage1_for_pool_hdr(128u, 511,   false, nullptr) == 128u &&
+          probe_stage1_for_pool_hdr(128u, 32767, false, nullptr) == 128u &&
+          probe_stage1_for_pool_hdr(128u, 32768, false, nullptr) == 128u,
+          "Phase 2C: Stage-1 cntry_pool_view.max_id() signed boundaries (-1->128, 0->1, 510->511, 511->128, 32767->128, 32768->128) exact");
+
+    uint64_t inspected_null_cntry = 0u;
+    const uint32_t dim_null_cntry = probe_stage1_for_pool_hdr(128u, 9, true, &inspected_null_cntry);
+    check(inspected_null_cntry == 48u && dim_null_cntry == 0u,
+          "Phase 2C: Stage-1 null country_pool safely skips max_id() dereference and aborts OCC prewarm cleanly");
+}
+
+void test_phase2c_stage1_mock_pe_tls_install_failure_abort() {
+    using namespace mts::s7m;
+
+    void** const orig_teb_arr = reinterpret_cast<void**>(__readgsqword(0x58));
+    const ULONG  snap_count   = (orig_teb_arr != nullptr && _tls_index < 8u) ? (_tls_index + 1u) : 0u;
+    void*        saved_slots[8] = {};
+    for (ULONG i = 0; i < snap_count; ++i) {
+        saved_slots[i] = orig_teb_arr[i];
+    }
+
+    const MockPeTlsInstallMode kFailureModes[2] = {
+        MockPeTlsInstallMode::kForceFailTlsIndexOutOfRange,
+        MockPeTlsInstallMode::kForceFailNullTebArray,
+    };
+
+    for (size_t m = 0; m < 2u; ++m) {
+        configure_s7m_colony_test_env(nullptr);
+        shutdown_s7m_colony(false);
+        g_active_world              = nullptr;
+        g_p2c_s7_tls_block_ptr      = nullptr;
+        g_p2c_s7_observed_cache_dim = 0u;
+        g_p2c_s7_probe_calls        = 0u;
+
+        bool      body_entered  = false;
+        uintptr_t alloc_addr    = 0u;
+        bool      virtual_freed = false;
+        int       sandbox_pass  = 0;
+        int       sandbox_fail  = 0;
+        bool      has_fail_tag  = false;
+        {
+            ScopedCheckSandbox sandbox;
+            run_phase2c_stage1_pe_tls_test(kFailureModes[m], &body_entered, &alloc_addr, &virtual_freed);
+            sandbox_pass = sandbox.local_pass;
+            sandbox_fail = sandbox.local_fail;
+            has_fail_tag = (std::strstr(sandbox.fail_log, "[FAIL]") != nullptr);
+        }
+
+        MEMORY_BASIC_INFORMATION mbi{};
+        const SIZE_T vq = (alloc_addr != 0u)
+            ? VirtualQuery(reinterpret_cast<const void*>(alloc_addr), &mbi, sizeof(mbi))
+            : 0u;
+
+        void** const cur_teb_arr = reinterpret_cast<void**>(__readgsqword(0x58));
+        bool teb_intact = (cur_teb_arr == orig_teb_arr);
+        for (ULONG i = 0; teb_intact && i < snap_count; ++i) {
+            if (cur_teb_arr[i] != saved_slots[i]) {
+                teb_intact = false;
+            }
+        }
+
+        check(sandbox_fail == 1 && sandbox_pass == 2 && has_fail_tag,
+              "Phase 2C: Stage-1 mock PE TLS failure self-test increments failure counter by 1 and logs [FAIL]");
+        check(!body_entered && g_p2c_s7_tls_block_ptr == nullptr &&
+              g_p2c_s7_probe_calls == 0u && !get_s7m_colony_stats().enabled,
+              "Phase 2C: Stage-1 mock PE TLS failure self-test aborts immediately before configure_s7m_colony_test_env or production entry");
+        check(alloc_addr != 0u && virtual_freed && vq != 0u && mbi.State == MEM_FREE && teb_intact,
+              "Phase 2C: Stage-1 mock PE TLS failure self-test releases VirtualAlloc pages cleanly and keeps real TEB TLS array 100% intact");
+    }
 }
 
 void test_phase2c_ref_database_view_and_colony_pools() {
@@ -1470,8 +1757,9 @@ void test_phase2c_ref_database_view_and_colony_pools() {
     // ------------------------------------------------------------------------
     // 6A: Side-by-side PdxRefDatabaseView contract matrix & PAGE_NOACCESS proofs
     // ------------------------------------------------------------------------
-    uint8_t* const noaccess_page = static_cast<uint8_t*>(
+    ScopedVirtualAlloc noaccess_alloc(
         VirtualAlloc(nullptr, 0x1000u, MEM_RESERVE, PAGE_NOACCESS));
+    uint8_t* const noaccess_page = noaccess_alloc.get();
     check(noaccess_page != nullptr, "Phase 2C: allocated PAGE_NOACCESS page for hardware short-circuit verification");
     if (!noaccess_page) return;
 
@@ -1487,9 +1775,9 @@ void test_phase2c_ref_database_view_and_colony_pools() {
 
     auto make_pool_buf = [](const SyntheticWorld::PoolSlot* slots, uint32_t cap, int32_t max_id) {
         std::vector<uint8_t> buf(0x40u, 0u);
-        *reinterpret_cast<const SyntheticWorld::PoolSlot**>(buf.data() + colony_rva::kPoolSlotsOff) = slots;
-        *reinterpret_cast<uint32_t*>(buf.data() + colony_rva::kPoolCapOff)                          = cap;
-        *reinterpret_cast<int32_t*>(buf.data()  + colony_rva::kPoolMaxIdOff)                        = max_id;
+        std::memcpy(buf.data() + HeaderLayout::kSlotsOffset.bytes(), &slots, sizeof(slots));
+        std::memcpy(buf.data() + HeaderLayout::kCapacityOffset.bytes(), &cap, sizeof(cap));
+        std::memcpy(buf.data() + HeaderLayout::kMaxIdOffset.bytes(), &max_id, sizeof(max_id));
         return buf;
     };
 
@@ -1580,93 +1868,31 @@ void test_phase2c_ref_database_view_and_colony_pools() {
               "Phase 2C: PopGroup (+0x10) and Country (+0x20) layout views resolve exact handles");
     }
 
-    VirtualFree(noaccess_page, 0, MEM_RELEASE);
+    noaccess_alloc.reset();
+
+    // ------------------------------------------------------------------------
+    // 6B-neg: Isolated negative self-test proving mock PE TLS install failure logs [FAIL],
+    //         increments failure count, releases VirtualAlloc pages, never touches real thread TLS
+    //         or production entrypoints, and leaves subsequent normal tests clean
+    // ------------------------------------------------------------------------
+    test_phase2c_stage1_mock_pe_tls_install_failure_abort();
 
     // ------------------------------------------------------------------------
     // 6B: Production run_stage1_parallel_precompute & detour_calc_pop_ethic_weights
     //     boundaries: col_pool.capacity(), cntry_pool.max_id() (-1, 0, 9, 510, 511, 32767, 32768),
     //     stale handle / destruction invalidation, and pool swap re-fetch
     // ------------------------------------------------------------------------
-    constexpr size_t kMockPeSpan = 0x03500000u;
-    uint8_t* const mock_pe = static_cast<uint8_t*>(
-        VirtualAlloc(nullptr, kMockPeSpan, MEM_RESERVE, PAGE_NOACCESS));
-    check(mock_pe != nullptr, "Phase 2C: reserved sparse mock PE image for Stage-1 TLS country_dim probe");
-    if (!mock_pe) return;
-
-    auto commit_rva = [&](uint32_t rva) -> bool {
-        const uintptr_t page = (reinterpret_cast<uintptr_t>(mock_pe) + rva) & ~uintptr_t{0xFFFu};
-        return VirtualAlloc(reinterpret_cast<void*>(page), 0x2000u, MEM_COMMIT, PAGE_READWRITE) != nullptr;
-    };
-    const bool pe_ok = commit_rva(colony_rva::kPeTlsIndex) && commit_rva(colony_rva::kGlobalAiOpinionCache);
-    check(pe_ok, "Phase 2C: committed mock kPeTlsIndex & kGlobalAiOpinionCache pages");
-    if (!pe_ok) {
-        VirtualFree(mock_pe, 0, MEM_RELEASE);
-        return;
-    }
-
-    {
-        ScopedMockPeTlsSlotForColonyTest tls_scope(mock_pe, colony_rva::kPeTlsIndex);
-        check(tls_scope.installed, "Phase 2C: installed temporary mock PE TLS slot for S7ScopedWorkerTlsGuard");
-        g_p2c_s7_tls_block_ptr = tls_scope.tls_block.data();
-
-        auto probe_stage1_for_pool_hdr = [&](uint32_t col_cap_override, int32_t max_cid_override, bool null_cntry_pool,
-                                             uint64_t* out_inspected) -> uint32_t {
-            SyntheticWorld w;
-            build_synthetic_world(w, false);
-            *reinterpret_cast<uint32_t*>(w.colony_pool.data() + colony_rva::kPoolCapOff)   = col_cap_override;
-            *reinterpret_cast<int32_t*>(w.country_pool.data() + colony_rva::kPoolMaxIdOff) = max_cid_override;
-            g_active_world = &w;
-
-            S7ColonyTestEnv env = make_test_env(w, 1u, 0u); // 1 thread -> stage1_worker_fn runs inline on current thread
-            if (null_cntry_pool) {
-                env.country_pool_ptr = nullptr;
-            }
-            env.fn_planet_get_coord = &mock_p2c_coord_to_planet_with_tls_probe;
-            env.mock_exe_base       = reinterpret_cast<uintptr_t>(mock_pe);
-            configure_s7m_colony_test_env(&env);
-
-            g_p2c_s7_observed_cache_dim = 0u;
-            const uint32_t date_ticks = 240000u;
-            test_invoke_colony_mgr_monthly(w.colony_mgr.data(), &date_ticks, w.rand_arr_1000);
-            if (out_inspected) {
-                *out_inspected = get_s7m_colony_stats().stage1_colonies_inspected;
-            }
-            configure_s7m_colony_test_env(nullptr);
-            g_active_world = nullptr;
-            return g_p2c_s7_observed_cache_dim;
-        };
-
-        // col_pool_view.capacity() guard rails: 0 and (1u << 20) + 1 skip Stage 1 cleanly
-        uint64_t inspected_0 = 999u, inspected_big = 999u, inspected_ok = 0u;
-        probe_stage1_for_pool_hdr(0u, 9, false, &inspected_0);
-        probe_stage1_for_pool_hdr((1u << 20) + 1u, 9, false, &inspected_big);
-        const uint32_t dim_9 = probe_stage1_for_pool_hdr(128u, 9, false, &inspected_ok);
-        check(inspected_0 == 0u && inspected_big == 0u && inspected_ok == 48u && dim_9 == 10u,
-              "Phase 2C: Stage-1 col_pool_view.capacity() enforces [1, 1<<20] bounds and max_cid==9 sets country_dim==10");
-
-        // cntry_pool_view.max_id() signed boundaries:
-        //   -1 -> default 128; 0 -> 1; 510 -> 511; 511 -> default 128; 32767 -> 128; 32768 -> 128
-        check(probe_stage1_for_pool_hdr(128u, -1,    false, nullptr) == 128u &&
-              probe_stage1_for_pool_hdr(128u, 0,     false, nullptr) == 1u   &&
-              probe_stage1_for_pool_hdr(128u, 510,   false, nullptr) == 511u &&
-              probe_stage1_for_pool_hdr(128u, 511,   false, nullptr) == 128u &&
-              probe_stage1_for_pool_hdr(128u, 32767, false, nullptr) == 128u &&
-              probe_stage1_for_pool_hdr(128u, 32768, false, nullptr) == 128u,
-              "Phase 2C: Stage-1 cntry_pool_view.max_id() signed boundaries (-1->128, 0->1, 510->511, 511->128, 32767->128, 32768->128) exact");
-
-        uint64_t inspected_null_cntry = 0u;
-        const uint32_t dim_null_cntry = probe_stage1_for_pool_hdr(128u, 9, true, &inspected_null_cntry);
-        check(inspected_null_cntry == 48u && dim_null_cntry == 0u,
-              "Phase 2C: Stage-1 null country_pool safely skips max_id() dereference and aborts OCC prewarm cleanly");
-
-        g_p2c_s7_tls_block_ptr = nullptr;
-    }
+    bool normal_stage1_entered = false;
+    run_phase2c_stage1_pe_tls_test(MockPeTlsInstallMode::kNormal, &normal_stage1_entered);
+    check(normal_stage1_entered,
+          "Phase 2C: Stage-1 normal PE TLS test executes and passes cleanly after isolated failure-abort self-test");
 
     // Colony destruction / slot reuse invalidation & pool swap re-fetch on detour_calc_pop_ethic_weights
     {
         SyntheticWorld w;
         build_synthetic_world(w, false);
         g_active_world = &w;
+        ScopedColonyPhase2cReset ethic_reset_guard;
         S7ColonyTestEnv env = make_test_env(w, 2u, 0u);
         configure_s7m_colony_test_env(&env);
 
@@ -1686,12 +1912,7 @@ void test_phase2c_ref_database_view_and_colony_pools() {
 
         std::free(out1.data);
         std::free(out2.data);
-        configure_s7m_colony_test_env(nullptr);
-        shutdown_s7m_colony(false);
-        g_active_world = nullptr;
     }
-
-    VirtualFree(mock_pe, 0, MEM_RELEASE);
 }
 
 } // namespace
