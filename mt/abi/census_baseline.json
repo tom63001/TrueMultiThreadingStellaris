@@ -7722,6 +7722,48 @@
       ],
       "function": "s6_gui_update_elements_entry",
       "reason": "Phase 1 embedded CPdxArrayHeader read-only pilot (from_embedded +0x160)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/opt_micro.cpp",
+      "forbid_raw_offsets": [
+        8,
+        16,
+        20
+      ],
+      "function": "micro_ship_serial_fast",
+      "reason": "Phase 2A kStaticShipPtrArr CPdxArrayHeader read-only migration (mts::sdk::PdxArrayConstView)"
+    },
+    {
+      "access": "read",
+      "file": "mt/src/opt_s4_micro.cpp",
+      "forbid_patterns": [
+        "kStaticShipPtrArr\\s*\\+"
+      ],
+      "function": "detour_fleet_move_mgr",
+      "reason": "Phase 2A S4M1 kStaticShipPtrArr CPdxArrayHeader read-only migration (mts::sdk::PdxArrayConstView)"
+    },
+    {
+      "access": "read",
+      "file": "mt/src/opt_s4_micro.cpp",
+      "forbid_raw_offsets": [
+        8,
+        16,
+        20
+      ],
+      "function": "micro_s4_build_ship_ptrs",
+      "reason": "Phase 2A S4M3 kStaticShipPtrArr CPdxArrayHeader read-only migration preserving raw +0x14 size write"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/opt_s4_micro.cpp",
+      "forbid_raw_offsets": [
+        8,
+        16,
+        20
+      ],
+      "function": "detour_update_ship_par_top",
+      "reason": "Phase 2A S4M4 kStaticShipPtrArr CPdxArrayHeader lazy read-only migration (mts::sdk::PdxArrayConstView)"
     }
   ],
   "files": {

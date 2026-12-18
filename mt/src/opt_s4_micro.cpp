@@ -11,6 +11,9 @@
 #include <windows.h>
 #include <xmmintrin.h>
 
+#include "mts_sdk/array_view.h"
+#include "win64_v462_9281/layouts.g.h"
+
 namespace mts {
 
 // ============================================================================
@@ -343,6 +346,11 @@ void s4_compute_hangar_update_exact(const S4HangarUpdateParams& p,
 // ============================================================================
 namespace {
 
+using V462PdxArrayLayout = ::mts::sdk::gen::win64_v462_9281::CPdxArrayHeaderLayout;
+template <typename ElemT>
+using V462PdxArrayConstView = ::mts::sdk::PdxArrayConstView<ElemT, V462PdxArrayLayout>;
+static_assert(sizeof(V462PdxArrayConstView<uint8_t*>) == sizeof(void*));
+
 // 5 Detour prologues (all pdata=True, clean 5B stolen)
 constexpr uint8_t kSigFleetMoveMgrMicro[12] = {
     0x48, 0x89, 0x54, 0x24, 0x10, 0x48, 0x89, 0x4c, 0x24, 0x08, 0x55, 0x53
@@ -464,6 +472,10 @@ public:
     void set_keep_warm(bool warm) {
         keep_warm_ = warm ? 1 : 0;
         _ReadWriteBarrier();
+    }
+
+    bool is_keep_warm() const noexcept {
+        return keep_warm_ != 0;
     }
 
     void dispatch(WorkFn fn, void* user_ctx) {
@@ -1692,8 +1704,10 @@ void __fastcall detour_fleet_move_mgr(void* a1, void* a2) {
     }
 
     // --- Ship Phases F4 + F5 (fused 2-phase barrier!) ---
-    const int32_t n_ships = *reinterpret_cast<const int32_t*>(b + s4_micro_rva::kStaticShipPtrArr + 0x14);
-    uint8_t** const ships = *reinterpret_cast<uint8_t***>(b + s4_micro_rva::kStaticShipPtrArr + 0x08);
+    const auto ship_arr = V462PdxArrayConstView<uint8_t*>::from_raw(
+        reinterpret_cast<const void*>(b + s4_micro_rva::kStaticShipPtrArr));
+    const int32_t n_ships = ship_arr.size();
+    uint8_t** const ships = (n_ships > 0) ? ship_arr.data() : nullptr;
 
     if (n_ships > 0 && ships) {
         S4M1ShipCtx sctx{};
@@ -2226,9 +2240,9 @@ extern "C" void __fastcall micro_s4_build_ship_ptrs(uint8_t* game_state) {
 
     const uintptr_t b = g_s4m.exe_base;
     uint8_t* const arr_hdr = reinterpret_cast<uint8_t*>(b + s4_micro_rva::kStaticShipPtrArr);
-    uint8_t** const dst    = *reinterpret_cast<uint8_t***>(arr_hdr + 0x08);
-    const int32_t   cap    = *reinterpret_cast<const int32_t*>(arr_hdr + 0x10);
-    if (!dst || cap < count) return; // Vanilla 0x002effb5..0x002f0035 guarantees cap >= count
+    const auto ship_arr    = V462PdxArrayConstView<uint8_t*>::from_raw(arr_hdr);
+    uint8_t** const dst    = ship_arr.data();
+    if (!dst || ship_arr.capacity() < count) return; // Vanilla 0x002effb5..0x002f0035 guarantees cap >= count
 
     g_s4m.pool.set_keep_warm(true);
 
@@ -2331,7 +2345,9 @@ void s4m4_ship_par_worker(uint32_t tid, uint32_t nthreads, void* user_ctx) {
 void __fastcall detour_update_ship_par_top(void* a1, void* a2) {
     ++g_s4m.m4_calls;
     const uintptr_t b = g_s4m.exe_base;
-    const int32_t n = *reinterpret_cast<const int32_t*>(b + s4_micro_rva::kStaticShipPtrArr + 0x14);
+    const auto ship_arr = V462PdxArrayConstView<uint8_t*>::from_raw(
+        reinterpret_cast<const void*>(b + s4_micro_rva::kStaticShipPtrArr));
+    const int32_t n = ship_arr.size();
     if (n <= 0) {
         g_s4m.pool.set_keep_warm(false);
         return;
@@ -2408,7 +2424,7 @@ void __fastcall detour_update_ship_par_top(void* a1, void* a2) {
 
     // Dispatch parallel scan over g_StaticShipPtrArr on S4MicroPool, then PARK pool immediately
     // (S4M4 is the LAST S4MicroPool phase before Stage 3B M1's MicroWorkerPool runs at 0x002f00cc!)
-    uint8_t** const ships = *reinterpret_cast<uint8_t***>(b + s4_micro_rva::kStaticShipPtrArr + 0x08);
+    uint8_t** const ships = ship_arr.data();
     if (ships) {
         auto* const in_par_ptr = reinterpret_cast<uint8_t*>(b + s4_micro_rva::kInParallelFlagGlobal);
         const uint8_t old_par  = *in_par_ptr;
@@ -3205,6 +3221,69 @@ void append_opt_s4_micro_json(char* buf, size_t buf_cap, size_t* pos) {
         static_cast<unsigned long long>(s.m6_hangar_combat_fb),
         static_cast<unsigned long long>(s.verify_checked),
         static_cast<unsigned long long>(s.verify_mismatches));
+}
+
+// Hermetic unit-test entry points for Phase 2A S4M1 / S4M3 / S4M4 (`mt/test/test_s4_micro.cpp`).
+void configure_opt_s4_micro_for_test(
+    uintptr_t mock_exe_base,
+    uint32_t  worker_threads,
+    void*     (__fastcall* fn_get_dbg_tracker)(),
+    void      (__fastcall* fn_flush_dbg_tracker)(void*),
+    void      (__fastcall* fn_dbg_tracker_log)(const char*, int32_t, const char*, int32_t, uint32_t),
+    void      (__fastcall* fn_ship_par_body)(uint8_t*, uint32_t, const void*),
+    void      (__fastcall* orig_ship_par_top)(void*, void*),
+    bool      keep_aura_or_shippar) noexcept
+{
+    g_s4m.pool.shutdown(false);
+    for (uint32_t t = 0; t < S4MicroWorkerPool::kMaxWorkers; ++t) {
+        g_s4m.f3_active_buckets[t].clear();
+        g_s4m.f5_dirty_ships[t].clear();
+        g_s4m.ship_ptr_buckets[t].clear();
+    }
+    g_s4m.exe_base                = mock_exe_base;
+    g_s4m.verify_limit            = 0;
+    g_s4m.feat_fleetmove          = keep_aura_or_shippar;
+    g_s4m.feat_aura               = false;
+    g_s4m.feat_shipptr            = true;
+    g_s4m.feat_shippar            = keep_aura_or_shippar;
+    g_s4m.fn_get_dbg_tracker      = fn_get_dbg_tracker;
+    g_s4m.fn_flush_dbg_tracker    = fn_flush_dbg_tracker;
+    g_s4m.fn_dbg_tracker_log      = fn_dbg_tracker_log;
+    g_s4m.fn_ship_par_body        = fn_ship_par_body;
+    g_s4m.orig_ship_par_top       = orig_ship_par_top;
+    g_s4m.m1_calls                = 0;
+    g_s4m.m1_f4_stationary_zerowr = 0;
+    g_s4m.m1_f4_moving            = 0;
+    g_s4m.m1_f4_combat            = 0;
+    g_s4m.m1_f5_dirty_copyback    = 0;
+    g_s4m.m3_calls                = 0;
+    g_s4m.m3_ships_resolved       = 0;
+    g_s4m.m4_calls                = 0;
+    g_s4m.m4_rng_o1_skipped       = 0;
+    g_s4m.m4_ships_combat_ran     = 0;
+    g_s4m.m4_fallbacks            = 0;
+    g_s4m.pool.configure(worker_threads, false, 0);
+    g_s4m.pool.set_keep_warm(false);
+}
+
+void set_opt_s4_keep_warm_for_test(bool warm) noexcept {
+    g_s4m.pool.set_keep_warm(warm);
+}
+
+bool get_opt_s4_keep_warm_for_test() noexcept {
+    return g_s4m.pool.is_keep_warm();
+}
+
+void invoke_opt_s4_m1_for_test(void* a1, void* a2) noexcept {
+    detour_fleet_move_mgr(a1, a2);
+}
+
+void invoke_opt_s4_m3_for_test(uint8_t* game_state) noexcept {
+    micro_s4_build_ship_ptrs(game_state);
+}
+
+void invoke_opt_s4_m4_for_test(void* a1, void* a2) noexcept {
+    detour_update_ship_par_top(a1, a2);
 }
 
 } // namespace mts

@@ -1208,8 +1208,11 @@ def run_selftest() -> int:
             loaded_rep.abi_manifest_summary["verified_layout_records"] == ["clausewitz.CPdxArrayHeader"],
             "ABI manifest summary missing verified clausewitz.CPdxArrayHeader",
         )
+        expected_pdx_consumers = list(spec_462.records["clausewitz.CPdxArrayHeader"].consumers)
         _check(
-            loaded_rep.abi_manifest_summary["consumers_by_record"]["clausewitz.CPdxArrayHeader"] == ["opt_s6_render"],
+            "opt_s6_render" in expected_pdx_consumers
+            and loaded_rep.abi_manifest_summary["consumers_by_record"]["clausewitz.CPdxArrayHeader"]
+            == expected_pdx_consumers,
             "ABI manifest summary consumers_by_record mismatch",
         )
 

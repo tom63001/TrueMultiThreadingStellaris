@@ -11,6 +11,9 @@
 #include <windows.h>
 #include <xmmintrin.h>
 
+#include "mts_sdk/array_view.h"
+#include "win64_v462_9281/layouts.g.h"
+
 namespace mts {
 
 // ============================================================================
@@ -167,6 +170,11 @@ const uint8_t* probe_fleet_combat_map(const uint8_t* map_hdr, uint32_t fleet_id)
 // Audited Signatures & Verification Descriptor Table (compatible w/ verify_all.py)
 // ============================================================================
 namespace {
+
+using V462PdxArrayLayout = ::mts::sdk::gen::win64_v462_9281::CPdxArrayHeaderLayout;
+template <typename ElemT>
+using V462PdxArrayConstView = ::mts::sdk::PdxArrayConstView<ElemT, V462PdxArrayLayout>;
+static_assert(sizeof(V462PdxArrayConstView<uint8_t*>) == sizeof(void*));
 
 // 6 Detour prologues (all pdata=True, clean 5B stolen)
 constexpr uint8_t kSigSinQuarterTurn[12] = {
@@ -815,8 +823,10 @@ extern "C" void __fastcall micro_ship_serial_fast(uint8_t* /*game_state*/, int64
     ++g_micro.m1_calls;
     if (r12_count <= 0) return;
 
-    uint8_t** const ships = *reinterpret_cast<uint8_t***>(g_micro.exe_base + micro_rva::kStaticShipPtrArr + 0x08);
-    const int32_t arr_sz  = *reinterpret_cast<const int32_t*>(g_micro.exe_base + micro_rva::kStaticShipPtrArr + 0x14);
+    const auto ship_arr = V462PdxArrayConstView<uint8_t*>::from_raw(
+        reinterpret_cast<const void*>(g_micro.exe_base + micro_rva::kStaticShipPtrArr));
+    uint8_t** const ships = ship_arr.data();
+    const int32_t arr_sz  = ship_arr.size();
     if (!ships || arr_sz < r12_count) {
         // Safety fallback: clamp to arr_sz if unexpected mismatch
         if (!ships || arr_sz <= 0) return;
@@ -2055,6 +2065,31 @@ void append_opt_micro_json(char* buf, size_t buf_cap, size_t* pos) {
         static_cast<unsigned long long>(s.verify_sin_mismatches),
         static_cast<unsigned long long>(s.verify_move_checked),
         static_cast<unsigned long long>(s.verify_move_mismatches));
+}
+
+// Hermetic unit-test entry points for Phase 2A Micro M1 (`mt/test/test_micro.cpp`).
+void configure_opt_micro_m1_for_test(
+    uintptr_t mock_exe_base,
+    void (__fastcall* fn_ship_serial)(uint8_t*),
+    void (__fastcall* fn_hangar)(uint8_t*, const void*),
+    uint32_t worker_threads) noexcept
+{
+    g_micro.pool.shutdown(false);
+    for (uint32_t t = 0; t < MicroWorkerPool::kMaxWorkers; ++t) {
+        g_micro.m1_serial_buckets[t].clear();
+    }
+    g_micro.exe_base               = mock_exe_base;
+    g_micro.fn_ship_micro_serial   = fn_ship_serial;
+    g_micro.fn_hangar_micro_update = fn_hangar;
+    g_micro.m1_calls               = 0;
+    g_micro.m1_ships_parallel      = 0;
+    g_micro.m1_ships_serial        = 0;
+    g_micro.m1_hangars_parallel    = 0;
+    g_micro.pool.configure(worker_threads, false, 0);
+}
+
+void invoke_opt_micro_m1_for_test(uint8_t* game_state, int64_t r12_count) noexcept {
+    micro_ship_serial_fast(game_state, r12_count);
 }
 
 } // namespace mts

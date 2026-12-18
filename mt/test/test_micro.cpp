@@ -502,6 +502,299 @@ void test_disabled_mode_and_json() {
 
 } // namespace
 
+#include <cstddef>
+#include <limits>
+#include <utility>
+
+#include "mts_sdk/array_view.h"
+#include "win64_v462_9281/layouts.g.h"
+
+namespace mts {
+void configure_opt_micro_m1_for_test(
+    uintptr_t mock_exe_base,
+    void (__fastcall* fn_ship_serial)(uint8_t*),
+    void (__fastcall* fn_hangar)(uint8_t*, const void*),
+    uint32_t worker_threads) noexcept;
+void invoke_opt_micro_m1_for_test(uint8_t* game_state, int64_t r12_count) noexcept;
+} // namespace mts
+
+namespace {
+
+using TestMicroArrayLayout = ::mts::sdk::gen::win64_v462_9281::CPdxArrayHeaderLayout;
+template <typename ElemT>
+using TestMicroArrayConstView = ::mts::sdk::PdxArrayConstView<ElemT, TestMicroArrayLayout>;
+
+// Independent ground-truth 24-byte CPdxArray<CShip*, int> header matching Stellaris v4.6.2 (9281)
+// kStaticShipPtrArr (0x02a357f8, vtable 0x024e82c8, scalar deleting dtor edx=0x18).
+struct alignas(8) IndependentRawShipArray24 {
+    uint64_t vtable_slot; // +0x00
+    uint8_t** data;       // +0x08
+    int32_t  capacity;    // +0x10
+    int32_t  size;        // +0x14
+};
+static_assert(sizeof(IndependentRawShipArray24) == 0x18);
+static_assert(offsetof(IndependentRawShipArray24, data)     == 0x08);
+static_assert(offsetof(IndependentRawShipArray24, capacity) == 0x10);
+static_assert(offsetof(IndependentRawShipArray24, size)     == 0x14);
+
+struct MicroHdrAccessEvent {
+    char     op;
+    uint32_t offset;
+};
+
+static DWORD                         g_micro_trace_tid     = 0;
+static uintptr_t                     g_micro_hdr_page_base = 0;
+static uintptr_t                     g_micro_hdr_rva_base  = 0;
+static bool                          g_micro_trace_active  = false;
+static bool                          g_micro_rearm_guard   = false;
+static std::vector<MicroHdrAccessEvent> g_micro_hdr_trace;
+
+static LONG CALLBACK micro_hdr_guard_veh(PEXCEPTION_POINTERS ep) {
+    if (!g_micro_trace_active || GetCurrentThreadId() != g_micro_trace_tid) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    const DWORD code = ep->ExceptionRecord->ExceptionCode;
+    if (code == STATUS_GUARD_PAGE_VIOLATION) {
+        const ULONG_PTR is_write = ep->ExceptionRecord->ExceptionInformation[0];
+        const uintptr_t addr     = static_cast<uintptr_t>(ep->ExceptionRecord->ExceptionInformation[1]);
+        if (addr >= g_micro_hdr_rva_base && addr < g_micro_hdr_rva_base + 0x18u) {
+            g_micro_hdr_trace.push_back(
+                { is_write ? 'W' : 'R', static_cast<uint32_t>(addr - g_micro_hdr_rva_base) });
+        }
+        g_micro_rearm_guard = true;
+        ep->ContextRecord->EFlags |= 0x100u; // x64 TF single-step to re-arm PAGE_GUARD
+        return EXCEPTION_CONTINUE_EXECUTION;
+    }
+    if (code == STATUS_SINGLE_STEP && g_micro_rearm_guard) {
+        g_micro_rearm_guard = false;
+        DWORD old_prot = 0;
+        VirtualProtect(reinterpret_cast<void*>(g_micro_hdr_page_base), 0x1000u,
+                       PAGE_READWRITE | PAGE_GUARD, &old_prot);
+        return EXCEPTION_CONTINUE_EXECUTION;
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+static uint8_t __fastcall mock_micro_vtable_true(void*) { return 1u; }
+
+static std::vector<int32_t> g_micro_serial_order;
+static void __fastcall mock_micro_ship_serial(uint8_t* ship) {
+    g_micro_serial_order.push_back(*reinterpret_cast<const int32_t*>(ship + 0x100u));
+}
+static void __fastcall mock_micro_hangar_noop(uint8_t*, const void*) {}
+
+void test_phase2a_ship_array_header_migration() {
+    std::printf("[Test 7] Phase 2A Micro M1 kStaticShipPtrArr SDK header view & hardware load-order parity...\n");
+
+    // 1. Direct view signedness & non-clamping check on independent 24-byte header + canary surround
+    {
+        alignas(8) uint8_t raw_arena[64];
+        std::memset(raw_arena, 0xA5, sizeof(raw_arena));
+        auto* hdr = reinterpret_cast<IndependentRawShipArray24*>(raw_arena + 16);
+        hdr->vtable_slot = 0x1424E82C8ULL;
+        hdr->data        = nullptr;
+        hdr->capacity    = -99;
+        hdr->size        = -7;
+
+        const auto v = TestMicroArrayConstView<uint8_t*>::from_raw(hdr);
+        const bool direct_ok = (v.data() == nullptr && v.capacity() == -99 && v.size() == -7);
+        check(direct_ok,
+              "Phase 2A Micro view preserves null data and negative capacity/size verbatim without clamping");
+        if (!direct_ok) {
+            std::printf("  [FAIL] Aborting Micro M1 pointer-dispatch checks after foundational CPdxArrayHeaderLayout offset mismatch\n");
+            return;
+        }
+    }
+
+    // 2. Production micro_ship_serial_fast end-to-end & hardware load-order trace
+    constexpr size_t kMockExeSpan = 0x03800000u;
+    uint8_t* mock_exe = static_cast<uint8_t*>(VirtualAlloc(nullptr, kMockExeSpan, MEM_RESERVE, PAGE_NOACCESS));
+    check(mock_exe != nullptr, "VirtualAlloc reserve 56 MiB sparse mock_exe for Micro M1");
+    if (!mock_exe) return;
+
+    auto commit_page = [&](uint32_t rva) -> bool {
+        const uintptr_t pg = reinterpret_cast<uintptr_t>(mock_exe) + (rva & ~0xFFFu);
+        return VirtualAlloc(reinterpret_cast<void*>(pg), 0x1000u, MEM_COMMIT, PAGE_READWRITE) != nullptr;
+    };
+    const bool pages_ok =
+        commit_page(mts::micro_rva::kStaticShipPtrArr) &&
+        commit_page(mts::micro_rva::kFleetPoolPtr) &&
+        commit_page(mts::micro_rva::kNullFleetPtr);
+    check(pages_ok, "Committed sparse pages for kStaticShipPtrArr, kFleetPoolPtr, and kNullFleetPtr");
+
+    if (pages_ok) {
+        // Build mock fleet + entity pool + in-combat section/hangar so every valid ship routes to ordered serial_vec!
+        static void* s_vtable_true[16] = {};
+        for (int i = 0; i < 16; ++i) s_vtable_true[i] = reinterpret_cast<void*>(&mock_micro_vtable_true);
+
+        constexpr uint32_t kFleetHandle = 0x01000001u; // gen=1, idx=1
+        std::vector<uint8_t> combat_obj(0x400, 0);
+        *reinterpret_cast<int32_t*>(combat_obj.data() + 0x32cu) = 1;
+
+        std::vector<uint8_t> fleet_obj(0x900, 0);
+        *reinterpret_cast<void***>(fleet_obj.data() + 0x18u) = s_vtable_true; // fleet+0x18 vtbl[4] -> valid
+        *reinterpret_cast<uint32_t*>(fleet_obj.data() + 0x30u) = kFleetHandle;
+        *reinterpret_cast<int32_t*>(fleet_obj.data() + 0x7b4u) = 1;
+        *reinterpret_cast<uint8_t**>(fleet_obj.data() + 0x810u) = combat_obj.data();
+
+        uint64_t fleet_slots[4] = { 0, 0, kFleetHandle, reinterpret_cast<uint64_t>(fleet_obj.data()) };
+        uint8_t fleet_pool[0x40] = {};
+        *reinterpret_cast<uint64_t**>(fleet_pool + 0x18u) = fleet_slots;
+        *reinterpret_cast<uint32_t*>(fleet_pool + 0x20u)  = 2u;
+
+        *reinterpret_cast<uint8_t**>(mock_exe + mts::micro_rva::kFleetPoolPtr) = fleet_pool;
+        *reinterpret_cast<uint8_t**>(mock_exe + mts::micro_rva::kNullFleetPtr) = fleet_obj.data();
+
+        uint8_t section_obj[0x100] = {};
+        *reinterpret_cast<int32_t*>(section_obj + 0x7cu) = 1; // nhangars = 1 -> needs_serial = true in combat!
+        uint8_t* section_ptrs[1] = { section_obj };
+
+        constexpr int kMaxShips = 540;
+        std::vector<std::vector<uint8_t>> ship_storage(kMaxShips, std::vector<uint8_t>(0xc00, 0));
+        std::vector<uint8_t*> ship_ptrs(kMaxShips, nullptr);
+        auto reset_ships = [&]() {
+            for (int i = 0; i < kMaxShips; ++i) {
+                uint8_t* s = ship_storage[static_cast<size_t>(i)].data();
+                std::memset(s, 0, 0xc00);
+                *reinterpret_cast<void***>(s + 0x00u)    = s_vtable_true;
+                *reinterpret_cast<void***>(s + 0x20u)    = s_vtable_true;
+                *reinterpret_cast<int32_t*>(s + 0x100u)  = i;          // test ship ID
+                *reinterpret_cast<uint32_t*>(s + 0x510u) = 0x04u;      // bit 2 set (must be cleared by M1!)
+                *reinterpret_cast<uint32_t*>(s + 0xa58u) = kFleetHandle;
+                *reinterpret_cast<uint8_t***>(s + 0xa70u) = section_ptrs;
+                *reinterpret_cast<int32_t*>(s + 0xa7cu)  = 1;          // nsec = 1
+                *reinterpret_cast<int32_t*>(s + 0xb1cu)  = 10;         // timer = 10 -> decremented to 9
+                ship_ptrs[static_cast<size_t>(i)]        = s;
+            }
+        };
+        reset_ships();
+
+        const uintptr_t exe_b = reinterpret_cast<uintptr_t>(mock_exe);
+        g_micro_trace_tid     = GetCurrentThreadId();
+        g_micro_hdr_rva_base  = exe_b + mts::micro_rva::kStaticShipPtrArr;
+        g_micro_hdr_page_base = g_micro_hdr_rva_base & ~static_cast<uintptr_t>(0xFFFu);
+
+        auto write_raw_ship_hdr = [&](uint8_t** data_ptr, int32_t cap_val, int32_t sz_val) {
+            uint8_t* hdr_p = reinterpret_cast<uint8_t*>(g_micro_hdr_rva_base);
+            std::memset(hdr_p - 8, 0xCC, 48); // poison surrounding bytes!
+            const uint64_t vt = 0x1424E82C8ULL;
+            std::memcpy(hdr_p + 0x00u, &vt,       sizeof(vt));
+            std::memcpy(hdr_p + 0x08u, &data_ptr, sizeof(data_ptr));
+            std::memcpy(hdr_p + 0x10u, &cap_val,  sizeof(cap_val));
+            std::memcpy(hdr_p + 0x14u, &sz_val,   sizeof(sz_val));
+        };
+
+        PVOID veh_handle = AddVectoredExceptionHandler(1, &micro_hdr_guard_veh);
+        check(veh_handle != nullptr, "Registered Micro M1 PAGE_GUARD hardware load-order tracer");
+
+        auto run_traced_m1 = [&](int64_t req_count, uint32_t nworkers) {
+            g_micro_serial_order.clear();
+            mts::configure_opt_micro_m1_for_test(exe_b, &mock_micro_ship_serial, &mock_micro_hangar_noop, nworkers);
+            g_micro_hdr_trace.clear();
+            g_micro_rearm_guard  = false;
+            g_micro_trace_active = true;
+            DWORD old_p = 0;
+            VirtualProtect(reinterpret_cast<void*>(g_micro_hdr_page_base), 0x1000u,
+                           PAGE_READWRITE | PAGE_GUARD, &old_p);
+            mts::invoke_opt_micro_m1_for_test(nullptr, req_count);
+            g_micro_trace_active = false;
+            VirtualProtect(reinterpret_cast<void*>(g_micro_hdr_page_base), 0x1000u,
+                           PAGE_READWRITE, &old_p);
+        };
+
+        // Case 2a: r12_count <= 0 returns BEFORE touching kStaticShipPtrArr (even under PAGE_NOACCESS!)
+        {
+            mts::configure_opt_micro_m1_for_test(exe_b, &mock_micro_ship_serial, &mock_micro_hangar_noop, 1u);
+            DWORD old_p = 0;
+            VirtualProtect(reinterpret_cast<void*>(g_micro_hdr_page_base), 0x1000u, PAGE_NOACCESS, &old_p);
+            mts::invoke_opt_micro_m1_for_test(nullptr, 0);
+            mts::invoke_opt_micro_m1_for_test(nullptr, -1);
+            mts::invoke_opt_micro_m1_for_test(nullptr, -500);
+            VirtualProtect(reinterpret_cast<void*>(g_micro_hdr_page_base), 0x1000u, PAGE_READWRITE, &old_p);
+            check(mts::get_opt_micro_stats().m1_calls == 3u && g_micro_serial_order.empty(),
+                  "Micro M1: r12_count <= 0 (0, -1, -500) returns early with 0 header memory touches (PAGE_NOACCESS safe)");
+        }
+
+        // Case 2b: data == nullptr (with positive size=4) -> reads +0x08 (data) first, never dereferences, 0 ships run
+        {
+            write_raw_ship_hdr(nullptr, -777, 4);
+            run_traced_m1(4, 1u);
+            check(!g_micro_hdr_trace.empty() &&
+                  g_micro_hdr_trace[0].op == 'R' && g_micro_hdr_trace[0].offset == 0x08u &&
+                  g_micro_serial_order.empty(),
+                  "Micro M1: null data pointer reads +0x08 first and returns cleanly with 0 ships processed");
+        }
+
+        // Case 2c: size == 0 and size < 0 (-5, INT32_MIN) with valid data -> reads +0x08 then +0x14, returns 0 ships
+        for (int32_t non_pos_sz : { 0, -5, std::numeric_limits<int32_t>::min() }) {
+            write_raw_ship_hdr(ship_ptrs.data(), -999, non_pos_sz);
+            run_traced_m1(4, 1u);
+            const bool exact_order =
+                (g_micro_hdr_trace.size() == 2u) &&
+                (g_micro_hdr_trace[0].op == 'R' && g_micro_hdr_trace[0].offset == 0x08u) &&
+                (g_micro_hdr_trace[1].op == 'R' && g_micro_hdr_trace[1].offset == 0x14u);
+            check(exact_order && g_micro_serial_order.empty(),
+                  "Micro M1: non-positive size (0 / negative) reads data(+0x08) -> size(+0x14) and returns 0 ships");
+        }
+
+        // Case 2d: Normal request <= size (r12_count=3, size=5, poison cap=-12345) -> processes exact [0, 1, 2]
+        {
+            reset_ships();
+            write_raw_ship_hdr(ship_ptrs.data(), -12345, 5);
+            run_traced_m1(3, 1u);
+            const bool exact_order =
+                (g_micro_hdr_trace.size() == 2u) &&
+                (g_micro_hdr_trace[0].op == 'R' && g_micro_hdr_trace[0].offset == 0x08u) &&
+                (g_micro_hdr_trace[1].op == 'R' && g_micro_hdr_trace[1].offset == 0x14u);
+            const std::vector<int32_t> exp3 = { 0, 1, 2 };
+            check(exact_order && g_micro_serial_order == exp3 &&
+                  *reinterpret_cast<const int32_t*>(ship_ptrs[2] + 0xb1cu) == 9 &&
+                  *reinterpret_cast<const int32_t*>(ship_ptrs[3] + 0xb1cu) == 10,
+                  "Micro M1: r12_count=3 <= size=5 reads +0x08 -> +0x14 (never +0x10) and runs exact ships [0,1,2]");
+        }
+
+        // Case 2e: Request exceeds size (r12_count=9 > size=4) -> clamps to size=4, runs [0,1,2,3], leaves header size=4
+        {
+            reset_ships();
+            write_raw_ship_hdr(ship_ptrs.data(), 4, 4);
+            run_traced_m1(9, 1u);
+            const std::vector<int32_t> exp4 = { 0, 1, 2, 3 };
+            const int32_t post_hdr_sz = *reinterpret_cast<const int32_t*>(g_micro_hdr_rva_base + 0x14u);
+            check(g_micro_hdr_trace.size() == 2u &&
+                  g_micro_hdr_trace[0].offset == 0x08u && g_micro_hdr_trace[1].offset == 0x14u &&
+                  g_micro_serial_order == exp4 && post_hdr_sz == 4 &&
+                  *reinterpret_cast<const int32_t*>(ship_ptrs[4] + 0xb1cu) == 10,
+                  "Micro M1: r12_count=9 > size=4 shortens count to 4, runs [0..3] in order, and does not mutate header");
+        }
+
+        // Case 2f: Multi-threaded 4-worker dispatch + shortening (r12_count=600 > size=520 >= 512)
+        {
+            reset_ships();
+            write_raw_ship_hdr(ship_ptrs.data(), 520, 520);
+            run_traced_m1(600, 4u);
+            bool asc_ok = (g_micro_serial_order.size() == 520u);
+            for (int32_t i = 0; asc_ok && i < 520; ++i) {
+                if (g_micro_serial_order[static_cast<size_t>(i)] != i ||
+                    *reinterpret_cast<const int32_t*>(ship_ptrs[static_cast<size_t>(i)] + 0xb1cu) != 9 ||
+                    (*reinterpret_cast<const uint32_t*>(ship_ptrs[static_cast<size_t>(i)] + 0x510u) & 4u) != 0u) {
+                    asc_ok = false;
+                }
+            }
+            check(asc_ok && *reinterpret_cast<const int32_t*>(ship_ptrs[520] + 0xb1cu) == 10,
+                  "Micro M1 (4 threads): r12_count=600 > size=520 clamps to 520 and preserves strict ascending 0..519 order");
+        }
+
+        if (veh_handle) {
+            RemoveVectoredExceptionHandler(veh_handle);
+        }
+        mts::configure_opt_micro_m1_for_test(0, nullptr, nullptr, 1u);
+    }
+
+    VirtualFree(mock_exe, 0, MEM_RELEASE);
+}
+
+} // namespace
+
 int main() {
     std::printf("=== Stage 3B opt_micro Standalone Verification Suite ===\n");
     test_sin_lut();
@@ -510,6 +803,7 @@ int main() {
     test_robin_hood_map_probe();
     test_pe64_signatures();
     test_disabled_mode_and_json();
+    test_phase2a_ship_array_header_migration();
 
     std::printf("\n=== test_micro Summary: %d PASS, %d FAIL ===\n", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;

@@ -37,7 +37,7 @@
       "provenance": {
         "method": "static_disassembly_and_unit_parity",
         "verified_against_target": "win64_v462_9281",
-        "summary": "Verified across five Stellaris v4.6.2 (9281) PE64 disassembly sites: 8-byte vtable/header prefix at +0x00, 64-bit element pointer data at +0x08, signed 32-bit capacity at +0x10, signed 32-bit size at +0x14, and exact embedded header size 0x18 (24 bytes)."
+        "summary": "Verified across nine Stellaris v4.6.2 (9281) PE64 disassembly & .data sites: 8-byte vtable/header prefix at +0x00, 64-bit element pointer data at +0x08, signed 32-bit capacity at +0x10, signed 32-bit size at +0x14, and exact header size 0x18 (24 bytes), including global kStaticShipPtrArr (0x02a357f8, vtable 0x024e82c8, scalar deleting dtor 0x0016a4f0 freeing heap data[+0x08] with sized delete edx=0x18 and 0x18 static spacing to 0x02a35810)."
       },
       "evidence": [
         {
@@ -64,9 +64,31 @@
           "rva": "0x006a2570",
           "symbol": "CPdxArray<int64_t>::PushBack",
           "detail": "Used by opt_s7m_colony; identical +0x08/+0x10/+0x14 header instructions"
+        },
+        {
+          "rva": "0x0016a4f0",
+          "symbol": "CPdxArray<CShip*, int>::`scalar deleting destructor' (vtable 0x024e82c8 @ kStaticShipPtrArr 0x02a357f8)",
+          "detail": "0x0016a501 mov dword ptr [rcx+0x14],0 (size); 0x0016a50e mov rcx,[rcx+0x08] -> free (heap-only data, no +0x18 SBO); 0x0016a52c mov edx,0x18 (exact 24-byte sizeof); 0x0016b686..0x0016b6b2 ShrinkToFit compares [rcx+0x14] vs [rcx+0x10] with 8-byte pointer stride"
+        },
+        {
+          "rva": "0x002effaf",
+          "symbol": "CGameState::MicroUpdate (kStaticShipPtrArr 0x02a357f8 Phase 5 & M1)",
+          "detail": "0x002effaf mov [0x02a3580c],esi (+0x14 size); 0x002effb5 mov ecx,[0x02a35808] (+0x10 capacity); 0x002f0003 mov rdx,[0x02a35800] (+0x08 data); 0x002f00a8..0x002f00af PushBack(0x00297a40); 0x002f00e0 mov rax,[0x02a35800] (M1 serial scan)"
+        },
+        {
+          "rva": "0x00f55e13",
+          "symbol": "CFleetMoveManager::MicroUpdate (S4M1 ship phase)",
+          "detail": "0x00f55e13 mov esi,[0x02a3580c] (+0x14 size) and 0x00f55e44 lea r14,[0x02a357f8] (kStaticShipPtrArr base)"
+        },
+        {
+          "rva": "0x002ef474",
+          "symbol": "CGameState::UpdateShipParallel (S4M4 entry)",
+          "detail": "0x002ef474 movsxd rsi,dword ptr [0x02a3580c] (signed int32 +0x14 size)"
         }
       ],
       "consumers": [
+        "opt_micro",
+        "opt_s4_micro",
         "opt_s6_render"
       ],
       "candidate_consumers": [

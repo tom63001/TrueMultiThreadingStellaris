@@ -2105,7 +2105,10 @@ def execute_reconciliation(args: argparse.Namespace) -> int:
 
     if abi_db is not None and "win64_v462_9281" in active_targets:
         v462_spec = abi_db.targets.get("win64_v462_9281")
-        has_s6_tu = "mt/src/opt_s6_render.cpp" in analyzed_tu_by_rel
+        has_v462_tu = any(
+            rel.startswith("mt/src/") and not rel.startswith(("mt/src/v314/", "mt/src/macos/"))
+            for rel in analyzed_tu_by_rel
+        )
         if v462_spec is None:
             abi_discrepancies.append(
                 {
@@ -2126,7 +2129,7 @@ def execute_reconciliation(args: argparse.Namespace) -> int:
             v462_recs = list(v462_spec.records.values()) if isinstance(v462_spec.records, dict) else list(v462_spec.records)
             pdx_rec = next((r for r in v462_recs if r.semantic_id == "clausewitz.CPdxArrayHeader"), None)
             if pdx_rec is None or pdx_rec.status != "verified":
-                if has_s6_tu:
+                if has_v462_tu:
                     abi_discrepancies.append(
                         {
                             "category": "abi_missing_record",
@@ -2147,14 +2150,17 @@ def execute_reconciliation(args: argparse.Namespace) -> int:
                 declared_consumers = set(pdx_rec.consumers)
                 candidate_consumers = set(pdx_rec.candidate_consumers)
                 expected_fields = {f.name for f in pdx_rec.fields}
+                analyzed_consumers = [
+                    c for c in sorted(declared_consumers) if f"mt/src/{c}.cpp" in analyzed_tu_by_rel
+                ]
 
-                if has_s6_tu:
-                    for req_consumer in sorted(declared_consumers):
-                        if f"mt/src/{req_consumer}.cpp" not in analyzed_tu_by_rel:
-                            continue
+                if analyzed_consumers:
+                    union_used_fields: Set[str] = set()
+                    for req_consumer in analyzed_consumers:
                         used_fields = mod_fields_map.get(req_consumer, set())
-                        missing_fields = sorted(expected_fields - used_fields)
-                        if req_consumer not in mod_fields_map or missing_fields:
+                        union_used_fields |= used_fields
+                        unknown_fields = sorted(used_fields - expected_fields)
+                        if req_consumer not in mod_fields_map or not used_fields or unknown_fields:
                             abi_discrepancies.append(
                                 {
                                     "category": "abi_consumer_field_mismatch",
@@ -2164,12 +2170,34 @@ def execute_reconciliation(args: argparse.Namespace) -> int:
                                     "kind": "abi_layout",
                                     "location": f"mt/src/{req_consumer}.cpp:1",
                                     "actual_value": {"used_fields": sorted(used_fields)},
+                                    "expected_value": {"non_empty_subset_of": sorted(expected_fields)},
+                                    "evidence_basis": "clang_ast_sdk_layout_usages",
+                                    "disposition": "blocking_failure",
+                                    "explanation": (
+                                        f"Declared consumer '{req_consumer}' did not consume valid "
+                                        f"CPdxArrayHeaderLayout fields (used={sorted(used_fields)}, "
+                                        f"unknown={unknown_fields})."
+                                    ),
+                                }
+                            )
+                    if len(analyzed_consumers) == len(declared_consumers):
+                        unreferenced_fields = sorted(expected_fields - union_used_fields)
+                        if unreferenced_fields:
+                            abi_discrepancies.append(
+                                {
+                                    "category": "abi_consumer_field_mismatch",
+                                    "target_id": "win64_v462_9281",
+                                    "module": ",".join(analyzed_consumers),
+                                    "site_name": "clausewitz.CPdxArrayHeader",
+                                    "kind": "abi_layout",
+                                    "location": "mt/abi/win64/v462_9281/layouts/containers.json:1",
+                                    "actual_value": {"union_used_fields": sorted(union_used_fields)},
                                     "expected_value": {"required_fields": sorted(expected_fields)},
                                     "evidence_basis": "clang_ast_sdk_layout_usages",
                                     "disposition": "blocking_failure",
                                     "explanation": (
-                                        f"Declared consumer '{req_consumer}' did not consume expected "
-                                        f"CPdxArrayHeaderLayout fields: missing {missing_fields}."
+                                        "Declared CPdxArrayHeaderLayout fields were unreferenced across all "
+                                        f"declared consumers {analyzed_consumers}: missing {unreferenced_fields}."
                                     ),
                                 }
                             )
