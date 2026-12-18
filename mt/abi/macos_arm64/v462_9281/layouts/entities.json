@@ -1,0 +1,279 @@
+{
+  "schema_version": 1,
+  "target_id": "macos_arm64_v462_9281",
+  "domain": "entities",
+  "records": [
+    {
+      "semantic_id": "stellaris.CGalacticObject",
+      "cpp_name": "CGalacticObject",
+      "status": "verified",
+      "min_readable_size": 12,
+      "alignment": 8,
+      "fields": [
+        {
+          "name": "handle",
+          "semantic_id": "stellaris.CGalacticObject.handle",
+          "offset": 8,
+          "type": "uint32",
+          "access": "read"
+        }
+      ],
+      "provenance": {
+        "method": "static_disassembly_and_unit_parity",
+        "verified_against_target": "macos_arm64_v462_9281",
+        "summary": "Independently verified 32-bit TPdxReferenceObject<CGalacticObject> self-handle at +0x08 on Stellaris v4.6.2 (9281) macOS arm64 Mach-O across UpdateSystemAccessCache, CanSeeFleet, SectorHopBFS, and HasExploredSystem against kGalObjPoolPtr (0x035aa848, TPdxRefDatabase<CGalacticObject, 8u> vt=0x0333dc80) and kNullGalObjPtr (0x035aa760, TPdxNullObject<CGalacticObject> vt=0x033088d0); corroborated by __vmi_class_type_info (ti=0x033009e0) placing TPdxReferenceObject<CGalacticObject> at base offset +0x00."
+      },
+      "evidence": [
+        {
+          "rva": "0x00261bb4",
+          "symbol": "CCountry::UpdateSystemAccessCache system loop (kGalObjPoolPtr 0x035aa848)",
+          "detail": "0x00261bd8 ldr x20,[x9,#0x8]; 0x00261bdc cbz x20,0x100261bec; 0x00261be0 ldr w9,[x20,#0x8]; 0x00261be4 cmp w9,w8; 0x00261be8 b.eq (uint32 handle at +0x08); also 0x00261c04 ldr w8,[x20,#0x8] and 0x00261c38/0x00261ca0 blocked/restricted handle reads"
+        },
+        {
+          "rva": "0x00288bf0",
+          "symbol": "CCountry::CanSeeFleet system resolution (kGalObjPoolPtr 0x035aa848)",
+          "detail": "0x00288c18 ldr x22,[x8,#0x8]; 0x00288c1c cbz x22; 0x00288c20 ldr w8,[x22,#0x8]; 0x00288c24 cmp w8,w0; 0x00288c2c..0x00288c34 fallback to kNullGalObjPtr 0x035aa760"
+        },
+        {
+          "rva": "0x00c4a4b8",
+          "symbol": "SectorHopBFS_StrictSector & CTerraIncognita::HasExploredSystem",
+          "detail": "0x00c4a4e8 ldr w12,[x1,#0x8]; 0x00c4a4ec cmp w12,w11 (neighbor handle match); 0x00c4a274 ldr w8,[x1,#0x8] (src handle); 0x00dd437c ldr w10,[x20,#0x8] (HasExploredSystem sys->handle)"
+        }
+      ],
+      "consumers": [
+        "opt_mac_daily_micro"
+      ],
+      "consumer_contracts": {
+        "opt_mac_daily_micro": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_galobj_pool_obj": [
+              "handle"
+            ],
+            "mac_sector_hop_bfs_core": [
+              "handle"
+            ]
+          }
+        }
+      },
+      "candidate_consumers": [
+        "opt_mac_ai",
+        "opt_mac_distmatrix"
+      ]
+    },
+    {
+      "semantic_id": "stellaris.CFleet",
+      "cpp_name": "CFleet",
+      "status": "verified",
+      "min_readable_size": 52,
+      "alignment": 8,
+      "fields": [
+        {
+          "name": "handle",
+          "semantic_id": "stellaris.CFleet.handle",
+          "offset": 48,
+          "type": "uint32",
+          "access": "read"
+        }
+      ],
+      "provenance": {
+        "method": "static_disassembly_and_unit_parity",
+        "verified_against_target": "macos_arm64_v462_9281",
+        "summary": "Independently verified 32-bit TPdxReferenceObject<CFleet> self-handle at +0x30 (48) on Stellaris v4.6.2 (9281) macOS arm64 Mach-O across CShip::UpdateMove, CShip::GetFleet, and CShipUpdateParallelFunc against kFleetPoolPtr (0x035aa650, TPdxRefDatabase<CFleet, 8u> vt=0x0333dbb0) and kNullFleetPtr (0x035aa658, TPdxNullObject<CFleet> vt=0x0330abd0); corroborated by __vmi_class_type_info (ti=0x03390ec8) placing TPdxReferenceObject<CFleet> at base offset +0x28."
+      },
+      "evidence": [
+        {
+          "rva": "0x012d8a1c",
+          "symbol": "CShip::UpdateMove fleet lookup (kFleetPoolPtr 0x035aa650)",
+          "detail": "0x012d8a24 ldr w8,[x19,#0xaa0] (ship->fleet_handle); 0x012d8a40 ldr x0,[x9,#0x8]; 0x012d8a48 ldr w9,[x0,#0x30]; 0x012d8a4c cmp w9,w8; 0x012d8a54..0x012d8a5c fallback to kNullFleetPtr 0x035aa658"
+        },
+        {
+          "rva": "0x012ca924",
+          "symbol": "CShip::GetFleet & UpdateShipParallel_Range (kFleetPoolPtr 0x035aa650)",
+          "detail": "0x012ca934 ldr w8,[x0,#0xaa0]; 0x012ca950 ldr x0,[x9,#0x8]; 0x012ca958 ldr w9,[x0,#0x30]; 0x012ca95c cmp w9,w8; caller 0x00844b64 bl 0x1012ca924 followed by 0x00844b68 ldr w12,[x0,#0x30] for g_FleetCombatBuffMap FNV-1a key"
+        }
+      ],
+      "consumers": [
+        "opt_mac_daily_micro"
+      ],
+      "consumer_contracts": {
+        "opt_mac_daily_micro": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_fleet_pool_obj": [
+              "handle"
+            ]
+          }
+        }
+      },
+      "candidate_consumers": []
+    },
+    {
+      "semantic_id": "stellaris.CCountry",
+      "cpp_name": "CCountry",
+      "status": "verified",
+      "min_readable_size": 36,
+      "alignment": 8,
+      "fields": [
+        {
+          "name": "handle",
+          "semantic_id": "stellaris.CCountry.handle",
+          "offset": 32,
+          "type": "uint32",
+          "access": "read"
+        }
+      ],
+      "provenance": {
+        "method": "static_disassembly_and_unit_parity",
+        "verified_against_target": "macos_arm64_v462_9281",
+        "summary": "Independently verified 32-bit TPdxReferenceObject<CCountry> self-handle at +0x20 (32) on Stellaris v4.6.2 (9281) macOS arm64 Mach-O across CCountry::CanSeeFleet, CGalacticObject::GetOwner, CGalacticObject::HasHostileFleet, and TPdxRefDatabase<CCountry, 8u> chunk lifecycle against kCountryPoolPtr (0x035a9f68, vt=0x0333dae0) and kNullCountryPtr (0x035a9f70, TPdxNullObject<CCountry> vt=0x0330bb28); corroborated by __vmi_class_type_info (ti=0x032c1db0) placing TPdxReferenceObject<CCountry> at base offset +0x18."
+      },
+      "evidence": [
+        {
+          "rva": "0x00288a20",
+          "symbol": "CCountry::CanSeeFleet self & fleet-owner lookups (kCountryPoolPtr 0x035a9f68)",
+          "detail": "0x00288a20 ldr w8,[x19,#0x20] (this->handle); 0x00288a5c ldr x22,[x8,#0x8]; 0x00288a64 ldr w8,[x22,#0x20]; 0x00288a68 cmp w8,w0; 0x00288a70..0x00288a78 fallback to kNullCountryPtr 0x035a9f70; 0x00288a84 ldr w8,[x19,#0x20]"
+        },
+        {
+          "rva": "0x005cc14c",
+          "symbol": "CGalacticObject::GetOwner (called by D4 UpdateSystemAccessCache @ 0x00261c18 & 0x00261ac4)",
+          "detail": "0x005cc15c ldr w8,[x0,#0x1628] (sys->owner_handle); 0x005cc178 ldr x0,[x9,#0x8]; 0x005cc180 ldr w9,[x0,#0x20]; 0x005cc184 cmp w9,w8; 0x005cc18c..0x005cc194 fallback to kNullCountryPtr 0x035a9f70; identical lookup at 0x005e2444..0x005e248c"
+        }
+      ],
+      "consumers": [
+        "opt_mac_daily_micro"
+      ],
+      "consumer_contracts": {
+        "opt_mac_daily_micro": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_country_pool_obj": [
+              "handle"
+            ]
+          }
+        }
+      },
+      "candidate_consumers": [
+        "opt_mac_ai"
+      ]
+    },
+    {
+      "semantic_id": "stellaris.CCosmicStorm",
+      "cpp_name": "CCosmicStorm",
+      "status": "verified",
+      "min_readable_size": 36,
+      "alignment": 8,
+      "fields": [
+        {
+          "name": "handle",
+          "semantic_id": "stellaris.CCosmicStorm.handle",
+          "offset": 32,
+          "type": "uint32",
+          "access": "read"
+        }
+      ],
+      "provenance": {
+        "method": "static_disassembly_and_unit_parity",
+        "verified_against_target": "macos_arm64_v462_9281",
+        "summary": "Independently verified 32-bit TPdxReferenceObject<CCosmicStorm> self-handle at +0x20 (32) on Stellaris v4.6.2 (9281) macOS arm64 Mach-O in CCountry::UpdateSystemAccessCache bit-4 helper (0x005e0bd4), companion helper (0x005e0c30), and TPdxRefDatabase<CCosmicStorm, 8u> ctor/dtor (0x01128624 / 0x01128edc) against pool global 0x035ab7d0 (vt=0x03390258, ti=0x03390298 TPdxRefDatabase<CCosmicStorm, 8u>) and sentinel 0x035ab7d8 (vt=0x03315288, ti=0x03315320 TPdxNullObject<CCosmicStorm>); corroborated by __vmi_class_type_info (ti=0x0338fce0) placing TPdxReferenceObject<CCosmicStorm> at base offset +0x18."
+      },
+      "evidence": [
+        {
+          "rva": "0x005e0bd4",
+          "symbol": "CGalacticObject::HasCosmicStormAccessBlockFlag (called by D4 @ 0x00261ab0, pool 0x035ab7d0)",
+          "detail": "0x005e0be4 ldr w9,[x0,#0x1388]; 0x005e0c00 ldr x8,[x8,#0x8]; 0x005e0c08 ldr w10,[x8,#0x20]; 0x005e0c0c cmp w10,w9; 0x005e0c14..0x005e0c1c fallback to 0x035ab7d8 (TPdxNullObject<CCosmicStorm>); companion getter 0x005e0c30..0x005e0c78 identical"
+        },
+        {
+          "rva": "0x01128624",
+          "symbol": "TPdxRefDatabase<CCosmicStorm, 8u> ctor & dtor (pool 0x035ab7d0, vt 0x03390258)",
+          "detail": "0x011286f4 str w25,[x9,#0x20] (initializes CCosmicStorm.handle = -1 across 0x3c8-byte chunks) and 0x01128728..0x01128738 stores this to 0x035ab7d0; dtor 0x01128f1c resets [obj+#0x20] = -1"
+        }
+      ],
+      "consumers": [
+        "opt_mac_daily_micro"
+      ],
+      "consumer_contracts": {
+        "opt_mac_daily_micro": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_cosmic_storm_pool_obj": [
+              "handle"
+            ]
+          }
+        }
+      },
+      "candidate_consumers": [],
+      "exclusions_note": "opt_mac_daily_micro.h historically aliased pool 0x035ab7d0 / sentinel 0x035ab7d8 / offset +0x20 as kStarbasePoolPtr / kNullStarbasePtr / kStarbaseHandleOff; Mach-O arm64 Itanium RTTI proves 0x035ab7d0 is TPdxRefDatabase<CCosmicStorm, 8u>, whereas real TPdxRefDatabase<CStarbase, 8u> is at 0x035aa920 with CStarbase.handle at +0x08."
+    },
+    {
+      "semantic_id": "stellaris.CShip",
+      "cpp_name": "CShip",
+      "status": "candidate",
+      "min_readable_size": 28,
+      "alignment": 8,
+      "fields": [
+        {
+          "name": "handle",
+          "semantic_id": "stellaris.CShip.handle",
+          "offset": 24,
+          "type": "uint32",
+          "access": "read"
+        }
+      ],
+      "provenance": {
+        "method": "static_disassembly",
+        "verified_against_target": "macos_arm64_v462_9281",
+        "summary": "Independently verified 32-bit TPdxReferenceObject<CShip> self-handle at +0x18 (24) on Stellaris v4.6.2 (9281) macOS arm64 Mach-O against kShipPoolPtr (0x035aa480, vt=0x0333e710) and kNullShipPtr (0x035aa488, vt=0x03309fe8) and __vmi_class_type_info (ti=0x0339e4b0, TPdxReferenceObject<CShip> base at +0x10). Kept as candidate because opt_mac_daily_micro.cpp currently has zero CShip pool resolution call sites."
+      },
+      "evidence": [
+        {
+          "rva": "0x0009a2a8",
+          "symbol": "CShip handle resolution & TPdxRefDatabase<CShip, 8u> lifecycle (kShipPoolPtr 0x035aa480)",
+          "detail": "0x0009a2d4 ldr x21,[x9,#0x8]; 0x0009a2dc ldr w9,[x21,#0x18]; 0x0009a2e0 cmp w9,w8; 0x0009a2e8..0x0009a2f0 fallback to kNullShipPtr 0x035aa488; ctor 0x0082b1f0 & dtor 0x00840cc0 access [ship+#0x18]"
+        }
+      ],
+      "consumers": [],
+      "candidate_consumers": [
+        "opt_mac_daily_micro"
+      ]
+    },
+    {
+      "semantic_id": "stellaris.CStarbase",
+      "cpp_name": "CStarbase",
+      "status": "candidate",
+      "min_readable_size": 12,
+      "alignment": 8,
+      "fields": [
+        {
+          "name": "handle",
+          "semantic_id": "stellaris.CStarbase.handle",
+          "offset": 8,
+          "type": "uint32",
+          "access": "read"
+        }
+      ],
+      "provenance": {
+        "method": "static_disassembly",
+        "verified_against_target": "macos_arm64_v462_9281",
+        "summary": "Independently verified 32-bit TPdxReferenceObject<CStarbase> self-handle at +0x08 (8) — NOT +0x20 — on Stellaris v4.6.2 (9281) macOS arm64 Mach-O against real TPdxRefDatabase<CStarbase, 8u> @ 0x035aa920 (vt=0x0333d980) and TPdxNullObject<CStarbase> @ 0x035aa928 (vt=0x0330fde8), corroborated by __vmi_class_type_info (ti=0x03370ec0, TPdxReferenceObject<CStarbase> base at +0x00). Recorded as candidate (0 macOS consumers) to prevent confusion with historical kStarbasePoolPtr alias 0x035ab7d0 (CCosmicStorm, +0x20)."
+      },
+      "evidence": [
+        {
+          "rva": "0x005cc19c",
+          "symbol": "CGalacticObject::GetStarbase & TPdxRefDatabase<CStarbase, 8u> ctor (pool 0x035aa920)",
+          "detail": "0x005cc1cc ldr x0,[x9,#0x8]; 0x005cc1d4 ldr w9,[x0,#0x8]; 0x005cc1d8 cmp w9,w8; 0x005cc1e0..0x005cc1e8 fallback to 0x035aa928 (TPdxNullObject<CStarbase>); ctor 0x008146ec str w26,[x10,#0x8] initializes handle=-1 across 0x1598-byte chunks"
+        }
+      ],
+      "consumers": [],
+      "candidate_consumers": []
+    }
+  ]
+}

@@ -9470,6 +9470,158 @@
       ],
       "function": "detour_ship_aura_mgr_micro_update",
       "reason": "Phase 2D-2 Win64 v3.14 entity-pool caller migration (detour_ship_aura_mgr_micro_update)"
+    },
+    {
+      "access": "defs",
+      "file": "mt/src/macos/opt_mac_daily_micro.h",
+      "forbid_patterns": [
+        "\\bkPool(?:Slots|Cap|MaxId)Off\\b"
+      ],
+      "reason": "Phase 2D-3 macOS arm64 v4.6.2 header kPoolSlotsOff/kPoolCapOff/kPoolMaxIdOff elimination"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/macos/opt_mac_daily_micro.cpp",
+      "forbid_all_raw_offsets": true,
+      "function": "resolve_galobj_pool_obj",
+      "reason": "Phase 2D-3 typed macOS arm64 entity-pool helper migration (resolve_galobj_pool_obj)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/macos/opt_mac_daily_micro.cpp",
+      "forbid_all_raw_offsets": true,
+      "function": "resolve_fleet_pool_obj",
+      "reason": "Phase 2D-3 typed macOS arm64 entity-pool helper migration (resolve_fleet_pool_obj)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/macos/opt_mac_daily_micro.cpp",
+      "forbid_all_raw_offsets": true,
+      "function": "resolve_country_pool_obj",
+      "reason": "Phase 2D-3 typed macOS arm64 entity-pool helper migration (resolve_country_pool_obj)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/macos/opt_mac_daily_micro.cpp",
+      "forbid_all_raw_offsets": true,
+      "function": "resolve_cosmic_storm_pool_obj",
+      "reason": "Phase 2D-3 typed macOS arm64 entity-pool helper migration (resolve_cosmic_storm_pool_obj)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/macos/opt_mac_daily_micro.cpp",
+      "forbid_all_raw_offsets": true,
+      "function": "read_galobj_pool_max_id",
+      "reason": "Phase 2D-3 typed macOS arm64 entity-pool helper migration (read_galobj_pool_max_id)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/macos/opt_mac_daily_micro.cpp",
+      "forbid_all_raw_offsets": true,
+      "function": "mac_dm_test_resolve_galobj",
+      "reason": "Phase 2D-3 macOS arm64 test entrypoint raw-offset prohibition (mac_dm_test_resolve_galobj)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/macos/opt_mac_daily_micro.cpp",
+      "forbid_all_raw_offsets": true,
+      "function": "mac_dm_test_resolve_fleet",
+      "reason": "Phase 2D-3 macOS arm64 test entrypoint raw-offset prohibition (mac_dm_test_resolve_fleet)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/macos/opt_mac_daily_micro.cpp",
+      "forbid_all_raw_offsets": true,
+      "function": "mac_dm_test_resolve_country",
+      "reason": "Phase 2D-3 macOS arm64 test entrypoint raw-offset prohibition (mac_dm_test_resolve_country)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/macos/opt_mac_daily_micro.cpp",
+      "forbid_all_raw_offsets": true,
+      "function": "mac_dm_test_resolve_cosmic_storm",
+      "reason": "Phase 2D-3 macOS arm64 test entrypoint raw-offset prohibition (mac_dm_test_resolve_cosmic_storm)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/macos/opt_mac_daily_micro.cpp",
+      "forbid_all_raw_offsets": true,
+      "function": "mac_dm_test_read_galobj_max_id",
+      "reason": "Phase 2D-3 macOS arm64 test entrypoint raw-offset prohibition (mac_dm_test_read_galobj_max_id)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/macos/opt_mac_daily_micro.cpp",
+      "forbid_patterns": [
+        "\\bkPool(?:Slots|Cap|MaxId)Off\\b",
+        "\\b(?:cpool|gal_pool)\\b",
+        "\\bresolve_pool_obj\\b"
+      ],
+      "function": "hk_country_can_see_fleet",
+      "reason": "Phase 2D-3 macOS arm64 entity-pool caller migration (hk_country_can_see_fleet)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/macos/opt_mac_daily_micro.cpp",
+      "forbid_patterns": [
+        "\\bkPool(?:Slots|Cap|MaxId)Off\\b",
+        "\\b(?:gal|country|sb)_pool\\b",
+        "\\bresolve_pool_obj\\b"
+      ],
+      "function": "hk_update_system_access_cache",
+      "reason": "Phase 2D-3 macOS arm64 entity-pool caller migration (hk_update_system_access_cache)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/macos/opt_mac_daily_micro.cpp",
+      "forbid_patterns": [
+        "\\bkPool(?:Slots|Cap|MaxId)Off\\b",
+        "\\bgal_pool\\b",
+        "\\bresolve_pool_obj\\b"
+      ],
+      "forbid_raw_offsets": [
+        24,
+        36
+      ],
+      "function": "hk_sector_hop_bfs",
+      "reason": "Phase 2D-3 macOS arm64 SectorHopBFS max_id caller migration (hk_sector_hop_bfs)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/macos/opt_mac_daily_micro.cpp",
+      "forbid_patterns": [
+        "\\bkPool(?:Slots|Cap|MaxId)Off\\b",
+        "\\bfpool\\b",
+        "\\bresolve_pool_obj\\b"
+      ],
+      "function": "hk_ship_update_move",
+      "reason": "Phase 2D-3 macOS arm64 entity-pool caller migration (hk_ship_update_move)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/macos/opt_mac_daily_micro.cpp",
+      "forbid_patterns": [
+        "\\bkPool(?:Slots|Cap|MaxId)Off\\b",
+        "\\bfleet_pool\\b",
+        "\\bresolve_pool_obj\\b"
+      ],
+      "function": "hk_update_ship_parallel_range",
+      "reason": "Phase 2D-3 macOS arm64 entity-pool caller migration (hk_update_ship_parallel_range)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/macos/opt_mac_daily_micro.cpp",
+      "forbid_patterns": [
+        "\\bkPool(?:Slots|Cap|MaxId)Off\\b",
+        "\\bpool_(?:cap|slots)\\b",
+        "\\bgal_pool\\b"
+      ],
+      "forbid_raw_offsets": [
+        24,
+        36
+      ],
+      "function": "mac_sector_hop_bfs_core",
+      "reason": "Phase 2D-3 macOS arm64 hoisted PdxRefDatabaseSlotsView & max_id migration (mac_sector_hop_bfs_core)"
     }
   ],
   "files": {

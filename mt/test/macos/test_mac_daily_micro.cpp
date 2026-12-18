@@ -14,7 +14,12 @@
 #if defined(__APPLE__)
 #include <libkern/OSCacheControl.h>
 #include <sys/mman.h>
+#include <unistd.h>
 #endif
+
+#include "mts_sdk/pdx_ref.h"
+#include "mts_sdk/ref_database_view.h"
+#include "macos_arm64_v462_9281/layouts.g.h"
 
 // Weak fallback definitions so test_mac_daily_micro.cpp links cleanly both:
 //   1. Standalone with only opt_mac_daily_micro.cpp, AND
@@ -55,6 +60,7 @@ __attribute__((weak)) int mac_env_int(const char* name, int default_val) {
 namespace {
 
 using namespace mts::mac;
+using MacRefDbHdr = ::mts::sdk::gen::macos_arm64_v462_9281::CPdxRefDatabaseHeaderLayout;
 
 int g_passed = 0;
 int g_failed = 0;
@@ -682,9 +688,9 @@ void test_d1_sector_hop_bfs_parity() {
     }
 
     uint8_t mock_pool[0x40]{};
-    *reinterpret_cast<MockPoolSlot**>(mock_pool + mac_dm_off::kPoolSlotsOff) = slots.data();
-    *reinterpret_cast<uint32_t*>(mock_pool + mac_dm_off::kPoolCapOff)        = static_cast<uint32_t>(kNumSys);
-    *reinterpret_cast<int32_t*>(mock_pool + mac_dm_off::kPoolMaxIdOff)       = kMaxId;
+    *reinterpret_cast<MockPoolSlot**>(mock_pool + MacRefDbHdr::kSlotsOffset.bytes())  = slots.data();
+    *reinterpret_cast<uint32_t*>(mock_pool + MacRefDbHdr::kCapacityOffset.bytes())    = static_cast<uint32_t>(kNumSys);
+    *reinterpret_cast<int32_t*>(mock_pool + MacRefDbHdr::kMaxIdOffset.bytes())        = kMaxId;
 
     MacSectorBfsEnv env{};
     env.gal_pool             = mock_pool;
@@ -950,12 +956,12 @@ void mock_orig_update_sys_access(void* country) {
     const uint32_t* sys_arr = *reinterpret_cast<const uint32_t* const*>(gs + mac_dm_off::kGameStateSysDataOff);
 
     const uint8_t* gpool  = *reinterpret_cast<const uint8_t* const*>(g_mock_image + mac_dm_off::kGalObjPoolPtr);
-    const auto*    gslots = *reinterpret_cast<const MockPoolSlot* const*>(gpool + mac_dm_off::kPoolSlotsOff);
+    const auto*    gslots = *reinterpret_cast<const MockPoolSlot* const*>(gpool + MacRefDbHdr::kSlotsOffset.bytes());
     const uint8_t* cpool  = *reinterpret_cast<const uint8_t* const*>(g_mock_image + mac_dm_off::kCountryPoolPtr);
-    const auto*    cslots = *reinterpret_cast<const MockPoolSlot* const*>(cpool + mac_dm_off::kPoolSlotsOff);
+    const auto*    cslots = *reinterpret_cast<const MockPoolSlot* const*>(cpool + MacRefDbHdr::kSlotsOffset.bytes());
     void*          nullc  = *reinterpret_cast<void**>(g_mock_image + mac_dm_off::kNullCountryPtr);
     const uint8_t* sbpool = *reinterpret_cast<const uint8_t* const*>(g_mock_image + mac_dm_off::kStarbasePoolPtr);
-    const auto*    sbslots = *reinterpret_cast<const MockPoolSlot* const*>(sbpool + mac_dm_off::kPoolSlotsOff);
+    const auto*    sbslots = *reinterpret_cast<const MockPoolSlot* const*>(sbpool + MacRefDbHdr::kSlotsOffset.bytes());
     void*          nullsb = *reinterpret_cast<void**>(g_mock_image + mac_dm_off::kNullStarbasePtr);
 
     const int32_t   b_cnt = *reinterpret_cast<const int32_t*>(cb + mac_dm_off::kCountryBlockedCountOff);
@@ -1143,13 +1149,13 @@ void test_lifecycle_and_live_arm64_detours() {
     }
 
     uint8_t gpool[0x40]{}, cpool[0x40]{}, sbpool[0x40]{};
-    *reinterpret_cast<MockPoolSlot**>(gpool + mac_dm_off::kPoolSlotsOff)  = gslots.data();
-    *reinterpret_cast<uint32_t*>(gpool + mac_dm_off::kPoolCapOff)         = kNumAccessStars;
-    *reinterpret_cast<int32_t*>(gpool + mac_dm_off::kPoolMaxIdOff)        = kNumAccessStars - 1;
-    *reinterpret_cast<MockPoolSlot**>(cpool + mac_dm_off::kPoolSlotsOff)  = cslots.data();
-    *reinterpret_cast<uint32_t*>(cpool + mac_dm_off::kPoolCapOff)         = 16u;
-    *reinterpret_cast<MockPoolSlot**>(sbpool + mac_dm_off::kPoolSlotsOff) = sbslots.data();
-    *reinterpret_cast<uint32_t*>(sbpool + mac_dm_off::kPoolCapOff)        = 8u;
+    *reinterpret_cast<MockPoolSlot**>(gpool + MacRefDbHdr::kSlotsOffset.bytes())  = gslots.data();
+    *reinterpret_cast<uint32_t*>(gpool + MacRefDbHdr::kCapacityOffset.bytes())    = kNumAccessStars;
+    *reinterpret_cast<int32_t*>(gpool + MacRefDbHdr::kMaxIdOffset.bytes())        = kNumAccessStars - 1;
+    *reinterpret_cast<MockPoolSlot**>(cpool + MacRefDbHdr::kSlotsOffset.bytes())  = cslots.data();
+    *reinterpret_cast<uint32_t*>(cpool + MacRefDbHdr::kCapacityOffset.bytes())    = 16u;
+    *reinterpret_cast<MockPoolSlot**>(sbpool + MacRefDbHdr::kSlotsOffset.bytes()) = sbslots.data();
+    *reinterpret_cast<uint32_t*>(sbpool + MacRefDbHdr::kCapacityOffset.bytes())   = 8u;
 
     std::vector<uint8_t> gal_mgr(0x1100u, 0u);
     *reinterpret_cast<int32_t*>(gal_mgr.data() + mac_dm_off::kGalMgrMaxSysIdOff) = kNumAccessStars - 1;
@@ -1223,8 +1229,8 @@ void test_lifecycle_and_live_arm64_detours() {
     fslots[1].ptr = flt_ooc.data();
     fslots[2].ptr = flt_cmb.data();
     uint8_t fpool[0x40]{};
-    *reinterpret_cast<MockPoolSlot**>(fpool + mac_dm_off::kPoolSlotsOff) = fslots;
-    *reinterpret_cast<uint32_t*>(fpool + mac_dm_off::kPoolCapOff)        = 4u;
+    *reinterpret_cast<MockPoolSlot**>(fpool + MacRefDbHdr::kSlotsOffset.bytes()) = fslots;
+    *reinterpret_cast<uint32_t*>(fpool + MacRefDbHdr::kCapacityOffset.bytes())   = 4u;
     *reinterpret_cast<uint8_t**>(g_mock_image + mac_dm_off::kFleetPoolPtr) = fpool;
     *reinterpret_cast<void**>(g_mock_image + mac_dm_off::kNullFleetPtr)    = flt_ooc.data();
 
@@ -1262,6 +1268,234 @@ void test_lifecycle_and_live_arm64_detours() {
 #endif
 }
 
+// ============================================================================
+// Test 7: Phase 2D-3 macos_arm64_v462_9281 SDK Entity Pool Layouts, All 4
+//         Production Resolvers, Sparse Pool / Slot Reuse, PROT_NONE & Hoisted BFS
+// ============================================================================
+struct MockMacRefDbPool {
+    alignas(16) uint8_t hdr[64] = {};
+    std::vector<uint8_t> slots_buf;
+
+    void init(uint32_t capacity, int32_t max_id, bool alloc_slots = true) {
+        std::memset(hdr, 0, sizeof(hdr));
+        if (alloc_slots && capacity > 0u) {
+            slots_buf.assign(static_cast<size_t>(capacity) * 16u, 0u);
+            *reinterpret_cast<uint8_t**>(hdr + MacRefDbHdr::kSlotsOffset.bytes()) = slots_buf.data();
+        } else {
+            slots_buf.clear();
+            *reinterpret_cast<uint8_t**>(hdr + MacRefDbHdr::kSlotsOffset.bytes()) = nullptr;
+        }
+        *reinterpret_cast<uint32_t*>(hdr + MacRefDbHdr::kCapacityOffset.bytes()) = capacity;
+        *reinterpret_cast<int32_t*>(hdr + MacRefDbHdr::kMaxIdOffset.bytes())     = max_id;
+    }
+
+    void put(uint32_t idx, void* obj) {
+        *reinterpret_cast<void**>(slots_buf.data() + static_cast<size_t>(idx) * 16u + 0x08u) = obj;
+    }
+};
+
+void test_phase2d_mac_sdk_sparse_pools_and_hoisted_bfs() {
+    std::printf("[Test 7] Phase 2D-3 macos_arm64_v462_9281 SDK layouts, sparse pools, slot reuse & hoisted BFS...\n");
+
+    namespace mac_gen = ::mts::sdk::gen::macos_arm64_v462_9281;
+
+    static_assert(!mac_gen::CPdxRefDatabaseHeaderLayout::kHasKnownExactSize);
+    static_assert(mac_gen::CPdxRefDatabaseHeaderLayout::kMinReadableSize == 40u);
+    static_assert(mac_gen::CPdxRefDatabaseHeaderLayout::kSlotsOffset.bytes() == 0x18u);
+    static_assert(mac_gen::CPdxRefDatabaseHeaderLayout::kCapacityOffset.bytes() == 0x20u);
+    static_assert(mac_gen::CPdxRefDatabaseHeaderLayout::kMaxIdOffset.bytes() == 0x24u);
+
+    static_assert(mac_gen::CPdxRefDatabaseSlotLayout::kHasKnownExactSize);
+    static_assert(mac_gen::CPdxRefDatabaseSlotLayout::kKnownExactSize == 16u);
+    static_assert(mac_gen::CPdxRefDatabaseSlotLayout::kObjectOffset.bytes() == 0x08u);
+
+    static_assert(mac_gen::CGalacticObjectLayout::kHandleOffset.bytes() == 0x08u);
+    static_assert(mac_gen::CFleetLayout::kHandleOffset.bytes() == 0x30u);
+    static_assert(mac_gen::CCountryLayout::kHandleOffset.bytes() == 0x20u);
+    static_assert(mac_gen::CCosmicStormLayout::kHandleOffset.bytes() == 0x20u);
+
+    auto stamp_decoys = [](uint8_t* buf, size_t len) {
+        std::memset(buf, 0, len);
+        for (size_t off : {size_t(0x04u), size_t(0x08u), size_t(0x10u), size_t(0x18u), size_t(0x20u), size_t(0x30u)}) {
+            if (off + sizeof(uint32_t) <= len) {
+                *reinterpret_cast<uint32_t*>(buf + off) = 0xBAD0DEADu;
+            }
+        }
+    };
+
+    // 7A. All 4 verified entity resolvers (CGalacticObject +0x08, CFleet +0x30, CCountry +0x20, CCosmicStorm +0x20)
+    alignas(16) uint8_t null_gal[64], gal_7_g1[64], gal_7_g2[64], gal_53[64];
+    stamp_decoys(null_gal, sizeof(null_gal));
+    stamp_decoys(gal_7_g1, sizeof(gal_7_g1));
+    stamp_decoys(gal_7_g2, sizeof(gal_7_g2));
+    stamp_decoys(gal_53, sizeof(gal_53));
+    *reinterpret_cast<uint32_t*>(null_gal + 0x08u) = 0xFFFFFFFFu;
+    *reinterpret_cast<uint32_t*>(gal_7_g1 + 0x08u) = 0x02000007u;
+    *reinterpret_cast<uint32_t*>(gal_7_g2 + 0x08u) = 0x03000007u;
+    *reinterpret_cast<uint32_t*>(gal_53 + 0x08u)   = 0x09000035u;
+
+    MockMacRefDbPool gal_pool;
+    gal_pool.init(64u, 53);
+    gal_pool.put(3u, null_gal); // interior null_sentinel hole
+    gal_pool.put(7u, gal_7_g1);
+    gal_pool.put(53u, gal_53);  // sparse highest slot >> active count (2 active vs max_id=53)
+
+    CHECK(mac_dm_test_read_galobj_max_id(gal_pool.hdr) == 53,
+          "mac_dm_test_read_galobj_max_id reads signed max_id == 53");
+    CHECK(mac_dm_test_resolve_galobj(gal_pool.hdr, null_gal, 0x02000007u) == gal_7_g1 &&
+          mac_dm_test_resolve_galobj(gal_pool.hdr, null_gal, 0x09000035u) == gal_53 &&
+          mac_dm_test_resolve_galobj(gal_pool.hdr, null_gal, 0x01000004u) == null_gal &&
+          mac_dm_test_resolve_galobj(gal_pool.hdr, null_gal, 0x01000003u) == null_gal &&
+          mac_dm_test_resolve_galobj(gal_pool.hdr, nullptr,  0xFFFFFFFFu) == nullptr &&
+          mac_dm_test_resolve_galobj(nullptr, null_gal, 0x02000007u) == null_gal,
+          "mac_dm CGalacticObject (+0x08) sparse pool, interior holes, and nullptr/sentinel fallbacks");
+
+    // Slot 7 destruction + reuse with gen 3 invalidates stale gen 2 handle
+    gal_pool.put(7u, nullptr);
+    CHECK(mac_dm_test_resolve_galobj(gal_pool.hdr, null_gal, 0x02000007u) == null_gal,
+          "mac_dm destroyed slot 7 rejects stale gen 2 handle");
+    gal_pool.put(7u, gal_7_g2);
+    CHECK(mac_dm_test_resolve_galobj(gal_pool.hdr, null_gal, 0x02000007u) == null_gal &&
+          mac_dm_test_resolve_galobj(gal_pool.hdr, null_gal, 0x03000007u) == gal_7_g2,
+          "mac_dm recycled slot 7 invalidates gen 2 handle and resolves gen 3 handle");
+
+    // CFleet (+0x30)
+    alignas(16) uint8_t null_fleet[80], fleet_29[80];
+    stamp_decoys(null_fleet, sizeof(null_fleet));
+    stamp_decoys(fleet_29, sizeof(fleet_29));
+    *reinterpret_cast<uint32_t*>(null_fleet + 0x30u) = 0xFFFFFFFFu;
+    *reinterpret_cast<uint32_t*>(fleet_29 + 0x30u)   = 0x0500001Du;
+    MockMacRefDbPool fleet_pool;
+    fleet_pool.init(40u, 29);
+    fleet_pool.put(29u, fleet_29);
+    CHECK(mac_dm_test_resolve_fleet(fleet_pool.hdr, null_fleet, 0x0500001Du) == fleet_29 &&
+          mac_dm_test_resolve_fleet(fleet_pool.hdr, null_fleet, 0x0600001Du) == null_fleet,
+          "mac_dm CFleet (+0x30) resolves slot 29 and rejects mismatched generation");
+
+    // CCountry (+0x20)
+    alignas(16) uint8_t null_country[64], country_12[64];
+    stamp_decoys(null_country, sizeof(null_country));
+    stamp_decoys(country_12, sizeof(country_12));
+    *reinterpret_cast<uint32_t*>(null_country + 0x20u) = 0xFFFFFFFFu;
+    *reinterpret_cast<uint32_t*>(country_12 + 0x20u)   = 0x0100000Cu;
+    MockMacRefDbPool country_pool;
+    country_pool.init(24u, 12);
+    country_pool.put(12u, country_12);
+    CHECK(mac_dm_test_resolve_country(country_pool.hdr, null_country, 0x0100000Cu) == country_12 &&
+          mac_dm_test_resolve_country(country_pool.hdr, null_country, 0x0200000Cu) == null_country,
+          "mac_dm CCountry (+0x20) resolves slot 12 and rejects mismatched generation");
+
+    // CCosmicStorm (+0x20; pool 0x035ab7d0 historically aliased kStarbasePoolPtr, distinct from true CStarbase +0x08!)
+    alignas(16) uint8_t null_storm[64], storm_18[64];
+    stamp_decoys(null_storm, sizeof(null_storm));
+    stamp_decoys(storm_18, sizeof(storm_18));
+    *reinterpret_cast<uint32_t*>(null_storm + 0x20u) = 0xFFFFFFFFu;
+    *reinterpret_cast<uint32_t*>(storm_18 + 0x20u)   = 0x0A000012u; // +0x08 holds 0xBAD0DEADu decoy!
+    MockMacRefDbPool storm_pool;
+    storm_pool.init(32u, 18);
+    storm_pool.put(18u, storm_18);
+    CHECK(mac_dm_test_resolve_cosmic_storm(storm_pool.hdr, null_storm, 0x0A000012u) == storm_18 &&
+          mac_dm_test_resolve_cosmic_storm(storm_pool.hdr, null_storm, 0x0B000012u) == null_storm &&
+          mac_dm_test_resolve_cosmic_storm(storm_pool.hdr, null_storm, 0xBAD0DEADu) == null_storm,
+          "mac_dm CCosmicStorm (+0x20) resolves slot 18 and ignores +0x08 CStarbase decoy");
+
+    // 7B. Hoisted PdxRefDatabaseSlotsView inside mac_sector_hop_bfs_core on sparse pool (max_id=91, active=3) & empty pool (-1)
+    std::vector<uint8_t> star_85(0x1700u, 0u), star_1(0x1700u, 0u), star_3(0x1700u, 0u), star_null(0x1700u, 0u);
+    auto init_sparse_star = [](std::vector<uint8_t>& s, uint32_t h, uint32_t owner_h, uint32_t sec_h) {
+        std::memset(s.data(), 0, s.size());
+        *reinterpret_cast<uint32_t*>(s.data() + mac_dm_off::kGalObjHandleOff)      = h;
+        *reinterpret_cast<uint32_t*>(s.data() + mac_dm_off::kGalObjOwnerHandleOff) = owner_h;
+        *reinterpret_cast<uint32_t*>(s.data() + mac_dm_off::kGalObjSectorOff)      = sec_h;
+    };
+    init_sparse_star(star_null, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu);
+    init_sparse_star(star_85,   0x04000055u, 7u, 11u);
+    init_sparse_star(star_1,    0x02000001u, 7u, 11u);
+    init_sparse_star(star_3,    0x08000003u, 7u, 11u);
+
+    std::vector<uint8_t> hl_85(2u * mac_dm_off::kHyperlaneStride, 0u);
+    *reinterpret_cast<uint32_t*>(hl_85.data() + 0u * 0x20u + 0x08u) = 0x77000002u; // interior sentinel hole -> skipped
+    *reinterpret_cast<uint32_t*>(hl_85.data() + 1u * 0x20u + 0x08u) = 0x02000001u; // -> star_1
+    *reinterpret_cast<uint8_t**>(star_85.data() + mac_dm_off::kGalObjHyperlanesDataOff) = hl_85.data();
+    *reinterpret_cast<int32_t*>(star_85.data() + mac_dm_off::kGalObjHyperlanesCountOff) = 2;
+
+    std::vector<uint8_t> hl_1(1u * mac_dm_off::kHyperlaneStride, 0u);
+    *reinterpret_cast<uint32_t*>(hl_1.data() + 0u * 0x20u + 0x08u) = 0x08000003u; // -> star_3
+    *reinterpret_cast<uint8_t**>(star_1.data() + mac_dm_off::kGalObjHyperlanesDataOff) = hl_1.data();
+    *reinterpret_cast<int32_t*>(star_1.data() + mac_dm_off::kGalObjHyperlanesCountOff) = 1;
+
+    MockMacRefDbPool sparse_bfs_pool;
+    sparse_bfs_pool.init(128u, 91);
+    sparse_bfs_pool.put(1u,  star_1.data());
+    sparse_bfs_pool.put(2u,  star_null.data()); // interior sentinel hole
+    sparse_bfs_pool.put(3u,  star_3.data());
+    sparse_bfs_pool.put(85u, star_85.data());
+
+    MacSectorBfsEnv sparse_env{};
+    sparse_env.gal_pool = sparse_bfs_pool.hdr;
+    sparse_env.null_gal = star_null.data();
+
+    uint16_t err_sparse = 0x5555u;
+    const uint16_t hops_sparse = mac_sector_hop_bfs_core(
+        sparse_env, star_85.data(), star_3.data(), &err_sparse, 7u, 11u, 6u, false);
+    CHECK(hops_sparse == 2u && err_sparse == 0x5555u,
+          "mac_sector_hop_bfs_core hoisted slots_view traverses sparse 85->1->3 (3 active, max_id=91) in 2 hops");
+
+    // Empty pool (capacity == 0, max_id == -1) returns 0xFFFF cleanly
+    MockMacRefDbPool empty_bfs_pool;
+    empty_bfs_pool.init(0u, -1, false);
+    CHECK(mac_dm_test_read_galobj_max_id(empty_bfs_pool.hdr) == -1,
+          "mac_dm_test_read_galobj_max_id preserves signed -1 on empty pool");
+    MacSectorBfsEnv empty_env{};
+    empty_env.gal_pool = empty_bfs_pool.hdr;
+    empty_env.null_gal = star_null.data();
+    uint16_t err_empty = 0u;
+    const uint16_t hops_empty = mac_sector_hop_bfs_core(
+        empty_env, star_1.data(), star_3.data(), &err_empty, 7u, 11u, 6u, true);
+    CHECK(hops_empty == kMacUnreachableHops && err_empty == kMacUnreachableHops,
+          "mac_sector_hop_bfs_core empty pool (max_id == -1) returns 0xFFFF cleanly");
+
+#if defined(__APPLE__)
+    // 7C. Hardware PROT_NONE VM guard-page boundary check (16 KB Apple Silicon page size safe)
+    const size_t page_sz = static_cast<size_t>(sysconf(_SC_PAGESIZE));
+    void* raw_map = mmap(nullptr, page_sz * 4u, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    CHECK(raw_map != MAP_FAILED, "Allocated 4-page mmap region for PROT_NONE boundary verification");
+    if (raw_map != MAP_FAILED) {
+        auto* base_p = static_cast<uint8_t*>(raw_map);
+        const bool prot_ok =
+            (mprotect(base_p + page_sz,      page_sz, PROT_NONE) == 0) &&
+            (mprotect(base_p + page_sz * 3u, page_sz, PROT_NONE) == 0);
+        CHECK(prot_ok, "Armed PROT_NONE guard pages at +1*page_sz and +3*page_sz");
+        if (prot_ok) {
+            uint8_t* slots_edge = base_p + page_sz - 32u;      // 2 slots ending right at PROT_NONE
+            uint8_t* storm_edge = base_p + page_sz * 3u - 36u; // 36B CCosmicStorm prefix ending right at PROT_NONE
+            std::memset(slots_edge, 0, 32u);
+            std::memset(storm_edge, 0, 36u);
+            *reinterpret_cast<uint32_t*>(storm_edge + 0x20u)            = 0x01000001u;
+            *reinterpret_cast<void**>(slots_edge + 1u * 16u + 0x08u)    = storm_edge;
+
+            alignas(16) uint8_t edge_hdr[64] = {};
+            *reinterpret_cast<uint8_t**>(edge_hdr + MacRefDbHdr::kSlotsOffset.bytes())    = slots_edge;
+            *reinterpret_cast<uint32_t*>(edge_hdr + MacRefDbHdr::kCapacityOffset.bytes()) = 2u;
+            *reinterpret_cast<int32_t*>(edge_hdr + MacRefDbHdr::kMaxIdOffset.bytes())     = 1;
+
+            CHECK(mac_dm_test_resolve_cosmic_storm(edge_hdr, null_storm, 0x01000001u) == storm_edge,
+                  "PROT_NONE edge: slot 1 resolves 36B CCosmicStorm prefix without reading past +0x24");
+            CHECK(mac_dm_test_resolve_cosmic_storm(edge_hdr, null_storm, 0x01000002u) == null_storm &&
+                  mac_dm_test_resolve_cosmic_storm(edge_hdr, null_storm, 0xFFFFFFFFu) == null_storm,
+                  "PROT_NONE edge: OOB idx==2 and 0xFFFFFFFFu short-circuit before touching PROT_NONE");
+
+            alignas(16) uint8_t empty_prot_hdr[64] = {};
+            *reinterpret_cast<uint8_t**>(empty_prot_hdr + MacRefDbHdr::kSlotsOffset.bytes())    = base_p + page_sz;
+            *reinterpret_cast<uint32_t*>(empty_prot_hdr + MacRefDbHdr::kCapacityOffset.bytes()) = 0u;
+            *reinterpret_cast<int32_t*>(empty_prot_hdr + MacRefDbHdr::kMaxIdOffset.bytes())     = -1;
+            CHECK(mac_dm_test_resolve_galobj(empty_prot_hdr, null_gal, 0u) == null_gal,
+                  "PROT_NONE edge: empty pool (capacity=0, max_id=-1) never dereferences slots");
+        }
+        munmap(raw_map, page_sz * 4u);
+    }
+#endif
+}
+
 } // namespace
 
 int main() {
@@ -1272,6 +1506,7 @@ int main() {
     test_d1_sector_hop_bfs_parity();
     test_micro_prng_combat_map_and_stationary_ship();
     test_lifecycle_and_live_arm64_detours();
+    test_phase2d_mac_sdk_sparse_pools_and_hoisted_bfs();
 
     std::printf("=== Summary: %d passed, %d failed ===\n", g_passed, g_failed);
     return (g_failed == 0) ? 0 : 1;

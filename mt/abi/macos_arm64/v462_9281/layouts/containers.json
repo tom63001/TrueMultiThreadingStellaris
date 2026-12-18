@@ -1,0 +1,181 @@
+{
+  "schema_version": 1,
+  "target_id": "macos_arm64_v462_9281",
+  "domain": "containers",
+  "records": [
+    {
+      "semantic_id": "clausewitz.CPdxRefDatabaseHeader",
+      "cpp_name": "CPdxRefDatabaseHeader",
+      "common_contract": "clausewitz.CPdxRefDatabaseHeader",
+      "status": "verified",
+      "min_readable_size": 40,
+      "alignment": 8,
+      "fields": [
+        {
+          "name": "slots",
+          "semantic_id": "clausewitz.CPdxRefDatabaseHeader.slots",
+          "offset": 24,
+          "type": "pointer64",
+          "access": "read"
+        },
+        {
+          "name": "capacity",
+          "semantic_id": "clausewitz.CPdxRefDatabaseHeader.capacity",
+          "offset": 32,
+          "type": "uint32",
+          "access": "read"
+        },
+        {
+          "name": "max_id",
+          "semantic_id": "clausewitz.CPdxRefDatabaseHeader.max_id",
+          "offset": 36,
+          "type": "int32",
+          "access": "read"
+        }
+      ],
+      "provenance": {
+        "method": "static_disassembly_and_unit_parity",
+        "verified_against_target": "macos_arm64_v462_9281",
+        "summary": "Independently verified on Stellaris v4.6.2 (9281) macOS arm64 Mach-O (LC_UUID 7187791D-5227-3B7C-A4D1-E39760ED1DA2): 64-bit slot array pointer slots at +0x18 (ldr x,[pool,#0x18]), unsigned 32-bit capacity at +0x20 (ldr w,[pool,#0x20]; cmp w_idx,w_cap; b.hs with ReserveSlots 0x0082b748 lsr w,w,#24; cbz enforcing capacity < 0x01000000), and signed 32-bit max_id at +0x24 (16-byte SIMD init @ 0x02efd810 setting +0x20=0u, +0x24=-1; signed add/sxtw/sbfiz in SectorHopBFS 0x00c4a154 and 0x00c4a8a8). Omits known_exact_size because base TPdxRefDatabase<T, 8u> has embedded CGameState stride 0x38 (56 bytes @ 0x008038ac..0x0080395c) whereas derived database subclasses such as TPdxRefDatabase<CCosmicStorm, 8u> (0x01126f24 -> 0x01128624 @ 0x035ab7d0) extend past +0x38 through +0x77 (>= 0x78 bytes)."
+      },
+      "evidence": [
+        {
+          "rva": "0x00c4a148",
+          "symbol": "SectorHopBFS_StrictSector & AllowUnassigned (kGalObjPoolPtr 0x035aa848)",
+          "detail": "0x00c4a154 ldr w13,[x8,#0x24] (int32 max_id); 0x00c4a158 add w26,w13,#1; 0x00c4a15c sxtw x12,w26; 0x00c4a4c8 and x13,x11,#0xffffff; 0x00c4a4cc ldr w14,[x12,#0x20]; 0x00c4a4d0 cmp w13,w14; 0x00c4a4d4 b.hs (uint32 capacity); 0x00c4a4d8 ldr x12,[x12,#0x18] (pointer64 slots); identical max_id read at 0x00c4a8a8"
+        },
+        {
+          "rva": "0x00261bb4",
+          "symbol": "CCountry::UpdateSystemAccessCache system loop (kGalObjPoolPtr 0x035aa848)",
+          "detail": "0x00261bc0 and x10,x8,#0xffffff; 0x00261bc4 ldr w11,[x9,#0x20]; 0x00261bc8 cmp w10,w11; 0x00261bcc b.hs 0x100261bec (unsigned uint32 capacity); 0x00261bd0 ldr x9,[x9,#0x18] (pointer64 slots)"
+        },
+        {
+          "rva": "0x00288a34",
+          "symbol": "CCountry::CanSeeFleet country & system lookups (0x035a9f68 & 0x035aa848)",
+          "detail": "0x00288a48 ldr w10,[x8,#0x20]; 0x00288a4c cmp w9,w10; 0x00288a50 b.hs; 0x00288a54 ldr x8,[x8,#0x18]; second lookup 0x00288c04..0x00288c10 identical on kGalObjPoolPtr"
+        },
+        {
+          "rva": "0x0082b128",
+          "symbol": "TPdxRefDatabase<CShip, 8u> ctor, CGameState embedded stride & derived storm database ctor",
+          "detail": "0x0082b15c str xzr,[x0,#0x18] (slots=nullptr); 0x0082b164..0x0082b168 ldr q0,[0x02efd810]; str q0,[x0,#0x20] (+0x20 capacity=0u, +0x24 max_id=-1); CGameState ctor 0x008038ac..0x0080395c embeds base TPdxRefDatabase at exact 0x38-byte stride (+0x1560..+0x1720); derived storm database ctor 0x01126f24..0x01126f58 writes +0x38..+0x77 (>= 0x78 bytes)"
+        }
+      ],
+      "consumers": [
+        "opt_mac_daily_micro"
+      ],
+      "consumer_contracts": {
+        "opt_mac_daily_micro": {
+          "required_fields": [
+            "slots",
+            "capacity",
+            "max_id"
+          ],
+          "functions": {
+            "resolve_galobj_pool_obj": [
+              "slots",
+              "capacity"
+            ],
+            "resolve_fleet_pool_obj": [
+              "slots",
+              "capacity"
+            ],
+            "resolve_country_pool_obj": [
+              "slots",
+              "capacity"
+            ],
+            "resolve_cosmic_storm_pool_obj": [
+              "slots",
+              "capacity"
+            ],
+            "read_galobj_pool_max_id": [
+              "max_id"
+            ],
+            "mac_sector_hop_bfs_core": [
+              "slots",
+              "capacity"
+            ]
+          }
+        }
+      },
+      "candidate_consumers": [
+        "opt_mac_ai",
+        "opt_mac_distmatrix",
+        "opt_mac_popmod"
+      ],
+      "exclusions_note": "Three sibling macOS arm64 modules (opt_mac_ai via kPool*Offset, opt_mac_distmatrix via kPool*Offset, and opt_mac_popmod via kEntityPool*Off) do not define kPoolSlotsOff and are tracked as Phase 3 candidate_consumers. opt_mac_scheduler kPool*Off constants are CPdxTaskPool worker subqueue offsets, not TPdxRefDatabase."
+    },
+    {
+      "semantic_id": "clausewitz.CPdxRefDatabaseSlot",
+      "cpp_name": "CPdxRefDatabaseSlot",
+      "common_contract": "clausewitz.CPdxRefDatabaseSlot",
+      "status": "verified",
+      "min_readable_size": 16,
+      "known_exact_size": 16,
+      "alignment": 8,
+      "fields": [
+        {
+          "name": "object",
+          "semantic_id": "clausewitz.CPdxRefDatabaseSlot.object",
+          "offset": 8,
+          "type": "pointer64",
+          "access": "read"
+        }
+      ],
+      "provenance": {
+        "method": "static_disassembly_and_unit_parity",
+        "verified_against_target": "macos_arm64_v462_9281",
+        "summary": "Independently verified on Stellaris v4.6.2 (9281) macOS arm64 Mach-O (LC_UUID 7187791D-5227-3B7C-A4D1-E39760ED1DA2): exact 16-byte slot stride (ReserveSlots 0x0082b774 ubfiz x1,x19,#4,#32 allocating new_cap * 16 bytes; lookup sites add x,x,x_idx,lsl #4 / uxtw #4) with 64-bit T* object pointer at +0x08 (ldr x,[slot,#0x8]). Prefix bytes +0x00 (uint32 freelist next) and +0x04 (uint32 freelist prev, 0x00FFFFFF sentinel) are internal freelist links and intentionally omitted."
+      },
+      "evidence": [
+        {
+          "rva": "0x0082b770",
+          "symbol": "TPdxRefDatabase<CShip, 8u>::ReserveSlots slot table allocation & freelist init",
+          "detail": "0x0082b774 ubfiz x1,x19,#4,#32 (realloc size = new_cap << 4 = 16 bytes/slot exact); 0x0082b79c add x13,x0,w10,uxtw #4; 0x0082b7a4 str w12,[x13,#0x4] (+0x04 freelist prev = 0xffffff); 0x0082b7a8 str xzr,[x13,#0x8] (+0x08 pointer64 object = nullptr); 0x0082b7bc..0x0082b7c0 lsl x13,x10,#4; str w12,[x0,x13] (+0x00 freelist next)"
+        },
+        {
+          "rva": "0x00261bd0",
+          "symbol": "CCountry::UpdateSystemAccessCache & CanSeeFleet slot indexing",
+          "detail": "0x00261bd4 add x9,x9,x10,lsl #4; 0x00261bd8 ldr x20,[x9,#0x8] (stride 16, object at +0x08); identical uxtw #4 / lsl #4 + #0x8 indexing at 0x00288a58..0x00288a5c, 0x00288c14..0x00288c18, 0x005cc174..0x005cc178, 0x005e0bfc..0x005e0c00, and 0x012ca94c..0x012ca950"
+        },
+        {
+          "rva": "0x00840c9c",
+          "symbol": "TPdxRefDatabase<CShip, 8u> destructor slot clearing",
+          "detail": "0x00840ca0 mov w26,#0x8; 0x00840cac add x26,x26,#0x10; 0x00840cd0 ldr x8,[x8,x26]; 0x00840cf4 str xzr,[x8,x26] (iterates slot->object at +0x08 with 0x10-byte stride)"
+        }
+      ],
+      "consumers": [
+        "opt_mac_daily_micro"
+      ],
+      "consumer_contracts": {
+        "opt_mac_daily_micro": {
+          "required_fields": [
+            "object"
+          ],
+          "functions": {
+            "resolve_galobj_pool_obj": [
+              "object"
+            ],
+            "resolve_fleet_pool_obj": [
+              "object"
+            ],
+            "resolve_country_pool_obj": [
+              "object"
+            ],
+            "resolve_cosmic_storm_pool_obj": [
+              "object"
+            ],
+            "mac_sector_hop_bfs_core": [
+              "object"
+            ]
+          }
+        }
+      },
+      "candidate_consumers": [
+        "opt_mac_ai",
+        "opt_mac_distmatrix",
+        "opt_mac_popmod"
+      ],
+      "exclusions_note": "Three sibling macOS arm64 modules (opt_mac_ai, opt_mac_distmatrix, opt_mac_popmod) index slots + idx * 16u + 8u under non-kPoolSlotsOff constants and are tracked for Phase 3."
+    }
+  ]
+}

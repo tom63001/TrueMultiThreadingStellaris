@@ -115,11 +115,7 @@ inline constexpr uintptr_t kVtPdxArrayU32            = 0x0329a688u; // 0x0329a67
 inline constexpr uintptr_t kVtPdxArrayTarget1        = 0x0333f868u; // 0x0333f858 + 0x10
 inline constexpr uintptr_t kVtPdxArrayTarget2        = 0x0333f8b0u; // 0x0333f8a0 + 0x10
 
-// Verified arm64 CEntityPool & object struct offsets
-inline constexpr size_t kPoolSlotsOff                = 0x18u;
-inline constexpr size_t kPoolCapOff                  = 0x20u;
-inline constexpr size_t kPoolMaxIdOff                = 0x24u;
-
+// Verified arm64 object struct offsets
 inline constexpr size_t kTerraExploredDataOff        = 0x50u;
 inline constexpr size_t kTerraExploredCountOff       = 0x5cu;
 
@@ -338,6 +334,13 @@ struct MacDailyMicroStats {
 };
 
 MacDailyMicroStats get_mac_daily_micro_stats() noexcept;
+
+// Phase 2D-3 unit-test entry points for typed macos_arm64_v462_9281 PdxRefDatabaseView resolvers & max_id()
+void*   mac_dm_test_resolve_galobj(const uint8_t* pool, void* null_obj, uint32_t handle) noexcept;
+void*   mac_dm_test_resolve_fleet(const uint8_t* pool, void* null_obj, uint32_t handle) noexcept;
+void*   mac_dm_test_resolve_country(const uint8_t* pool, void* null_obj, uint32_t handle) noexcept;
+void*   mac_dm_test_resolve_cosmic_storm(const uint8_t* pool, void* null_obj, uint32_t handle) noexcept;
+int32_t mac_dm_test_read_galobj_max_id(const uint8_t* gal_pool) noexcept;
 
 // ============================================================================
 // Shared Module Lifecycle Entrypoints (mac_module.h contract)

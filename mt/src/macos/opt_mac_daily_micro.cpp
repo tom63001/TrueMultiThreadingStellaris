@@ -12,6 +12,9 @@
 #include <new>
 #include <vector>
 
+#include "mts_sdk/ref_database_view.h"
+#include "macos_arm64_v462_9281/layouts.g.h"
+
 namespace mts::mac {
 
 namespace {
@@ -240,25 +243,65 @@ inline void dm_logf(const char* fmt, Args... args) noexcept {
 }
 
 // ============================================================================
-// Exact Stellaris CEntityPool Lookup & Fleet Combat Predicates
+// Typed macos_arm64_v462_9281 PdxRefDatabaseView Entity Pool Helpers
 // ============================================================================
-template <size_t HandleOffset>
-inline void* resolve_pool_obj(const uint8_t* pool, void* null_obj, uint32_t handle) noexcept {
-    if (pool) {
-        const uint32_t idx = handle & 0x00FFFFFFu;
-        const uint32_t cap = *reinterpret_cast<const uint32_t*>(pool + mac_dm_off::kPoolCapOff);
-        if (idx < cap) {
-            const uint8_t* slots = *reinterpret_cast<const uint8_t* const*>(pool + mac_dm_off::kPoolSlotsOff);
-            if (slots) {
-                void* obj = *reinterpret_cast<void* const*>(slots + static_cast<size_t>(idx) * 16u + 8u);
-                if (obj && *reinterpret_cast<const uint32_t*>(
-                        static_cast<const uint8_t*>(obj) + HandleOffset) == handle) {
-                    return obj;
-                }
-            }
-        }
-    }
-    return null_obj;
+#if defined(__clang__) || defined(__GNUC__)
+#define MTS_MAC_ALWAYS_INLINE __attribute__((always_inline)) inline
+#else
+#define MTS_MAC_ALWAYS_INLINE __forceinline
+#endif
+
+using MacRefDbHeaderLayout = ::mts::sdk::gen::macos_arm64_v462_9281::CPdxRefDatabaseHeaderLayout;
+using MacRefDbSlotLayout   = ::mts::sdk::gen::macos_arm64_v462_9281::CPdxRefDatabaseSlotLayout;
+
+using MacGalObjRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
+    MacRefDbHeaderLayout, MacRefDbSlotLayout, ::mts::sdk::gen::macos_arm64_v462_9281::CGalacticObjectLayout>;
+using MacFleetRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
+    MacRefDbHeaderLayout, MacRefDbSlotLayout, ::mts::sdk::gen::macos_arm64_v462_9281::CFleetLayout>;
+using MacCountryRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
+    MacRefDbHeaderLayout, MacRefDbSlotLayout, ::mts::sdk::gen::macos_arm64_v462_9281::CCountryLayout>;
+using MacCosmicStormRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
+    MacRefDbHeaderLayout, MacRefDbSlotLayout, ::mts::sdk::gen::macos_arm64_v462_9281::CCosmicStormLayout>;
+
+MTS_MAC_ALWAYS_INLINE void* resolve_galobj_pool_obj(
+    const void*                                     pool,
+    void*                                           null_obj,
+    ::mts::sdk::PdxRef<::mts::sdk::CGalacticObject> handle) noexcept
+{
+    return ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CGalacticObject, MacGalObjRefDbLayout>::from_raw(pool)
+        .resolve_or_null_object(handle, null_obj);
+}
+
+MTS_MAC_ALWAYS_INLINE void* resolve_fleet_pool_obj(
+    const void*                             pool,
+    void*                                   null_obj,
+    ::mts::sdk::PdxRef<::mts::sdk::CFleet>  handle) noexcept
+{
+    return ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CFleet, MacFleetRefDbLayout>::from_raw(pool)
+        .resolve_or_null_object(handle, null_obj);
+}
+
+MTS_MAC_ALWAYS_INLINE void* resolve_country_pool_obj(
+    const void*                               pool,
+    void*                                     null_obj,
+    ::mts::sdk::PdxRef<::mts::sdk::CCountry>  handle) noexcept
+{
+    return ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CCountry, MacCountryRefDbLayout>::from_raw(pool)
+        .resolve_or_null_object(handle, null_obj);
+}
+
+MTS_MAC_ALWAYS_INLINE void* resolve_cosmic_storm_pool_obj(
+    const void*                                   pool,
+    void*                                         null_obj,
+    ::mts::sdk::PdxRef<::mts::sdk::CCosmicStorm>  handle) noexcept
+{
+    return ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CCosmicStorm, MacCosmicStormRefDbLayout>::from_raw(pool)
+        .resolve_or_null_object(handle, null_obj);
+}
+
+MTS_MAC_ALWAYS_INLINE int32_t read_galobj_pool_max_id(const void* gal_pool) noexcept {
+    return ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CGalacticObject, MacRefDbHeaderLayout>::from_raw(gal_pool)
+        .max_id();
 }
 
 inline const uint8_t* read_global_ptr(uintptr_t rva) noexcept {
@@ -554,7 +597,7 @@ uint32_t hk_country_can_see_fleet(void* country, void* fleet, uint32_t ignore_cl
     const uint8_t* cpool = read_global_ptr(mac_dm_off::kCountryPoolPtr);
     void*          nullc = read_global_voidp(mac_dm_off::kNullCountryPtr);
     auto* const fowner = static_cast<const uint8_t*>(
-        resolve_pool_obj<mac_dm_off::kCountryHandleOff>(cpool, nullc, fowner_h));
+        resolve_country_pool_obj(cpool, nullc, ::mts::sdk::PdxRef<::mts::sdk::CCountry>::from_raw(fowner_h)));
     if (!fowner) {
         ++ts->cansee_fallbacks;
         return g_dm.orig_can_see_fleet(country, fleet, ignore_cloak);
@@ -603,7 +646,8 @@ uint32_t hk_country_can_see_fleet(void* country, void* fleet, uint32_t ignore_cl
     const uint32_t sys_h    = *reinterpret_cast<const uint32_t*>(fb + mac_dm_off::kFleetSysHandleOff);
     const uint8_t* gal_pool = read_global_ptr(mac_dm_off::kGalObjPoolPtr);
     void*          null_gal = read_global_voidp(mac_dm_off::kNullGalObjPtr);
-    void* const    sys      = resolve_pool_obj<mac_dm_off::kGalObjHandleOff>(gal_pool, null_gal, sys_h);
+    void* const    sys      = resolve_galobj_pool_obj(
+        gal_pool, null_gal, ::mts::sdk::PdxRef<::mts::sdk::CGalacticObject>::from_raw(sys_h));
     if (!sys) {
         ++ts->cansee_fallbacks;
         return g_dm.orig_can_see_fleet(country, fleet, ignore_cloak);
@@ -859,7 +903,8 @@ void hk_update_system_access_cache(void* country) {
 
     for (int32_t i = 0; i < sys_count; ++i) {
         if (i + 4 < sys_count) {
-            void* pf = resolve_pool_obj<mac_dm_off::kGalObjHandleOff>(gal_pool, null_gal, sys_handles[i + 4]);
+            void* pf = resolve_galobj_pool_obj(
+                gal_pool, null_gal, ::mts::sdk::PdxRef<::mts::sdk::CGalacticObject>::from_raw(sys_handles[i + 4]));
             if (pf) {
                 const auto* p = static_cast<const char*>(pf);
                 __builtin_prefetch(p, 0, 3);
@@ -868,7 +913,8 @@ void hk_update_system_access_cache(void* country) {
             }
         }
 
-        void* const sys = resolve_pool_obj<mac_dm_off::kGalObjHandleOff>(gal_pool, null_gal, sys_handles[i]);
+        void* const sys = resolve_galobj_pool_obj(
+            gal_pool, null_gal, ::mts::sdk::PdxRef<::mts::sdk::CGalacticObject>::from_raw(sys_handles[i]));
         if (!sys) continue;
         void** const svt = *reinterpret_cast<void***>(sys);
         if (!svt || reinterpret_cast<VtableBoolFn>(svt[2])(sys) == 0u) continue;
@@ -880,7 +926,8 @@ void hk_update_system_access_cache(void* country) {
 
         // Resolve owner once (vanilla called 0x1005cc14c twice per system!)
         const uint32_t owner_h = *reinterpret_cast<const uint32_t*>(sb_sys + mac_dm_off::kGalObjOwnerHandleOff);
-        void* const owner = resolve_pool_obj<mac_dm_off::kCountryHandleOff>(country_pool, null_country, owner_h);
+        void* const owner = resolve_country_pool_obj(
+            country_pool, null_country, ::mts::sdk::PdxRef<::mts::sdk::CCountry>::from_raw(owner_h));
 
         uint16_t flags = 0u;
 
@@ -918,11 +965,12 @@ void hk_update_system_access_cache(void* country) {
             if (is_restricted) flags |= 0x0008u;
         }
 
-        // Bit 4 (0x0010): starbase type flag bit 3 (exact inline of 0x1005e0bd4)
+        // Bit 4 (0x0010): cosmic-storm access flag bit 3 (exact inline of 0x1005e0bd4 on pool 0x035ab7d0)
         const uint32_t starbase_h = *reinterpret_cast<const uint32_t*>(
             sb_sys + mac_dm_off::kGalObjStarbaseHandleOff);
         const auto* sb_obj = static_cast<const uint8_t*>(
-            resolve_pool_obj<mac_dm_off::kStarbaseHandleOff>(sb_pool, null_sb, starbase_h));
+            resolve_cosmic_storm_pool_obj(
+                sb_pool, null_sb, ::mts::sdk::PdxRef<::mts::sdk::CCosmicStorm>::from_raw(starbase_h)));
         if (sb_obj) {
             const uint8_t* sb_type = *reinterpret_cast<const uint8_t* const*>(
                 sb_obj + mac_dm_off::kStarbaseTypePtrOff);
@@ -1044,7 +1092,7 @@ uint16_t hk_sector_hop_bfs(
         return orig(src, dst, out_err, p_country_id, pp_sector, p_max_jumps);
     }
 
-    const int32_t max_id  = *reinterpret_cast<const int32_t*>(gal_pool + mac_dm_off::kPoolMaxIdOff);
+    const int32_t max_id  = read_galobj_pool_max_id(gal_pool);
     const int32_t num_sys = max_id + 1;
     // Vanilla uses signed int16_t node indices (0..32767)
     if (num_sys <= 0 || num_sys > 32767) {
@@ -1180,7 +1228,7 @@ void hk_ship_update_move(uint8_t* ship) {
         void*          null_fleet = read_global_voidp(mac_dm_off::kNullFleetPtr);
         const uint32_t fhandle    = *reinterpret_cast<const uint32_t*>(ship + mac_dm_off::kShipFleetHandleOff);
         const auto* fleet = static_cast<const uint8_t*>(
-            resolve_pool_obj<mac_dm_off::kFleetHandleOff>(fpool, null_fleet, fhandle));
+            resolve_fleet_pool_obj(fpool, null_fleet, ::mts::sdk::PdxRef<::mts::sdk::CFleet>::from_raw(fhandle)));
         if (is_fleet_in_combat_arm64(fleet) &&
             ((fleet[mac_dm_off::kFleetFlagsOff] & 0x02u) == 0u))
         {
@@ -1363,7 +1411,7 @@ void hk_update_ship_parallel_range(void* ctx, int32_t begin, int32_t end) {
 
         const uint32_t fhandle = *reinterpret_cast<const uint32_t*>(ship + mac_dm_off::kShipFleetHandleOff);
         const auto* fleet = static_cast<const uint8_t*>(
-            resolve_pool_obj<mac_dm_off::kFleetHandleOff>(fleet_pool, null_fleet, fhandle));
+            resolve_fleet_pool_obj(fleet_pool, null_fleet, ::mts::sdk::PdxRef<::mts::sdk::CFleet>::from_raw(fhandle)));
 
         // Skip 99.4% out-of-combat ships BEFORE FNV-1a probe & 7x CPdxArray deep-copy/free!
         if (!is_fleet_in_combat_arm64(fleet)) {
@@ -1631,7 +1679,9 @@ uint16_t mac_sector_hop_bfs_core(
         return kMacUnreachableHops;
     }
 
-    const int32_t max_id  = *reinterpret_cast<const int32_t*>(env.gal_pool + mac_dm_off::kPoolMaxIdOff);
+    const uint8_t* const gal_pool = env.gal_pool;
+    void* const          null_gal = const_cast<void*>(env.null_gal);
+    const int32_t max_id  = read_galobj_pool_max_id(gal_pool);
     const int32_t num_sys = max_id + 1;
     if (num_sys <= 0 || num_sys > 32767) {
         if (out_err) *out_err = kMacUnreachableHops;
@@ -1692,8 +1742,9 @@ uint16_t mac_sector_hop_bfs_core(
     vgen[src_idx] = gen;
     t_sector_bfs.queue.push_back({src, 0u});
 
-    const uint32_t pool_cap   = *reinterpret_cast<const uint32_t*>(env.gal_pool + mac_dm_off::kPoolCapOff);
-    const uint8_t* pool_slots = *reinterpret_cast<const uint8_t* const*>(env.gal_pool + mac_dm_off::kPoolSlotsOff);
+    const auto gal_slots =
+        ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CGalacticObject, MacGalObjRefDbLayout>::from_raw(gal_pool)
+            .slots_view();
     uint64_t visited_cnt = 1u;
 
     size_t head = 0;
@@ -1722,16 +1773,10 @@ uint16_t mac_sector_hop_bfs_core(
             const uint32_t nb_idx_s16 = static_cast<uint32_t>(static_cast<int32_t>(nb_s16));
             if (vgen[nb_idx_s16] == gen) continue;
 
-            const void* nb_obj = env.null_gal;
-            const uint32_t pool_idx = nb_handle & 0x00FFFFFFu;
-            if (pool_idx < pool_cap && pool_slots) {
-                const void* cand = *reinterpret_cast<const void* const*>(
-                    pool_slots + static_cast<size_t>(pool_idx) * 16u + 8u);
-                if (cand && *reinterpret_cast<const uint32_t*>(
-                        static_cast<const uint8_t*>(cand) + mac_dm_off::kGalObjHandleOff) == nb_handle) {
-                    nb_obj = cand;
-                }
-            }
+            // Resolve neighbor CGalacticObject* via hoisted PdxRefDatabaseSlotsView (0 inner-loop header loads)
+            const void* nb_obj = gal_slots.resolve_or_null_object(
+                ::mts::sdk::PdxRef<::mts::sdk::CGalacticObject>::from_raw(nb_handle),
+                null_gal);
 
             vgen[nb_idx_s16] = gen;
             ++visited_cnt;
@@ -2255,6 +2300,27 @@ void shutdown_opt_mac_daily_micro() {
     g_dm.installed = false;
     mac_explored_cache_notify_mutated();
     mac_explored_cache_reset_tls();
+}
+
+void* mac_dm_test_resolve_galobj(const uint8_t* pool, void* null_obj, uint32_t handle) noexcept {
+    return resolve_galobj_pool_obj(pool, null_obj, ::mts::sdk::PdxRef<::mts::sdk::CGalacticObject>::from_raw(handle));
+}
+
+void* mac_dm_test_resolve_fleet(const uint8_t* pool, void* null_obj, uint32_t handle) noexcept {
+    return resolve_fleet_pool_obj(pool, null_obj, ::mts::sdk::PdxRef<::mts::sdk::CFleet>::from_raw(handle));
+}
+
+void* mac_dm_test_resolve_country(const uint8_t* pool, void* null_obj, uint32_t handle) noexcept {
+    return resolve_country_pool_obj(pool, null_obj, ::mts::sdk::PdxRef<::mts::sdk::CCountry>::from_raw(handle));
+}
+
+void* mac_dm_test_resolve_cosmic_storm(const uint8_t* pool, void* null_obj, uint32_t handle) noexcept {
+    return resolve_cosmic_storm_pool_obj(
+        pool, null_obj, ::mts::sdk::PdxRef<::mts::sdk::CCosmicStorm>::from_raw(handle));
+}
+
+int32_t mac_dm_test_read_galobj_max_id(const uint8_t* gal_pool) noexcept {
+    return read_galobj_pool_max_id(gal_pool);
 }
 
 } // namespace mts::mac
