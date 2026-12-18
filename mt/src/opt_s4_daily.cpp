@@ -17,6 +17,9 @@
 #include <new>
 #include <vector>
 
+#include "mts_sdk/ref_database_view.h"
+#include "win64_v462_9281/layouts.g.h"
+
 namespace mts {
 
 namespace {
@@ -455,26 +458,52 @@ inline uint32_t count_bits64(uint64_t v) noexcept {
     return c;
 }
 
-template <size_t HandleOffset>
-inline void* resolve_pool_obj(const uint8_t* pool, void* null_obj, uint32_t handle) noexcept {
-    if (pool) {
-        const uint32_t idx = handle & 0x00FFFFFFu;
-        const uint32_t cap = *reinterpret_cast<const uint32_t*>(pool + s4_daily_rva::kPoolCapOff);
-        if (idx < cap) {
-            const uint8_t* slots = *reinterpret_cast<const uint8_t* const*>(pool + s4_daily_rva::kPoolSlotsOff);
-            if (slots) {
-                void* obj = *reinterpret_cast<void* const*>(slots + static_cast<size_t>(idx) * 16u + 8u);
-                if (obj) {
-                    const uint32_t obj_h = *reinterpret_cast<const uint32_t*>(
-                        static_cast<const uint8_t*>(obj) + HandleOffset);
-                    if (obj_h == handle) {
-                        return obj;
-                    }
-                }
-            }
-        }
-    }
-    return null_obj;
+using V462RefDbHeaderLayout = ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseHeaderLayout;
+using V462RefDbSlotLayout   = ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseSlotLayout;
+
+using V462GalObjRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
+    V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CGalacticObjectLayout>;
+using V462CountryRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
+    V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CCountryLayout>;
+using V462FleetRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
+    V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CFleetLayout>;
+using V462ColonyRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
+    V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CColonyLayout>;
+
+__forceinline void* resolve_galobj_pool_obj(
+    const uint8_t*                                  pool,
+    void*                                           null_obj,
+    ::mts::sdk::PdxRef<::mts::sdk::CGalacticObject> handle) noexcept
+{
+    return ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CGalacticObject, V462GalObjRefDbLayout>::from_raw(pool)
+        .resolve_or_null_object(handle, null_obj);
+}
+
+__forceinline void* resolve_country_pool_obj(
+    const uint8_t*                           pool,
+    void*                                    null_obj,
+    ::mts::sdk::PdxRef<::mts::sdk::CCountry> handle) noexcept
+{
+    return ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CCountry, V462CountryRefDbLayout>::from_raw(pool)
+        .resolve_or_null_object(handle, null_obj);
+}
+
+__forceinline void* resolve_fleet_pool_obj(
+    const uint8_t*                         pool,
+    void*                                  null_obj,
+    ::mts::sdk::PdxRef<::mts::sdk::CFleet> handle) noexcept
+{
+    return ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CFleet, V462FleetRefDbLayout>::from_raw(pool)
+        .resolve_or_null_object(handle, null_obj);
+}
+
+__forceinline void* resolve_colony_pool_obj(
+    const uint8_t*                          pool,
+    void*                                   null_obj,
+    ::mts::sdk::PdxRef<::mts::sdk::CColony> handle) noexcept
+{
+    return ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CColony, V462ColonyRefDbLayout>::from_raw(pool)
+        .resolve_or_null_object(handle, null_obj);
 }
 
 // ============================================================================
@@ -710,7 +739,8 @@ uint8_t __fastcall detour_any_relation_trigger(void* trig, void* parent_scope) {
     uint32_t country_dim = 0;
     const uint8_t* cpool = read_global_ptr(s4_daily_rva::kCountryPoolPtr);
     if (cpool) {
-        const int32_t max_c = *reinterpret_cast<const int32_t*>(cpool + s4_daily_rva::kPoolMaxIdOff);
+        const int32_t max_c = ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CCountry, V462RefDbHeaderLayout>::from_raw(cpool)
+            .max_id();
         if (max_c >= 0 && max_c < 512) {
             country_dim = static_cast<uint32_t>(max_c + 1);
         }
@@ -941,7 +971,8 @@ void __fastcall detour_sensor_pass_wrapper(void* ctx, uint32_t edx_val, uint32_t
     const uint8_t* gal_pool = read_global_ptr(s4_daily_rva::kGalObjPoolPtr);
     bool activated = false;
     if (gal_pool) {
-        const int32_t max_id = *reinterpret_cast<const int32_t*>(gal_pool + s4_daily_rva::kPoolMaxIdOff);
+        const int32_t max_id = ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CGalacticObject, V462RefDbHeaderLayout>::from_raw(gal_pool)
+            .max_id();
         const uint32_t need  = (max_id >= 0 && max_id < 65535) ? static_cast<uint32_t>(max_id + 1) : 0u;
         if (need > 0u) {
             if (need > g_s4d.sys_blocks_cap) {
@@ -1034,7 +1065,8 @@ uint8_t __fastcall detour_country_can_see_fleet(void* country, void* fleet, uint
             } else {
                 const uint8_t* cpool = read_global_ptr(s4_daily_rva::kCountryPoolPtr);
                 void*          nullc = read_global_voidp(s4_daily_rva::kNullCountryPtr);
-                void* fowner = resolve_pool_obj<s4_daily_rva::kCountryHandleOff>(cpool, nullc, fowner_h);
+                void* fowner = resolve_country_pool_obj(
+                    cpool, nullc, ::mts::sdk::PdxRef<::mts::sdk::CCountry>::from_raw(fowner_h));
 
                 bool allied_share = (fowner == country);
                 if (!allied_share) {
@@ -1067,7 +1099,8 @@ uint8_t __fastcall detour_country_can_see_fleet(void* country, void* fleet, uint
                         if (fstate != 4) {
                             const uint8_t* gal_pool = read_global_ptr(s4_daily_rva::kGalObjPoolPtr);
                             void*          null_gal = read_global_voidp(s4_daily_rva::kNullGalObjPtr);
-                            void* sys = resolve_pool_obj<s4_daily_rva::kGalObjHandleOff>(gal_pool, null_gal, sys_h);
+                            void* sys = resolve_galobj_pool_obj(
+                                gal_pool, null_gal, ::mts::sdk::PdxRef<::mts::sdk::CGalacticObject>::from_raw(sys_h));
                             if (g_s4d.fn_get_sys_vis(country, sys) >= 3u) {
                                 void** svt = *reinterpret_cast<void***>(sys);
                                 if (reinterpret_cast<BoolVfn0Fn>(svt[1])(sys) != 0u) {
@@ -1216,7 +1249,8 @@ void __fastcall detour_sensor_vis_outer(void* country) {
     if (country) {
         const uint8_t* gal_pool = read_global_ptr(s4_daily_rva::kGalObjPoolPtr);
         if (gal_pool) {
-            const int32_t max_id = *reinterpret_cast<const int32_t*>(gal_pool + s4_daily_rva::kPoolMaxIdOff);
+            const int32_t max_id = ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CGalacticObject, V462RefDbHeaderLayout>::from_raw(gal_pool)
+                .max_id();
             if (max_id >= 0 && max_id < 65535) {
                 t_explored_idx.build_for(country, max_id + 1);
             }
@@ -1492,7 +1526,8 @@ uint8_t __fastcall detour_sector_find_best(void* sector_list_ptr, void* dst_sys)
         return g_s4d.orig_sector_find(sector_list_ptr, dst_sys);
     }
 
-    const int32_t max_id  = *reinterpret_cast<const int32_t*>(gal_pool + s4_daily_rva::kPoolMaxIdOff);
+    const int32_t max_id = ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CGalacticObject, V462RefDbHeaderLayout>::from_raw(gal_pool)
+        .max_id();
     const int32_t num_sys = max_id + 1;
     if (num_sys <= 0 || num_sys > 32767) {
         ++st->sector_cache_fallbacks;
@@ -1519,7 +1554,7 @@ uint8_t __fastcall detour_sector_find_best(void* sector_list_ptr, void* dst_sys)
     const uint8_t* cpool      = read_global_ptr(s4_daily_rva::kCountryPoolPtr);
     void*          nullc      = read_global_voidp(s4_daily_rva::kNullCountryPtr);
     const uint8_t* country    = static_cast<const uint8_t*>(
-        resolve_pool_obj<s4_daily_rva::kCountryHandleOff>(cpool, nullc, country_id));
+        resolve_country_pool_obj(cpool, nullc, ::mts::sdk::PdxRef<::mts::sdk::CCountry>::from_raw(country_id)));
 
     const uint8_t* ppool      = read_global_ptr(s4_daily_rva::kPlanetPoolPtr);
     void*          nullp      = read_global_voidp(s4_daily_rva::kNullPlanetPtr);
@@ -1546,10 +1581,10 @@ uint8_t __fastcall detour_sector_find_best(void* sector_list_ptr, void* dst_sys)
             break;
         }
 
-        // Resolve sector capital system matching 0x00a58ed8..0x00a58f30
+        // Resolve sector capital colony/planet matching 0x00a58ed8..0x00a58f30
         const uint32_t cap_planet_h = *reinterpret_cast<const uint32_t*>(sec + 0x16cu);
         const uint8_t* cap_planet = static_cast<const uint8_t*>(
-            resolve_pool_obj<0x10u>(ppool, nullp, cap_planet_h));
+            resolve_colony_pool_obj(ppool, nullp, ::mts::sdk::PdxRef<::mts::sdk::CColony>::from_raw(cap_planet_h)));
         if (!cap_planet) {
             any_sector_can_reach = true;
             break;
@@ -1675,7 +1710,7 @@ int64_t* __fastcall detour_ship_calc_regen_stats(void* ship, int64_t* out_val, c
     void*          null_fleet = read_global_voidp(s4_daily_rva::kNullFleetPtr);
     const uint32_t fleet_h    = *reinterpret_cast<const uint32_t*>(sb + s4_daily_rva::kShipFleetHandleOff);
     const auto* fleet = static_cast<const uint8_t*>(
-        resolve_pool_obj<s4_daily_rva::kFleetHandleOff>(fleet_pool, null_fleet, fleet_h));
+        resolve_fleet_pool_obj(fleet_pool, null_fleet, ::mts::sdk::PdxRef<::mts::sdk::CFleet>::from_raw(fleet_h)));
     if (!fleet) {
         ++st->ship_regen_fallback;
         return g_s4d.orig_ship_regen(ship, out_val, desc_raw);
@@ -1691,7 +1726,8 @@ int64_t* __fastcall detour_ship_calc_regen_stats(void* ship, int64_t* out_val, c
     const uint8_t* gal_pool = read_global_ptr(s4_daily_rva::kGalObjPoolPtr);
     void*          null_gal = read_global_voidp(s4_daily_rva::kNullGalObjPtr);
     const uint32_t sys_h    = *reinterpret_cast<const uint32_t*>(fleet + s4_daily_rva::kFleetSysHandleOff);
-    void* sys = resolve_pool_obj<s4_daily_rva::kGalObjHandleOff>(gal_pool, null_gal, sys_h);
+    void* sys = resolve_galobj_pool_obj(
+        gal_pool, null_gal, ::mts::sdk::PdxRef<::mts::sdk::CGalacticObject>::from_raw(sys_h));
 
     bool apply_sys_penalty = false;
     {
@@ -2096,7 +2132,13 @@ size_t s4_sector_build_reach_set(
     int32_t            num_sys,
     uint32_t           gen)
 {
-    if (!env.gal_pool || !capital || !reach_gen || num_sys <= 0) return 0u;
+    const uint8_t* const gal_pool = env.gal_pool;
+    void* const          null_gal = const_cast<void*>(env.null_gal);
+    if (!gal_pool || !capital || !reach_gen || num_sys <= 0) return 0u;
+
+    const auto gal_slots =
+        ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CGalacticObject, V462GalObjRefDbLayout>::from_raw(gal_pool)
+            .slots_view();
 
     const auto* cap_b = static_cast<const uint8_t*>(capital);
     const uint32_t cap_h   = *reinterpret_cast<const uint32_t*>(cap_b + s4_daily_rva::kGalObjHandleOff);
@@ -2114,9 +2156,6 @@ size_t s4_sector_build_reach_set(
     reach_gen[cap_idx] = gen;
     t_bfs_q.push_back({ capital, 0u });
     size_t reached = 1u;
-
-    const uint32_t pool_cap   = *reinterpret_cast<const uint32_t*>(env.gal_pool + s4_daily_rva::kPoolCapOff);
-    const uint8_t* pool_slots = *reinterpret_cast<const uint8_t* const*>(env.gal_pool + s4_daily_rva::kPoolSlotsOff);
 
     size_t head = 0;
     while (head < t_bfs_q.size()) {
@@ -2139,16 +2178,9 @@ size_t s4_sector_build_reach_set(
             const uint32_t nb_idx = static_cast<uint32_t>(static_cast<int32_t>(nb_s16));
             if (reach_gen[nb_idx] == gen) continue;
 
-            const void* nb_obj = env.null_gal;
-            const uint32_t pidx = nb_h & 0x00FFFFFFu;
-            if (pidx < pool_cap && pool_slots) {
-                const void* cand = *reinterpret_cast<const void* const*>(
-                    pool_slots + static_cast<size_t>(pidx) * 16u + 8u);
-                if (cand && *reinterpret_cast<const uint32_t*>(
-                        static_cast<const uint8_t*>(cand) + s4_daily_rva::kGalObjHandleOff) == nb_h) {
-                    nb_obj = cand;
-                }
-            }
+            const void* nb_obj = gal_slots.resolve_or_null_object(
+                ::mts::sdk::PdxRef<::mts::sdk::CGalacticObject>::from_raw(nb_h),
+                null_gal);
 
             const auto* nb_b = static_cast<const uint8_t*>(nb_obj);
             const uint32_t nb_owner = *reinterpret_cast<const uint32_t*>(nb_b + s4_daily_rva::kGalObjOwnerHandleOff);
@@ -2594,6 +2626,43 @@ void append_opt_s4_daily_json(char* buf, size_t buf_cap, size_t* pos) {
         static_cast<unsigned long long>(s.ship_regen_fallback),
         static_cast<unsigned long long>(s.verify_checks),
         static_cast<unsigned long long>(s.verify_mismatches));
+}
+
+void* s4_daily_test_resolve_galobj(const uint8_t* pool, void* null_obj, uint32_t handle) noexcept {
+    return resolve_galobj_pool_obj(pool, null_obj, ::mts::sdk::PdxRef<::mts::sdk::CGalacticObject>::from_raw(handle));
+}
+
+void* s4_daily_test_resolve_country(const uint8_t* pool, void* null_obj, uint32_t handle) noexcept {
+    return resolve_country_pool_obj(pool, null_obj, ::mts::sdk::PdxRef<::mts::sdk::CCountry>::from_raw(handle));
+}
+
+void* s4_daily_test_resolve_fleet(const uint8_t* pool, void* null_obj, uint32_t handle) noexcept {
+    return resolve_fleet_pool_obj(pool, null_obj, ::mts::sdk::PdxRef<::mts::sdk::CFleet>::from_raw(handle));
+}
+
+void* s4_daily_test_resolve_colony(const uint8_t* pool, void* null_obj, uint32_t handle) noexcept {
+    return resolve_colony_pool_obj(pool, null_obj, ::mts::sdk::PdxRef<::mts::sdk::CColony>::from_raw(handle));
+}
+
+uint32_t s4_daily_test_probe_sensor_pass_cap(
+    uintptr_t mock_exe_base,
+    void (__fastcall* dummy_orig)(void*, uint32_t, uint32_t, uint32_t))
+{
+    const uintptr_t saved_base = g_s4d.exe_base;
+    const auto      saved_orig = g_s4d.orig_sensor_wrap;
+    delete[] g_s4d.sys_blocks_states;
+    g_s4d.sys_blocks_states = nullptr;
+    g_s4d.sys_blocks_cap    = 0u;
+    g_s4d.exe_base          = mock_exe_base;
+    g_s4d.orig_sensor_wrap  = dummy_orig;
+    detour_sensor_pass_wrapper(nullptr, 0u, 0u, 0u);
+    const uint32_t observed_cap = g_s4d.sys_blocks_cap;
+    delete[] g_s4d.sys_blocks_states;
+    g_s4d.sys_blocks_states = nullptr;
+    g_s4d.sys_blocks_cap    = 0u;
+    g_s4d.orig_sensor_wrap  = saved_orig;
+    g_s4d.exe_base          = saved_base;
+    return observed_cap;
 }
 
 } // namespace mts

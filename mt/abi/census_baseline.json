@@ -7897,13 +7897,15 @@
       "access": "any",
       "file": "mt/src/opt_daily.cpp",
       "forbid_patterns": [
-        "\\bkPoolMaxIdOff\\b"
+        "\\bkPool(?:Slots|Cap|MaxId)Off\\b",
+        "\\bpool_(?:cap|slots)\\b"
       ],
       "forbid_raw_offsets": [
+        24,
         36
       ],
       "function": "sector_hop_bfs_core",
-      "reason": "Phase 2C D1 sector_hop_bfs_core header max_id migration preserving hoisted inner-loop pool_cap/pool_slots for Phase 2D"
+      "reason": "Phase 2D-1b D1 sector_hop_bfs_core hoisted PdxRefDatabaseSlotsView migration"
     },
     {
       "access": "any",
@@ -8808,6 +8810,420 @@
       ],
       "function": "hk_build_combat_target_cache",
       "reason": "Phase 2D-1a entity-pool caller migration (hk_build_combat_target_cache)"
+    },
+    {
+      "access": "defs",
+      "file": "mt/src/opt_daily.h",
+      "forbid_patterns": [
+        "\\bkPool(?:Slots|Cap|MaxId)Off\\b"
+      ],
+      "reason": "Phase 2D-1b header kPoolSlotsOff/kPoolCapOff/kPoolMaxIdOff elimination"
+    },
+    {
+      "access": "defs",
+      "file": "mt/src/opt_s7m_colony.h",
+      "forbid_patterns": [
+        "\\bkPool(?:Slots|Cap|MaxId)Off\\b"
+      ],
+      "reason": "Phase 2D-1b header kPoolSlotsOff/kPoolCapOff/kPoolMaxIdOff elimination"
+    },
+    {
+      "access": "defs",
+      "file": "mt/src/opt_s4_daily.h",
+      "forbid_patterns": [
+        "\\bkPool(?:Slots|Cap|MaxId)Off\\b"
+      ],
+      "reason": "Phase 2D-1b header kPoolSlotsOff/kPoolCapOff/kPoolMaxIdOff elimination"
+    },
+    {
+      "access": "defs",
+      "file": "mt/src/opt_s7m_border.h",
+      "forbid_patterns": [
+        "\\bkPool(?:Slots|Cap|MaxId)Off\\b"
+      ],
+      "reason": "Phase 2D-1b header kPoolSlotsOff/kPoolCapOff/kPoolMaxIdOff elimination"
+    },
+    {
+      "access": "defs",
+      "file": "mt/src/opt_s8d_storm_vis.h",
+      "forbid_patterns": [
+        "\\bkPool(?:Slots|Cap|MaxId)Off\\b"
+      ],
+      "reason": "Phase 2D-1b header kPoolSlotsOff/kPoolCapOff/kPoolMaxIdOff elimination"
+    },
+    {
+      "access": "defs",
+      "file": "mt/src/opt_s9d_sys3d_render.h",
+      "forbid_patterns": [
+        "\\bkPool(?:Slots|Cap|MaxId)Off\\b"
+      ],
+      "reason": "Phase 2D-1b header kPoolSlotsOff/kPoolCapOff/kPoolMaxIdOff elimination"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/opt_s4_daily.cpp",
+      "forbid_all_raw_offsets": true,
+      "function": "resolve_galobj_pool_obj",
+      "reason": "Phase 2D-1b typed entity-pool helper migration (resolve_galobj_pool_obj)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/opt_s4_daily.cpp",
+      "forbid_all_raw_offsets": true,
+      "function": "resolve_country_pool_obj",
+      "reason": "Phase 2D-1b typed entity-pool helper migration (resolve_country_pool_obj)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/opt_s4_daily.cpp",
+      "forbid_all_raw_offsets": true,
+      "function": "resolve_fleet_pool_obj",
+      "reason": "Phase 2D-1b typed entity-pool helper migration (resolve_fleet_pool_obj)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/opt_s4_daily.cpp",
+      "forbid_all_raw_offsets": true,
+      "function": "resolve_colony_pool_obj",
+      "reason": "Phase 2D-1b typed entity-pool helper migration (resolve_colony_pool_obj)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/opt_s7m_border.cpp",
+      "forbid_all_raw_offsets": true,
+      "function": "lookup_galobj_pool_entity",
+      "reason": "Phase 2D-1b typed entity-pool helper migration (lookup_galobj_pool_entity)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/opt_s7m_border.cpp",
+      "forbid_all_raw_offsets": true,
+      "function": "lookup_bypass_pool_entity",
+      "reason": "Phase 2D-1b typed entity-pool helper migration (lookup_bypass_pool_entity)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/opt_s8d_storm_vis.cpp",
+      "forbid_all_raw_offsets": true,
+      "function": "resolve_galobj_pool_entity",
+      "reason": "Phase 2D-1b typed entity-pool helper migration (resolve_galobj_pool_entity)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/opt_s8d_storm_vis.cpp",
+      "forbid_all_raw_offsets": true,
+      "function": "resolve_bypass_pool_entity",
+      "reason": "Phase 2D-1b typed entity-pool helper migration (resolve_bypass_pool_entity)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/opt_s8d_storm_vis.cpp",
+      "forbid_all_raw_offsets": true,
+      "function": "resolve_country_pool_entity",
+      "reason": "Phase 2D-1b typed entity-pool helper migration (resolve_country_pool_entity)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/opt_s8d_storm_vis.cpp",
+      "forbid_all_raw_offsets": true,
+      "function": "resolve_colony_pool_entity",
+      "reason": "Phase 2D-1b typed entity-pool helper migration (resolve_colony_pool_entity)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/opt_s8d_storm_vis.cpp",
+      "forbid_all_raw_offsets": true,
+      "function": "resolve_pop_group_pool_entity",
+      "reason": "Phase 2D-1b typed entity-pool helper migration (resolve_pop_group_pool_entity)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/opt_s8d_storm_vis.cpp",
+      "forbid_all_raw_offsets": true,
+      "function": "resolve_species_pool_entity",
+      "reason": "Phase 2D-1b typed entity-pool helper migration (resolve_species_pool_entity)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/opt_s8d_storm_vis.cpp",
+      "forbid_all_raw_offsets": true,
+      "function": "resolve_starbase_pool_entity",
+      "reason": "Phase 2D-1b typed entity-pool helper migration (resolve_starbase_pool_entity)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/opt_s8d_storm_vis.cpp",
+      "forbid_all_raw_offsets": true,
+      "function": "resolve_megastructure_pool_entity",
+      "reason": "Phase 2D-1b typed entity-pool helper migration (resolve_megastructure_pool_entity)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/opt_s8d_storm_vis.cpp",
+      "forbid_all_raw_offsets": true,
+      "function": "get_pool_bound",
+      "reason": "Phase 2D-1b typed entity-pool helper migration (get_pool_bound)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/opt_s9d_sys3d_render.cpp",
+      "forbid_all_raw_offsets": true,
+      "function": "resolve_ship_pool_entity",
+      "reason": "Phase 2D-1b typed entity-pool helper migration (resolve_ship_pool_entity)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/opt_s9d_sys3d_render.cpp",
+      "forbid_all_raw_offsets": true,
+      "function": "resolve_fleet_pool_entity",
+      "reason": "Phase 2D-1b typed entity-pool helper migration (resolve_fleet_pool_entity)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/opt_s9d_sys3d_render.cpp",
+      "forbid_all_raw_offsets": true,
+      "function": "resolve_galobj_pool_entity",
+      "reason": "Phase 2D-1b typed entity-pool helper migration (resolve_galobj_pool_entity)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/opt_s4_daily.cpp",
+      "forbid_patterns": [
+        "\\bkPool(?:Slots|Cap|MaxId)Off\\b",
+        "\\b(?:resolve_pool_obj|lookup_pool_entity|resolve_pool_entity|s9d_resolve_pool_entity)\\b"
+      ],
+      "function": "detour_any_relation_trigger",
+      "reason": "Phase 2D-1b entity-pool hoisted/sparse caller migration (detour_any_relation_trigger)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/opt_s4_daily.cpp",
+      "forbid_patterns": [
+        "\\bkPool(?:Slots|Cap|MaxId)Off\\b",
+        "\\b(?:resolve_pool_obj|lookup_pool_entity|resolve_pool_entity|s9d_resolve_pool_entity)\\b"
+      ],
+      "function": "detour_sensor_pass_wrapper",
+      "reason": "Phase 2D-1b entity-pool hoisted/sparse caller migration (detour_sensor_pass_wrapper)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/opt_s4_daily.cpp",
+      "forbid_patterns": [
+        "\\bkPool(?:Slots|Cap|MaxId)Off\\b",
+        "\\b(?:resolve_pool_obj|lookup_pool_entity|resolve_pool_entity|s9d_resolve_pool_entity)\\b"
+      ],
+      "function": "detour_country_can_see_fleet",
+      "reason": "Phase 2D-1b entity-pool hoisted/sparse caller migration (detour_country_can_see_fleet)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/opt_s4_daily.cpp",
+      "forbid_patterns": [
+        "\\bkPool(?:Slots|Cap|MaxId)Off\\b",
+        "\\b(?:resolve_pool_obj|lookup_pool_entity|resolve_pool_entity|s9d_resolve_pool_entity)\\b"
+      ],
+      "function": "detour_sensor_vis_outer",
+      "reason": "Phase 2D-1b entity-pool hoisted/sparse caller migration (detour_sensor_vis_outer)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/opt_s4_daily.cpp",
+      "forbid_patterns": [
+        "\\bkPool(?:Slots|Cap|MaxId)Off\\b",
+        "\\b(?:resolve_pool_obj|lookup_pool_entity|resolve_pool_entity|s9d_resolve_pool_entity)\\b"
+      ],
+      "function": "detour_sector_find_best",
+      "reason": "Phase 2D-1b entity-pool hoisted/sparse caller migration (detour_sector_find_best)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/opt_s4_daily.cpp",
+      "forbid_patterns": [
+        "\\bkPool(?:Slots|Cap|MaxId)Off\\b",
+        "\\b(?:resolve_pool_obj|lookup_pool_entity|resolve_pool_entity|s9d_resolve_pool_entity)\\b"
+      ],
+      "function": "detour_ship_calc_regen_stats",
+      "reason": "Phase 2D-1b entity-pool hoisted/sparse caller migration (detour_ship_calc_regen_stats)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/opt_s4_daily.cpp",
+      "forbid_patterns": [
+        "\\bkPool(?:Slots|Cap|MaxId)Off\\b",
+        "\\b(?:resolve_pool_obj|lookup_pool_entity|resolve_pool_entity|s9d_resolve_pool_entity)\\b"
+      ],
+      "function": "s4_sector_build_reach_set",
+      "reason": "Phase 2D-1b entity-pool hoisted/sparse caller migration (s4_sector_build_reach_set)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/opt_s7m_border.cpp",
+      "forbid_patterns": [
+        "\\bkPool(?:Slots|Cap|MaxId)Off\\b",
+        "\\b(?:resolve_pool_obj|lookup_pool_entity|resolve_pool_entity|s9d_resolve_pool_entity)\\b"
+      ],
+      "function": "extract_base_graph_locked",
+      "reason": "Phase 2D-1b entity-pool hoisted/sparse caller migration (extract_base_graph_locked)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/opt_s7m_border.cpp",
+      "forbid_patterns": [
+        "\\bkPool(?:Slots|Cap|MaxId)Off\\b",
+        "\\b(?:resolve_pool_obj|lookup_pool_entity|resolve_pool_entity|s9d_resolve_pool_entity)\\b"
+      ],
+      "function": "get_or_build_global_bp",
+      "reason": "Phase 2D-1b entity-pool hoisted/sparse caller migration (get_or_build_global_bp)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/opt_s7m_border.cpp",
+      "forbid_patterns": [
+        "\\bkPool(?:Slots|Cap|MaxId)Off\\b",
+        "\\b(?:resolve_pool_obj|lookup_pool_entity|resolve_pool_entity|s9d_resolve_pool_entity)\\b"
+      ],
+      "function": "extract_usable_bypass_edges_for_country",
+      "reason": "Phase 2D-1b entity-pool hoisted/sparse caller migration (extract_usable_bypass_edges_for_country)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/opt_s7m_border.cpp",
+      "forbid_patterns": [
+        "\\bkPool(?:Slots|Cap|MaxId)Off\\b",
+        "\\b(?:resolve_pool_obj|lookup_pool_entity|resolve_pool_entity|s9d_resolve_pool_entity)\\b"
+      ],
+      "function": "extract_country_owned_systems",
+      "reason": "Phase 2D-1b entity-pool hoisted/sparse caller migration (extract_country_owned_systems)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/opt_s7m_border.cpp",
+      "forbid_patterns": [
+        "\\bkPool(?:Slots|Cap|MaxId)Off\\b",
+        "\\b(?:resolve_pool_obj|lookup_pool_entity|resolve_pool_entity|s9d_resolve_pool_entity)\\b"
+      ],
+      "function": "detour_get_border_distance",
+      "reason": "Phase 2D-1b entity-pool hoisted/sparse caller migration (detour_get_border_distance)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/opt_s7m_border.cpp",
+      "forbid_patterns": [
+        "\\bkPool(?:Slots|Cap|MaxId)Off\\b",
+        "\\b(?:resolve_pool_obj|lookup_pool_entity|resolve_pool_entity|s9d_resolve_pool_entity)\\b"
+      ],
+      "function": "detour_get_border_distance_to_sys",
+      "reason": "Phase 2D-1b entity-pool hoisted/sparse caller migration (detour_get_border_distance_to_sys)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/opt_s8d_storm_vis.cpp",
+      "forbid_patterns": [
+        "\\bkPool(?:Slots|Cap|MaxId)Off\\b",
+        "\\b(?:resolve_pool_obj|lookup_pool_entity|resolve_pool_entity|s9d_resolve_pool_entity)\\b"
+      ],
+      "function": "get_or_build_star_coord_snapshot",
+      "reason": "Phase 2D-1b entity-pool hoisted/sparse caller migration (get_or_build_star_coord_snapshot)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/opt_s8d_storm_vis.cpp",
+      "forbid_patterns": [
+        "\\bkPool(?:Slots|Cap|MaxId)Off\\b",
+        "\\b(?:resolve_pool_obj|lookup_pool_entity|resolve_pool_entity|s9d_resolve_pool_entity)\\b"
+      ],
+      "function": "get_or_build_base_graph",
+      "reason": "Phase 2D-1b entity-pool hoisted/sparse caller migration (get_or_build_base_graph)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/opt_s8d_storm_vis.cpp",
+      "forbid_patterns": [
+        "\\bkPool(?:Slots|Cap|MaxId)Off\\b",
+        "\\b(?:resolve_pool_obj|lookup_pool_entity|resolve_pool_entity|s9d_resolve_pool_entity)\\b"
+      ],
+      "function": "get_or_refresh_bypass_epoch",
+      "reason": "Phase 2D-1b entity-pool hoisted/sparse caller migration (get_or_refresh_bypass_epoch)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/opt_s8d_storm_vis.cpp",
+      "forbid_patterns": [
+        "\\bkPool(?:Slots|Cap|MaxId)Off\\b",
+        "\\b(?:resolve_pool_obj|lookup_pool_entity|resolve_pool_entity|s9d_resolve_pool_entity)\\b"
+      ],
+      "function": "extract_country_usable_bypass_edges",
+      "reason": "Phase 2D-1b entity-pool hoisted/sparse caller migration (extract_country_usable_bypass_edges)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/opt_s8d_storm_vis.cpp",
+      "forbid_patterns": [
+        "\\bkPool(?:Slots|Cap|MaxId)Off\\b",
+        "\\b(?:resolve_pool_obj|lookup_pool_entity|resolve_pool_entity|s9d_resolve_pool_entity)\\b"
+      ],
+      "function": "extract_border_valid_sources",
+      "reason": "Phase 2D-1b entity-pool hoisted/sparse caller migration (extract_border_valid_sources)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/opt_s8d_storm_vis.cpp",
+      "forbid_patterns": [
+        "\\bkPool(?:Slots|Cap|MaxId)Off\\b",
+        "\\b(?:resolve_pool_obj|lookup_pool_entity|resolve_pool_entity|s9d_resolve_pool_entity)\\b"
+      ],
+      "function": "build_pass5_sorted_valid_bypasses",
+      "reason": "Phase 2D-1b entity-pool hoisted/sparse caller migration (build_pass5_sorted_valid_bypasses)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/opt_s8d_storm_vis.cpp",
+      "forbid_patterns": [
+        "\\bkPool(?:Slots|Cap|MaxId)Off\\b",
+        "\\b(?:resolve_pool_obj|lookup_pool_entity|resolve_pool_entity|s9d_resolve_pool_entity)\\b"
+      ],
+      "function": "detour_country_get_unique_species",
+      "reason": "Phase 2D-1b entity-pool hoisted/sparse caller migration (detour_country_get_unique_species)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/opt_s8d_storm_vis.cpp",
+      "forbid_patterns": [
+        "\\bkPool(?:Slots|Cap|MaxId)Off\\b",
+        "\\b(?:resolve_pool_obj|lookup_pool_entity|resolve_pool_entity|s9d_resolve_pool_entity)\\b"
+      ],
+      "function": "detour_country_calc_starbase_usage",
+      "reason": "Phase 2D-1b entity-pool hoisted/sparse caller migration (detour_country_calc_starbase_usage)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/opt_s9d_sys3d_render.cpp",
+      "forbid_patterns": [
+        "\\bkPool(?:Slots|Cap|MaxId)Off\\b",
+        "\\b(?:resolve_pool_obj|lookup_pool_entity|resolve_pool_entity|s9d_resolve_pool_entity)\\b"
+      ],
+      "function": "s9d_ship_gfx_update_fast",
+      "reason": "Phase 2D-1b entity-pool hoisted/sparse caller migration (s9d_ship_gfx_update_fast)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/opt_s9d_sys3d_render.cpp",
+      "forbid_patterns": [
+        "\\bkPool(?:Slots|Cap|MaxId)Off\\b",
+        "\\b(?:resolve_pool_obj|lookup_pool_entity|resolve_pool_entity|s9d_resolve_pool_entity)\\b"
+      ],
+      "function": "hk_ShipGraphicsMgrUpdate",
+      "reason": "Phase 2D-1b entity-pool hoisted/sparse caller migration (hk_ShipGraphicsMgrUpdate)"
+    },
+    {
+      "access": "any",
+      "file": "mt/src/opt_s9d_sys3d_render.cpp",
+      "forbid_patterns": [
+        "\\bkPool(?:Slots|Cap|MaxId)Off\\b",
+        "\\b(?:resolve_pool_obj|lookup_pool_entity|resolve_pool_entity|s9d_resolve_pool_entity)\\b"
+      ],
+      "function": "hk_ShipGraphicsTransform",
+      "reason": "Phase 2D-1b entity-pool hoisted/sparse caller migration (hk_ShipGraphicsTransform)"
     }
   ],
   "files": {

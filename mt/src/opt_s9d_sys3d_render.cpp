@@ -13,6 +13,9 @@
 #include <cstdio>
 #include <cstring>
 
+#include "mts_sdk/ref_database_view.h"
+#include "win64_v462_9281/layouts.g.h"
+
 namespace mts::s9 {
 
 namespace {
@@ -294,27 +297,45 @@ inline bool s9d_call_is_valid_devirt(const void* obj, size_t vt_byte_off) noexce
     return reinterpret_cast<BoolVtFn>(fn)(obj) != 0u;
 }
 
-// Resolve handle in CEntityPool<T> with exact 24-bit index + handle tag verification.
-template <size_t HandleTagOff>
-inline uint8_t* s9d_resolve_pool_entity(
-    const uint8_t* pool,
-    uint32_t       handle,
-    uint8_t*       null_sentinel) noexcept
+// Resolve handles in CEntityPool<T> via mts::sdk::PdxRefDatabaseView::resolve_or_null_object.
+using V462RefDbHeaderLayout = ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseHeaderLayout;
+using V462RefDbSlotLayout   = ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseSlotLayout;
+
+using V462ShipRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
+    V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CShipLayout>;
+using V462FleetRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
+    V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CFleetLayout>;
+using V462GalObjRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
+    V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CGalacticObjectLayout>;
+
+inline uint8_t* resolve_ship_pool_entity(
+    const uint8_t*                        pool,
+    ::mts::sdk::PdxRef<::mts::sdk::CShip> handle,
+    uint8_t*                              null_sentinel) noexcept
 {
-    if (pool != nullptr) {
-        const uint32_t idx = handle & 0xFFFFFFu;
-        const uint32_t cap = *reinterpret_cast<const uint32_t*>(pool + s9d_rva::kPoolCapOff);
-        if (idx < cap) {
-            const auto* slots = *reinterpret_cast<const uint8_t* const*>(pool + s9d_rva::kPoolSlotsOff);
-            uint8_t* ent = *reinterpret_cast<uint8_t* const*>(
-                slots + static_cast<size_t>(idx) * 16u + 8u);
-            if (ent != nullptr &&
-                *reinterpret_cast<const uint32_t*>(ent + HandleTagOff) == handle) {
-                return ent;
-            }
-        }
-    }
-    return null_sentinel;
+    return static_cast<uint8_t*>(
+        ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CShip, V462ShipRefDbLayout>::from_raw(pool)
+            .resolve_or_null_object(handle, null_sentinel));
+}
+
+inline uint8_t* resolve_fleet_pool_entity(
+    const uint8_t*                         pool,
+    ::mts::sdk::PdxRef<::mts::sdk::CFleet> handle,
+    uint8_t*                               null_sentinel) noexcept
+{
+    return static_cast<uint8_t*>(
+        ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CFleet, V462FleetRefDbLayout>::from_raw(pool)
+            .resolve_or_null_object(handle, null_sentinel));
+}
+
+inline uint8_t* resolve_galobj_pool_entity(
+    const uint8_t*                                  pool,
+    ::mts::sdk::PdxRef<::mts::sdk::CGalacticObject> handle,
+    uint8_t*                                        null_sentinel) noexcept
+{
+    return static_cast<uint8_t*>(
+        ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CGalacticObject, V462GalObjRefDbLayout>::from_raw(pool)
+            .resolve_or_null_object(handle, null_sentinel));
 }
 
 // Inline 0x010b2c00: active 40-byte entity slot inside CShipGraphics
@@ -698,7 +719,8 @@ uint8_t s9d_ship_gfx_update_fast(
     auto* null_ship = *reinterpret_cast<uint8_t* const*>(
         g_s9d.exe_base + s9d_rva::kNullShipPtr);
     const uint32_t ship_h = *reinterpret_cast<const uint32_t*>(self + 0x1cu);
-    uint8_t* const ship = s9d_resolve_pool_entity<0x18u>(ship_pool, ship_h, null_ship);
+    uint8_t* const ship = resolve_ship_pool_entity(
+        ship_pool, ::mts::sdk::PdxRef<::mts::sdk::CShip>::from_raw(ship_h), null_ship);
 
     uint8_t* const pdx_entity = s9d_get_ship_gfx_pdx_entity(self);
 
@@ -712,7 +734,8 @@ uint8_t s9d_ship_gfx_update_fast(
     auto* null_fleet = *reinterpret_cast<uint8_t* const*>(
         g_s9d.exe_base + s9d_rva::kNullFleetPtr);
     const uint32_t fleet_h = *reinterpret_cast<const uint32_t*>(ship + 0xa58u);
-    uint8_t* const fleet = s9d_resolve_pool_entity<0x30u>(fleet_pool, fleet_h, null_fleet);
+    uint8_t* const fleet = resolve_fleet_pool_entity(
+        fleet_pool, ::mts::sdk::PdxRef<::mts::sdk::CFleet>::from_raw(fleet_h), null_fleet);
 
     S9DFleetOrderCache local_fleet_cache{};
     const S9DFleetOrderCache* fleet_info = nullptr;
@@ -1015,8 +1038,10 @@ void __fastcall hk_ShipGraphicsMgrUpdate(
                 g_s9d.exe_base + s9d_rva::kGalObjPoolPtr);
             auto* const null_gal = *reinterpret_cast<uint8_t* const*>(
                 g_s9d.exe_base + s9d_rva::kNullGalObjPtr);
-            uint8_t* const gal_obj = s9d_resolve_pool_entity<0x08u>(
-                gal_pool, static_cast<uint32_t>(vsys), null_gal);
+            uint8_t* const gal_obj = resolve_galobj_pool_entity(
+                gal_pool,
+                ::mts::sdk::PdxRef<::mts::sdk::CGalacticObject>::from_raw(static_cast<uint32_t>(vsys)),
+                null_gal);
             if (gal_obj != nullptr) {
                 g_s9d.frame_ctx.viewed_galobj_handle =
                     *reinterpret_cast<const uint32_t*>(gal_obj + 0x08u);
@@ -1046,36 +1071,23 @@ void __fastcall hk_ShipGraphicsMgrUpdate(
             g_s9d.exe_base + s9d_rva::kFixedDivisorFloat);
         const uint32_t target_sys_h = g_s9d.frame_ctx.viewed_galobj_handle;
 
-        const auto* pool_slots = (ship_pool != nullptr)
-            ? *reinterpret_cast<const uint8_t* const*>(ship_pool + s9d_rva::kPoolSlotsOff)
-            : nullptr;
-        const uint32_t pool_cap = (ship_pool != nullptr)
-            ? *reinterpret_cast<const uint32_t*>(ship_pool + s9d_rva::kPoolCapOff)
-            : 0u;
+        const auto ship_slots =
+            ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CShip, V462ShipRefDbLayout>::from_raw(ship_pool)
+                .slots_view();
 
         for (int32_t i = 0; i < num_ships; ++i) {
-            if (i + 12 < num_ships && pool_slots != nullptr) {
+            if (i + 12 < num_ships) {
                 const uint32_t pf_idx = all_ships[i + 12] & 0xFFFFFFu;
-                if (pf_idx < pool_cap) {
-                    _mm_prefetch(
-                        reinterpret_cast<const char*>(pool_slots + static_cast<size_t>(pf_idx) * 16u),
-                        _MM_HINT_T0);
+                const uint8_t* const pf_slot = ship_slots.slot_address_if_in_bounds(pf_idx);
+                if (pf_slot != nullptr) {
+                    _mm_prefetch(reinterpret_cast<const char*>(pf_slot), _MM_HINT_T0);
                 }
             }
 
             const uint32_t h = all_ships[i];
-            uint8_t* ship = null_ship;
-            if (pool_slots != nullptr) {
-                const uint32_t idx = h & 0xFFFFFFu;
-                if (idx < pool_cap) {
-                    uint8_t* const cand = *reinterpret_cast<uint8_t* const*>(
-                        pool_slots + static_cast<size_t>(idx) * 16u + 8u);
-                    if (cand != nullptr &&
-                        *reinterpret_cast<const uint32_t*>(cand + 0x18u) == h) {
-                        ship = cand;
-                    }
-                }
-            }
+            uint8_t* const ship = static_cast<uint8_t*>(
+                ship_slots.resolve_or_null_object(
+                    ::mts::sdk::PdxRef<::mts::sdk::CShip>::from_raw(h), null_ship));
 
             if (ship == null_ship || ship == nullptr) {
                 ++g_s9d.galaxy_ships_prefiltered;
@@ -1141,7 +1153,8 @@ void __fastcall hk_ShipGraphicsMgrUpdate(
         }
 
         const uint32_t ship_h = *reinterpret_cast<const uint32_t*>(ship_gfx + 0x1cu);
-        uint8_t* const ship = s9d_resolve_pool_entity<0x18u>(ship_pool, ship_h, null_ship);
+        uint8_t* const ship = resolve_ship_pool_entity(
+            ship_pool, ::mts::sdk::PdxRef<::mts::sdk::CShip>::from_raw(ship_h), null_ship);
         const auto* design = static_cast<const uint8_t*>(s9d_call_vt_cptr<0x10>(ship + 0x518u));
         const auto* sec0   = *reinterpret_cast<const uint8_t* const*>(design + 0x20u);
         const auto* ssize  = *reinterpret_cast<const uint8_t* const*>(sec0 + 0x08u);
@@ -1196,7 +1209,8 @@ void __fastcall hk_ShipGraphicsTransform(
     auto* const null_ship = *reinterpret_cast<uint8_t* const*>(
         g_s9d.exe_base + s9d_rva::kNullShipPtr);
     const uint32_t ship_h = *reinterpret_cast<const uint32_t*>(self + 0x1cu);
-    uint8_t* const ship = s9d_resolve_pool_entity<0x18u>(ship_pool, ship_h, null_ship);
+    uint8_t* const ship = resolve_ship_pool_entity(
+        ship_pool, ::mts::sdk::PdxRef<::mts::sdk::CShip>::from_raw(ship_h), null_ship);
     const bool ship_valid = (ship != nullptr) && s9d_call_is_valid_devirt(ship, 0x20u);
     if (!ship_valid) {
         g_s9d.orig_ship_gfx_transform(self_p, dt_sim, scene_gfx);
@@ -1208,7 +1222,8 @@ void __fastcall hk_ShipGraphicsTransform(
     auto* const null_fleet = *reinterpret_cast<uint8_t* const*>(
         g_s9d.exe_base + s9d_rva::kNullFleetPtr);
     const uint32_t fleet_h = *reinterpret_cast<const uint32_t*>(ship + 0xa58u);
-    uint8_t* const fleet = s9d_resolve_pool_entity<0x30u>(fleet_pool, fleet_h, null_fleet);
+    uint8_t* const fleet = resolve_fleet_pool_entity(
+        fleet_pool, ::mts::sdk::PdxRef<::mts::sdk::CFleet>::from_raw(fleet_h), null_fleet);
 
     const auto* idler = *reinterpret_cast<const uint8_t* const*>(
         g_s9d.exe_base + s9d_rva::kInGameIdlerPtr);

@@ -119,10 +119,6 @@ inline constexpr uint32_t kScopeVecVtable           = 0x025294c8u;
 inline constexpr uint32_t kScopeMapVtable           = 0x025294a8u;
 
 // Verified struct field offsets
-inline constexpr size_t   kPoolSlotsOff             = 0x18u;
-inline constexpr size_t   kPoolCapOff               = 0x20u;
-inline constexpr size_t   kPoolMaxIdOff             = 0x24u;
-
 inline constexpr size_t   kGalObjHandleOff          = 0x08u;
 inline constexpr size_t   kGalObjSectorOff          = 0x644u;
 inline constexpr size_t   kGalObjHyperlanesDataOff  = 0x650u;

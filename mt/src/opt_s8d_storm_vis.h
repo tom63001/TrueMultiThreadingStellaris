@@ -127,10 +127,6 @@ inline constexpr uint32_t kScopeVtable               = 0x0255ddb8u;
 inline constexpr uint32_t kScopeVecVtable            = 0x025294c8u;
 
 // Verified struct field offsets
-inline constexpr size_t   kPoolSlotsOff              = 0x18u;
-inline constexpr size_t   kPoolCapOff                = 0x20u;
-inline constexpr size_t   kPoolMaxIdOff              = 0x24u;
-
 inline constexpr size_t   kGameStateDateTicksOff     = 0x0c0u;
 inline constexpr size_t   kGameStateSysDataOff       = 0x380u;
 inline constexpr size_t   kGameStateSysCntOff        = 0x38cu;
@@ -491,6 +487,7 @@ void     test_invoke_pass6_dispatch(void* range_ctx, void* ctx_ptr, void* task_p
 int32_t  test_invoke_country_get_unique_species(const void* country, int32_t max_out, void** out_species, int32_t* out_counts) noexcept;
 uint8_t  test_invoke_rules_species_has_happiness(void* rule_mgr, void* species, uint32_t country_h, uint32_t planet_h, uintptr_t a5 = 0) noexcept;
 int64_t* test_invoke_country_calc_starbase_usage(const void* country, int64_t* out_val) noexcept;
+uint32_t test_invoke_s8d_get_pool_bound(const void* pool) noexcept;
 
 // ============================================================================
 // Stage 8D Sub-Module Lifecycle Entry Points (namespace mts::s8)

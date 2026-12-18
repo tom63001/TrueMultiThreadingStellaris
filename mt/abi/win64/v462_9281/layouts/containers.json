@@ -218,13 +218,17 @@
       "consumers": [
         "opt_daily",
         "opt_s4_ai",
+        "opt_s4_daily",
         "opt_s5_daily",
         "opt_s7_interior",
+        "opt_s7m_border",
         "opt_s7m_colony",
         "opt_s7m_species_ethic",
         "opt_s8b_fleet_serial",
         "opt_s8c_pop_daily",
-        "opt_s9a_phase4_fleet"
+        "opt_s8d_storm_vis",
+        "opt_s9a_phase4_fleet",
+        "opt_s9d_sys3d_render"
       ],
       "consumer_contracts": {
         "opt_daily": {
@@ -263,6 +267,10 @@
             ],
             "read_country_pool_max_id": [
               "max_id"
+            ],
+            "sector_hop_bfs_core": [
+              "slots",
+              "capacity"
             ]
           }
         },
@@ -319,6 +327,47 @@
               "capacity"
             ],
             "read_galobj_pool_max_id": [
+              "max_id"
+            ]
+          }
+        },
+        "opt_s4_daily": {
+          "required_fields": [
+            "slots",
+            "capacity",
+            "max_id"
+          ],
+          "functions": {
+            "resolve_galobj_pool_obj": [
+              "slots",
+              "capacity"
+            ],
+            "resolve_country_pool_obj": [
+              "slots",
+              "capacity"
+            ],
+            "resolve_fleet_pool_obj": [
+              "slots",
+              "capacity"
+            ],
+            "resolve_colony_pool_obj": [
+              "slots",
+              "capacity"
+            ],
+            "detour_sensor_pass_wrapper": [
+              "max_id"
+            ],
+            "detour_sensor_vis_outer": [
+              "max_id"
+            ],
+            "detour_sector_find_best": [
+              "max_id"
+            ],
+            "s4_sector_build_reach_set": [
+              "slots",
+              "capacity"
+            ],
+            "detour_any_relation_trigger": [
               "max_id"
             ]
           }
@@ -387,6 +436,31 @@
             ],
             "hk_get_reachable_systems": [
               "capacity"
+            ]
+          }
+        },
+        "opt_s7m_border": {
+          "required_fields": [
+            "slots",
+            "capacity",
+            "max_id"
+          ],
+          "functions": {
+            "lookup_galobj_pool_entity": [
+              "slots",
+              "capacity"
+            ],
+            "lookup_bypass_pool_entity": [
+              "slots",
+              "capacity"
+            ],
+            "extract_base_graph_locked": [
+              "slots",
+              "capacity",
+              "max_id"
+            ],
+            "get_or_build_global_bp": [
+              "max_id"
             ]
           }
         },
@@ -459,6 +533,67 @@
             ]
           }
         },
+        "opt_s8d_storm_vis": {
+          "required_fields": [
+            "slots",
+            "capacity",
+            "max_id"
+          ],
+          "functions": {
+            "resolve_galobj_pool_entity": [
+              "slots",
+              "capacity"
+            ],
+            "resolve_bypass_pool_entity": [
+              "slots",
+              "capacity"
+            ],
+            "resolve_country_pool_entity": [
+              "slots",
+              "capacity"
+            ],
+            "resolve_colony_pool_entity": [
+              "slots",
+              "capacity"
+            ],
+            "resolve_pop_group_pool_entity": [
+              "slots",
+              "capacity"
+            ],
+            "resolve_species_pool_entity": [
+              "slots",
+              "capacity"
+            ],
+            "resolve_starbase_pool_entity": [
+              "slots",
+              "capacity"
+            ],
+            "resolve_megastructure_pool_entity": [
+              "slots",
+              "capacity"
+            ],
+            "get_pool_bound": [
+              "capacity",
+              "max_id"
+            ],
+            "get_or_build_star_coord_snapshot": [
+              "slots",
+              "capacity"
+            ],
+            "get_or_build_base_graph": [
+              "slots",
+              "capacity"
+            ],
+            "detour_country_get_unique_species": [
+              "slots",
+              "capacity"
+            ],
+            "detour_country_calc_starbase_usage": [
+              "slots",
+              "capacity"
+            ]
+          }
+        },
         "opt_s9a_phase4_fleet": {
           "required_fields": [
             "slots",
@@ -478,16 +613,36 @@
               "capacity"
             ]
           }
+        },
+        "opt_s9d_sys3d_render": {
+          "required_fields": [
+            "slots",
+            "capacity"
+          ],
+          "functions": {
+            "resolve_ship_pool_entity": [
+              "slots",
+              "capacity"
+            ],
+            "resolve_fleet_pool_entity": [
+              "slots",
+              "capacity"
+            ],
+            "resolve_galobj_pool_entity": [
+              "slots",
+              "capacity"
+            ],
+            "hk_ShipGraphicsMgrUpdate": [
+              "slots",
+              "capacity"
+            ]
+          }
         }
       },
       "candidate_consumers": [
         "opt_ai",
         "opt_distmatrix",
-        "opt_s4_daily",
-        "opt_s7m_border",
-        "opt_s8a_popmod_lazy",
-        "opt_s8d_storm_vis",
-        "opt_s9d_sys3d_render"
+        "opt_s8a_popmod_lazy"
       ],
       "exclusions_note": "Six additional Win64 v4.6.2 modules (opt_ai, opt_distmatrix, opt_micro, opt_s4_micro, opt_s7m_army, opt_s9c_ship_dmgmath) plus core_infra probe read +0x18/+0x20 via raw literals or kPoolCapacityOffset rather than kPoolSlotsOff/kPoolCapOff/kPoolMaxIdOff and are tracked for Phase 3."
     },
@@ -533,13 +688,17 @@
       "consumers": [
         "opt_daily",
         "opt_s4_ai",
+        "opt_s4_daily",
         "opt_s5_daily",
         "opt_s7_interior",
+        "opt_s7m_border",
         "opt_s7m_colony",
         "opt_s7m_species_ethic",
         "opt_s8b_fleet_serial",
         "opt_s8c_pop_daily",
-        "opt_s9a_phase4_fleet"
+        "opt_s8d_storm_vis",
+        "opt_s9a_phase4_fleet",
+        "opt_s9d_sys3d_render"
       ],
       "consumer_contracts": {
         "opt_daily": {
@@ -563,6 +722,9 @@
               "object"
             ],
             "resolve_focus_card_pool_obj": [
+              "object"
+            ],
+            "sector_hop_bfs_core": [
               "object"
             ]
           }
@@ -601,6 +763,28 @@
               "object"
             ],
             "resolve_cosmic_storm_pool_obj": [
+              "object"
+            ]
+          }
+        },
+        "opt_s4_daily": {
+          "required_fields": [
+            "object"
+          ],
+          "functions": {
+            "resolve_galobj_pool_obj": [
+              "object"
+            ],
+            "resolve_country_pool_obj": [
+              "object"
+            ],
+            "resolve_fleet_pool_obj": [
+              "object"
+            ],
+            "resolve_colony_pool_obj": [
+              "object"
+            ],
+            "s4_sector_build_reach_set": [
               "object"
             ]
           }
@@ -648,6 +832,22 @@
               "object"
             ],
             "resolve_zone_pool_entity": [
+              "object"
+            ]
+          }
+        },
+        "opt_s7m_border": {
+          "required_fields": [
+            "object"
+          ],
+          "functions": {
+            "lookup_galobj_pool_entity": [
+              "object"
+            ],
+            "lookup_bypass_pool_entity": [
+              "object"
+            ],
+            "extract_base_graph_locked": [
               "object"
             ]
           }
@@ -703,6 +903,49 @@
             ]
           }
         },
+        "opt_s8d_storm_vis": {
+          "required_fields": [
+            "object"
+          ],
+          "functions": {
+            "resolve_galobj_pool_entity": [
+              "object"
+            ],
+            "resolve_bypass_pool_entity": [
+              "object"
+            ],
+            "resolve_country_pool_entity": [
+              "object"
+            ],
+            "resolve_colony_pool_entity": [
+              "object"
+            ],
+            "resolve_pop_group_pool_entity": [
+              "object"
+            ],
+            "resolve_species_pool_entity": [
+              "object"
+            ],
+            "resolve_starbase_pool_entity": [
+              "object"
+            ],
+            "resolve_megastructure_pool_entity": [
+              "object"
+            ],
+            "get_or_build_star_coord_snapshot": [
+              "object"
+            ],
+            "get_or_build_base_graph": [
+              "object"
+            ],
+            "detour_country_get_unique_species": [
+              "object"
+            ],
+            "detour_country_calc_starbase_usage": [
+              "object"
+            ]
+          }
+        },
         "opt_s9a_phase4_fleet": {
           "required_fields": [
             "object"
@@ -718,16 +961,31 @@
               "object"
             ]
           }
+        },
+        "opt_s9d_sys3d_render": {
+          "required_fields": [
+            "object"
+          ],
+          "functions": {
+            "resolve_ship_pool_entity": [
+              "object"
+            ],
+            "resolve_fleet_pool_entity": [
+              "object"
+            ],
+            "resolve_galobj_pool_entity": [
+              "object"
+            ],
+            "hk_ShipGraphicsMgrUpdate": [
+              "object"
+            ]
+          }
         }
       },
       "candidate_consumers": [
         "opt_ai",
         "opt_distmatrix",
-        "opt_s4_daily",
-        "opt_s7m_border",
-        "opt_s8a_popmod_lazy",
-        "opt_s8d_storm_vis",
-        "opt_s9d_sys3d_render"
+        "opt_s8a_popmod_lazy"
       ],
       "exclusions_note": "opt_s8a_popmod_lazy reads only CPdxRefDatabaseHeader.max_id (+0x24) without dereferencing slots; six additional raw/aliased slot readers (opt_ai, opt_distmatrix, opt_micro, opt_s4_micro, opt_s7m_army, opt_s9c_ship_dmgmath) are tracked for Phase 3."
     }

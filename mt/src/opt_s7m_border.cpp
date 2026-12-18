@@ -16,6 +16,9 @@
 #include <new>
 #include <vector>
 
+#include "mts_sdk/ref_database_view.h"
+#include "win64_v462_9281/layouts.g.h"
+
 namespace mts {
 namespace s7m {
 
@@ -1002,32 +1005,30 @@ static S7mThreadCache* get_or_alloc_s7m_tls() noexcept {
     return tc;
 }
 
-static inline const uint8_t* lookup_pool_entity(
-    const uint8_t* pool,
-    uint32_t       handle,
-    size_t         entity_handle_offset,
-    const uint8_t* null_sentinel) noexcept
+using V462RefDbHeaderLayout = ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseHeaderLayout;
+using V462RefDbSlotLayout   = ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseSlotLayout;
+
+using V462GalObjRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
+    V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CGalacticObjectLayout>;
+using V462BypassRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
+    V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CBypassLayout>;
+
+static inline const uint8_t* lookup_galobj_pool_entity(
+    const uint8_t*                                  pool,
+    ::mts::sdk::PdxRef<::mts::sdk::CGalacticObject> handle,
+    const uint8_t*                                  null_sentinel) noexcept
 {
-    if (!pool) {
-        return nullptr;
-    }
-    const uint32_t idx = handle & 0x00FFFFFFu;
-    const uint32_t cap = *reinterpret_cast<const uint32_t*>(pool + border_rva::kPoolCapOff);
-    if (idx >= cap) {
-        return nullptr;
-    }
-    const uint8_t* slots = *reinterpret_cast<const uint8_t* const*>(pool + border_rva::kPoolSlotsOff);
-    if (!slots) {
-        return nullptr;
-    }
-    const uint8_t* ent = *reinterpret_cast<const uint8_t* const*>(slots + static_cast<size_t>(idx) * 16u + 8u);
-    if (!ent || ent == null_sentinel) {
-        return nullptr;
-    }
-    if (*reinterpret_cast<const uint32_t*>(ent + entity_handle_offset) != handle) {
-        return nullptr;
-    }
-    return ent;
+    return ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CGalacticObject, V462GalObjRefDbLayout>::from_raw(pool)
+        .resolve_non_sentinel_or_nullptr(handle, null_sentinel);
+}
+
+static inline const uint8_t* lookup_bypass_pool_entity(
+    const uint8_t*                          pool,
+    ::mts::sdk::PdxRef<::mts::sdk::CBypass> handle,
+    const uint8_t*                          null_sentinel) noexcept
+{
+    return ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CBypass, V462BypassRefDbLayout>::from_raw(pool)
+        .resolve_non_sentinel_or_nullptr(handle, null_sentinel);
 }
 
 static inline bool call_vt1_fast(const void* obj, uintptr_t va_true, uintptr_t va_false) noexcept {
@@ -1118,8 +1119,9 @@ static std::shared_ptr<const S7BorderBaseGraph> extract_base_graph_locked(
         return g;
     }
 
-    const uint32_t cap    = *reinterpret_cast<const uint32_t*>(gal_pool + border_rva::kPoolCapOff);
-    const int32_t  max_id = *reinterpret_cast<const int32_t*>(gal_pool + border_rva::kPoolMaxIdOff);
+    const auto gal_view   = ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CGalacticObject, V462GalObjRefDbLayout>::from_raw(gal_pool);
+    const uint32_t cap    = gal_view.capacity();
+    const int32_t  max_id = gal_view.max_id();
     const int32_t  n      = max_id + 1;
     if (n <= 0 || n > border_rva::kMaxBorderNodes || static_cast<uint32_t>(n) > cap) {
         g_s7b.unsupported_sentinels.fetch_add(1u, std::memory_order_relaxed);
@@ -1130,8 +1132,8 @@ static std::shared_ptr<const S7BorderBaseGraph> extract_base_graph_locked(
         return g;
     }
 
-    const uint8_t* slots = *reinterpret_cast<const uint8_t* const*>(gal_pool + border_rva::kPoolSlotsOff);
-    if (!slots) {
+    const auto gal_slots = gal_view.slots_view();
+    if (!gal_slots.has_slots()) {
         g_s7b.unsupported_sentinels.fetch_add(1u, std::memory_order_relaxed);
         return g;
     }
@@ -1144,11 +1146,12 @@ static std::shared_ptr<const S7BorderBaseGraph> extract_base_graph_locked(
 
     for (int32_t u = 0; u < n; ++u) {
         row_ptr[static_cast<size_t>(u)] = static_cast<uint32_t>(edge_to.size());
-        const uint8_t* sys = *reinterpret_cast<const uint8_t* const*>(slots + static_cast<size_t>(u) * 16u + 8u);
+        const auto* sys = static_cast<const uint8_t*>(gal_slots.object_at(static_cast<uint32_t>(u)));
         if (!sys || sys == null_gal) {
             continue;
         }
-        const uint32_t sys_h = *reinterpret_cast<const uint32_t*>(sys + border_rva::kGalObjHandleOff);
+        const uint32_t sys_h = ::mts::sdk::read_field<uint32_t>(
+            sys, ::mts::sdk::gen::win64_v462_9281::CGalacticObjectLayout::kHandleOffset);
         if ((sys_h & 0x00FFFFFFu) != static_cast<uint32_t>(u)) {
             continue;
         }
@@ -1171,7 +1174,8 @@ static std::shared_ptr<const S7BorderBaseGraph> extract_base_graph_locked(
                 if (tidx >= static_cast<uint32_t>(n) || tidx == static_cast<uint32_t>(u)) {
                     continue;
                 }
-                const uint8_t* tsys = lookup_pool_entity(gal_pool, th, border_rva::kGalObjHandleOff, null_gal);
+                const uint8_t* tsys = lookup_galobj_pool_entity(
+                    gal_pool, ::mts::sdk::PdxRef<::mts::sdk::CGalacticObject>::from_raw(th), null_gal);
                 if (!tsys) {
                     continue;
                 }
@@ -1270,7 +1274,9 @@ static std::shared_ptr<const S7BorderGlobalBpSnapshot> get_or_build_global_bp(
     const uint8_t*  bp_pool  = *reinterpret_cast<const uint8_t* const*>(exe_base + border_rva::kBypassPoolPtr);
     const void*     all_data = gs ? *reinterpret_cast<const void* const*>(gs + border_rva::kGameStateAllBpDataOff) : nullptr;
     const int32_t   all_cnt  = gs ? *reinterpret_cast<const int32_t*>(gs + border_rva::kGameStateAllBpCntOff) : 0;
-    const int32_t   bp_maxid = bp_pool ? *reinterpret_cast<const int32_t*>(bp_pool + border_rva::kPoolMaxIdOff) : -1;
+    const int32_t   bp_maxid = bp_pool
+        ? ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CBypass, V462RefDbHeaderLayout>::from_raw(bp_pool).max_id()
+        : -1;
 
     auto matches = [&](const S7BorderGlobalBpSnapshot* s) noexcept -> bool {
         return s != nullptr &&
@@ -1321,7 +1327,8 @@ static std::shared_ptr<const S7BorderGlobalBpSnapshot> get_or_build_global_bp(
             for (int32_t i = 0; i < all_cnt; ++i) {
                 const uint32_t bph = bp_handles[i];
                 h = fnv1a_mix_u64(h, bph);
-                const uint8_t* bp = lookup_pool_entity(bp_pool, bph, border_rva::kBypassHandleOff, null_bp);
+                const uint8_t* bp = lookup_bypass_pool_entity(
+                    bp_pool, ::mts::sdk::PdxRef<::mts::sdk::CBypass>::from_raw(bph), null_bp);
                 if (!bp) {
                     continue;
                 }
@@ -1352,15 +1359,18 @@ static std::shared_ptr<const S7BorderGlobalBpSnapshot> get_or_build_global_bp(
                 if (always_flag != 0u && ccnt > 0 && cdata) {
                     const uint32_t src_idx = src_sys_h & 0x00FFFFFFu;
                     if (src_idx < static_cast<uint32_t>(base.num_nodes)) {
-                        const uint8_t* src_sys = lookup_pool_entity(gal_pool, src_sys_h, border_rva::kGalObjHandleOff, null_gal);
+                        const uint8_t* src_sys = lookup_galobj_pool_entity(
+                            gal_pool, ::mts::sdk::PdxRef<::mts::sdk::CGalacticObject>::from_raw(src_sys_h), null_gal);
                         if (src_sys && sys_contains_bypass(src_sys, bph)) {
                             for (int32_t ci = 0; ci < ccnt; ++ci) {
-                                const uint8_t* dst_bp = lookup_pool_entity(bp_pool, cdata[ci], border_rva::kBypassHandleOff, null_bp);
+                                const uint8_t* dst_bp = lookup_bypass_pool_entity(
+                                    bp_pool, ::mts::sdk::PdxRef<::mts::sdk::CBypass>::from_raw(cdata[ci]), null_bp);
                                 if (!dst_bp) continue;
                                 const uint32_t dst_sys_h = *reinterpret_cast<const uint32_t*>(dst_bp + border_rva::kBypassSystemOff);
                                 const uint32_t dst_idx   = dst_sys_h & 0x00FFFFFFu;
                                 if (dst_idx >= static_cast<uint32_t>(base.num_nodes) || dst_idx == src_idx) continue;
-                                const uint8_t* dst_sys = lookup_pool_entity(gal_pool, dst_sys_h, border_rva::kGalObjHandleOff, null_gal);
+                                const uint8_t* dst_sys = lookup_galobj_pool_entity(
+                                    gal_pool, ::mts::sdk::PdxRef<::mts::sdk::CGalacticObject>::from_raw(dst_sys_h), null_gal);
                                 if (!dst_sys) continue;
                                 fresh->always_edges.push_back({ static_cast<int32_t>(src_idx), static_cast<int32_t>(dst_idx), border_rva::kFixedOne });
                             }
@@ -1421,13 +1431,15 @@ static bool extract_usable_bypass_edges_for_country(
 
     for (int32_t i = 0; i < ub_cnt; ++i) {
         const uint32_t src_bph = ub_ptr[i];
-        const uint8_t* src_bp  = lookup_pool_entity(bp_pool, src_bph, border_rva::kBypassHandleOff, null_bp);
+        const uint8_t* src_bp  = lookup_bypass_pool_entity(
+            bp_pool, ::mts::sdk::PdxRef<::mts::sdk::CBypass>::from_raw(src_bph), null_bp);
         if (!src_bp) continue;
 
         const uint32_t src_sys_h = *reinterpret_cast<const uint32_t*>(src_bp + border_rva::kBypassSystemOff);
         const uint32_t src_idx   = src_sys_h & 0x00FFFFFFu;
         if (src_idx >= static_cast<uint32_t>(num_nodes)) continue;
-        const uint8_t* src_sys = lookup_pool_entity(gal_pool, src_sys_h, border_rva::kGalObjHandleOff, null_gal);
+        const uint8_t* src_sys = lookup_galobj_pool_entity(
+            gal_pool, ::mts::sdk::PdxRef<::mts::sdk::CGalacticObject>::from_raw(src_sys_h), null_gal);
         if (!src_sys || !sys_contains_bypass(src_sys, src_bph)) continue;
 
         const int32_t   ccnt  = *reinterpret_cast<const int32_t*>(src_bp + border_rva::kBypassConnCntOff);
@@ -1439,13 +1451,15 @@ static bool extract_usable_bypass_edges_for_country(
             if (!std::binary_search(ub_ptr, ub_ptr + ub_cnt, dst_bph)) {
                 continue;
             }
-            const uint8_t* dst_bp = lookup_pool_entity(bp_pool, dst_bph, border_rva::kBypassHandleOff, null_bp);
+            const uint8_t* dst_bp = lookup_bypass_pool_entity(
+                bp_pool, ::mts::sdk::PdxRef<::mts::sdk::CBypass>::from_raw(dst_bph), null_bp);
             if (!dst_bp) continue;
 
             const uint32_t dst_sys_h = *reinterpret_cast<const uint32_t*>(dst_bp + border_rva::kBypassSystemOff);
             const uint32_t dst_idx   = dst_sys_h & 0x00FFFFFFu;
             if (dst_idx >= static_cast<uint32_t>(num_nodes) || dst_idx == src_idx) continue;
-            const uint8_t* dst_sys = lookup_pool_entity(gal_pool, dst_sys_h, border_rva::kGalObjHandleOff, null_gal);
+            const uint8_t* dst_sys = lookup_galobj_pool_entity(
+                gal_pool, ::mts::sdk::PdxRef<::mts::sdk::CGalacticObject>::from_raw(dst_sys_h), null_gal);
             if (!dst_sys) continue;
 
             int64_t w_cost = border_rva::kFixedOne;
@@ -1487,7 +1501,8 @@ static bool extract_country_owned_systems(
     out_indices->reserve(static_cast<size_t>(sys_cnt));
     for (int32_t i = 0; i < sys_cnt; ++i) {
         const uint32_t h   = sys_handles[i];
-        const uint8_t* sys = lookup_pool_entity(gal_pool, h, border_rva::kGalObjHandleOff, null_gal);
+        const uint8_t* sys = lookup_galobj_pool_entity(
+            gal_pool, ::mts::sdk::PdxRef<::mts::sdk::CGalacticObject>::from_raw(h), null_gal);
         const bool     ok  = sys != nullptr && call_vt1_fast(sys, va_true, va_false);
         if (!ok) {
             if (out_had_invalid) *out_had_invalid = true;
@@ -1829,7 +1844,8 @@ static int32_t __fastcall detour_get_border_distance(void* borders_a, const void
 
     for (int32_t j = 0; j < cnt_b; ++j) {
         const uint32_t h_b   = owned_b[j];
-        const uint8_t* sys_b = lookup_pool_entity(gal_pool, h_b, border_rva::kGalObjHandleOff, null_gal);
+        const uint8_t* sys_b = lookup_galobj_pool_entity(
+            gal_pool, ::mts::sdk::PdxRef<::mts::sdk::CGalacticObject>::from_raw(h_b), null_gal);
         if (!sys_b || !call_vt1_fast(sys_b, va_true, va_false)) {
             continue;
         }
@@ -1933,7 +1949,8 @@ static int32_t __fastcall detour_get_border_distance_to_sys(void* borders_a, con
         static_cast<const uint8_t*>(target_sys_v) + border_rva::kGalObjHandleOff);
     const uint32_t tgt_idx  = tgt_h & 0x00FFFFFFu;
     if (tgt_idx >= static_cast<uint32_t>(base->num_nodes) ||
-        lookup_pool_entity(gal_pool, tgt_h, border_rva::kGalObjHandleOff, null_gal) != target_sys_v)
+        lookup_galobj_pool_entity(
+            gal_pool, ::mts::sdk::PdxRef<::mts::sdk::CGalacticObject>::from_raw(tgt_h), null_gal) != target_sys_v)
     {
         if (tc) ++tc->to_sys_fallback;
         return g_s7b.orig_border_dist_to_sys(borders_a, target_sys_v);
@@ -1962,7 +1979,8 @@ static int32_t __fastcall detour_get_border_distance_to_sys(void* borders_a, con
             bool     saw_eq = false;
             for (int32_t i = 0; i < cnt_a; ++i) {
                 const uint32_t h_s   = owned_a[i];
-                const uint8_t* sys_s = lookup_pool_entity(gal_pool, h_s, border_rva::kGalObjHandleOff, null_gal);
+                const uint8_t* sys_s = lookup_galobj_pool_entity(
+                    gal_pool, ::mts::sdk::PdxRef<::mts::sdk::CGalacticObject>::from_raw(h_s), null_gal);
                 if (!sys_s || !call_vt1_fast(sys_s, va_true, va_false)) {
                     all_ok = false;
                     break;
@@ -2264,6 +2282,37 @@ void append_s7m_border_json(char* buf, size_t buf_cap, size_t* pos) {
         static_cast<unsigned long long>(s.verify_limit),
         static_cast<unsigned long long>(s.verify_checks),
         static_cast<unsigned long long>(s.verify_mismatches));
+}
+
+const uint8_t* s7m_border_test_lookup_galobj(const uint8_t* pool, uint32_t handle, const uint8_t* null_sentinel) noexcept {
+    return lookup_galobj_pool_entity(
+        pool, ::mts::sdk::PdxRef<::mts::sdk::CGalacticObject>::from_raw(handle), null_sentinel);
+}
+
+const uint8_t* s7m_border_test_lookup_bypass(const uint8_t* pool, uint32_t handle, const uint8_t* null_sentinel) noexcept {
+    return lookup_bypass_pool_entity(
+        pool, ::mts::sdk::PdxRef<::mts::sdk::CBypass>::from_raw(handle), null_sentinel);
+}
+
+std::shared_ptr<const S7BorderBaseGraph> s7m_border_test_extract_base_graph(
+    uintptr_t exe_base, uint64_t epoch, int32_t row_offsets_size, int64_t base_cost, int64_t base_speed)
+{
+    return extract_base_graph_locked(
+        exe_base, epoch, nullptr, 0, nullptr, row_offsets_size, nullptr, 0, nullptr, row_offsets_size, base_cost, base_speed);
+}
+
+bool s7m_border_test_probe_global_bp_max_id(
+    uintptr_t exe_base, const S7BorderBaseGraph& base, int32_t cur_ticks, int32_t* out_max_id)
+{
+    const uintptr_t saved_base = g_s7b.exe_base;
+    g_s7b.exe_base  = exe_base;
+    g_s7b.active_bp = nullptr;
+    auto snap = get_or_build_global_bp(nullptr, base, cur_ticks);
+    g_s7b.active_bp = nullptr;
+    g_s7b.exe_base  = saved_base;
+    if (!snap || snap->unsupported) return false;
+    if (out_max_id) *out_max_id = snap->bp_pool_max_id;
+    return true;
 }
 
 } // namespace s7m

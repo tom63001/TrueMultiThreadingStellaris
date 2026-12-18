@@ -67,10 +67,6 @@ inline constexpr uint32_t kHyperlaneBaseCostPtr      = 0x03396940u; // int64_t
 inline constexpr uint32_t kHyperlaneBaseSpeedPtr     = 0x03396938u; // int64_t
 
 // Audited struct offsets
-inline constexpr size_t   kPoolSlotsOff              = 0x18u;
-inline constexpr size_t   kPoolCapOff                = 0x20u;
-inline constexpr size_t   kPoolMaxIdOff              = 0x24u;
-
 inline constexpr size_t   kGameStateDateTicksOff     = 0x0c0u;      // int32_t
 inline constexpr size_t   kGameStateAllBpDataOff     = 0x578u;      // uint32_t*
 inline constexpr size_t   kGameStateAllBpCntOff      = 0x584u;      // int32_t
@@ -434,6 +430,14 @@ private:
 
 size_t                get_s7m_border_verify_table(const S7BorderVerifyEntry** out_entries);
 S7BorderStatsSnapshot get_s7m_border_stats();
+
+// Phase 2D-1b unit-test entry points for resolve_non_sentinel_or_nullptr & sparse slot-table scan
+const uint8_t* s7m_border_test_lookup_galobj(const uint8_t* pool, uint32_t handle, const uint8_t* null_sentinel) noexcept;
+const uint8_t* s7m_border_test_lookup_bypass(const uint8_t* pool, uint32_t handle, const uint8_t* null_sentinel) noexcept;
+std::shared_ptr<const S7BorderBaseGraph> s7m_border_test_extract_base_graph(
+    uintptr_t exe_base, uint64_t epoch, int32_t row_offsets_size, int64_t base_cost, int64_t base_speed);
+bool s7m_border_test_probe_global_bp_max_id(
+    uintptr_t exe_base, const S7BorderBaseGraph& base, int32_t cur_ticks, int32_t* out_max_id);
 
 // ============================================================================
 // Stage 7A Slice 4 Module Entry Points (namespace mts::s7m)

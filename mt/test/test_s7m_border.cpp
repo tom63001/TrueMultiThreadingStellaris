@@ -22,6 +22,8 @@
 #include <vector>
 #include <windows.h>
 
+#include "win64_v462_9281/layouts.g.h"
+
 namespace {
 
 int g_pass = 0;
@@ -812,6 +814,165 @@ void test5_concurrent_16_threads_and_perf() {
     check_cond(!st.enabled && !st.installed, "default stats disabled=true");
 }
 
+void test6_phase2d_sparse_pool_scan_and_sentinel_resolvers() {
+    std::printf("[Test 6] Phase 2D-1b sparse [0..max_id+1) slot scan & resolve_non_sentinel_or_nullptr...\n");
+    using Hdr = ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseHeaderLayout;
+
+    struct Slot16 { uint64_t meta = 0; const void* ptr = nullptr; };
+    struct SparsePool {
+        uint8_t hdr[0x40]{};
+        std::vector<Slot16> slots;
+        void init(uint32_t cap, int32_t max_id) {
+            std::memset(hdr, 0, sizeof(hdr));
+            slots.assign(cap, Slot16{});
+            Slot16* sp = cap ? slots.data() : nullptr;
+            std::memcpy(hdr + Hdr::kSlotsOffset.bytes(), &sp, 8u);
+            std::memcpy(hdr + Hdr::kCapacityOffset.bytes(), &cap, 4u);
+            std::memcpy(hdr + Hdr::kMaxIdOffset.bytes(), &max_id, 4u);
+        }
+        void put(uint32_t idx, const void* obj) { slots[idx].ptr = obj; }
+    };
+
+    // 1. PAGE_NOACCESS sentinel proof for resolve_non_sentinel_or_nullptr (skips ent == sentinel BEFORE reading [ent+0x08])
+    uint8_t* noaccess_sentinel = static_cast<uint8_t*>(VirtualAlloc(nullptr, 0x1000u, MEM_RESERVE, PAGE_NOACCESS));
+    check_cond(noaccess_sentinel != nullptr, "Allocated PAGE_NOACCESS sentinel page for s7m_border");
+    if (noaccess_sentinel) {
+        SparsePool bp_pool{};
+        bp_pool.init(16u, 11);
+        alignas(16) uint8_t bp_11_v1[32]{}, bp_11_v2[32]{};
+        *reinterpret_cast<uint32_t*>(bp_11_v1 + mts::s7m::border_rva::kBypassHandleOff) = 0x0200000Bu;
+        *reinterpret_cast<uint32_t*>(bp_11_v2 + mts::s7m::border_rva::kBypassHandleOff) = 0x0300000Bu;
+        bp_pool.put(4u, noaccess_sentinel); // interior sentinel hole on PAGE_NOACCESS page!
+        bp_pool.put(11u, bp_11_v1);
+
+        check_cond(mts::s7m::s7m_border_test_lookup_bypass(bp_pool.hdr, 0x01000004u, noaccess_sentinel) == nullptr,
+                   "resolve_non_sentinel_or_nullptr skips PAGE_NOACCESS sentinel without dereferencing handle");
+        check_cond(mts::s7m::s7m_border_test_lookup_bypass(bp_pool.hdr, 0x0200000Bu, noaccess_sentinel) == bp_11_v1 &&
+                   mts::s7m::s7m_border_test_lookup_bypass(bp_pool.hdr, 0x02000007u, noaccess_sentinel) == nullptr,
+                   "CBypass lookup hits sparse slot 11 and returns nullptr on interior hole 7");
+        bp_pool.put(11u, bp_11_v2);
+        check_cond(mts::s7m::s7m_border_test_lookup_bypass(bp_pool.hdr, 0x0200000Bu, noaccess_sentinel) == nullptr &&
+                   mts::s7m::s7m_border_test_lookup_bypass(bp_pool.hdr, 0x0300000Bu, noaccess_sentinel) == bp_11_v2,
+                   "CBypass slot reuse invalidates stale gen-2 handle and resolves gen-3");
+        VirtualFree(noaccess_sentinel, 0, MEM_RELEASE);
+    }
+
+    // 2. extract_base_graph_locked sparse [0..max_id+1) slot scan + get_or_build_global_bp max_id()
+    //    Active stars = 3 at sparse slots {1, 9, 17} while max_id == 17 (n == 18 >> 3 active stars!),
+    //    with interior nullptr holes, null_gal sentinel hole @ slot 5, and corrupted index-mismatch slot @ 12.
+    constexpr size_t kMockPeSpan = 0x03500000u;
+    uint8_t* mock_pe = static_cast<uint8_t*>(VirtualAlloc(nullptr, kMockPeSpan, MEM_RESERVE, PAGE_NOACCESS));
+    check_cond(mock_pe != nullptr, "Reserved mock PE image for s7m_border sparse slot scan");
+    if (mock_pe) {
+        auto commit_rva = [&](uint32_t rva) -> bool {
+            const uintptr_t page = (reinterpret_cast<uintptr_t>(mock_pe) + rva) & ~uintptr_t{0xFFFu};
+            return VirtualAlloc(reinterpret_cast<void*>(page), 0x2000u, MEM_COMMIT, PAGE_READWRITE) != nullptr;
+        };
+        const bool ok_pe = commit_rva(mts::s7m::border_rva::kGalObjPoolPtr) &&
+                           commit_rva(mts::s7m::border_rva::kNullGalObjPtr) &&
+                           commit_rva(mts::s7m::border_rva::kGameStatePtr) &&
+                           commit_rva(mts::s7m::border_rva::kBypassPoolPtr) &&
+                           commit_rva(mts::s7m::border_rva::kNullBypassPtr);
+        check_cond(ok_pe, "Committed mock global RVA pages for s7m_border");
+        if (ok_pe) {
+            struct HyperEdge32 {
+                uint8_t  pad0[8]{};
+                uint32_t target = 0;
+                uint32_t pad1   = 0;
+                int64_t  weight = 0;
+                uint64_t pad2   = 0;
+            };
+            static_assert(sizeof(HyperEdge32) == 32);
+
+            auto make_sys = [](std::vector<uint8_t>& s, uint32_t h, const HyperEdge32* edges, int32_t cnt) {
+                s.assign(0x700u, 0u);
+                *reinterpret_cast<uint32_t*>(s.data() + mts::s7m::border_rva::kGalObjHandleOff)              = h;
+                *reinterpret_cast<const HyperEdge32**>(s.data() + mts::s7m::border_rva::kGalObjHyperDataOff) = edges;
+                *reinterpret_cast<int32_t*>(s.data() + mts::s7m::border_rva::kGalObjHyperCntOff)             = cnt;
+            };
+
+            std::vector<uint8_t> null_gal, sys_1, sys_9_v1, sys_9_v2, sys_12_bad, sys_17;
+            make_sys(null_gal, 0xFFFFFFFFu, nullptr, 0);
+
+            // Edges on sys_1: [hole @ 3, sentinel @ 5, stale gen @ 17 (0x01000011), valid sys_9 (0x02000009)]
+            HyperEdge32 e1[4]{};
+            e1[0].target = 0x01000003u; e1[0].weight = 200000LL;
+            e1[1].target = 0x01000005u; e1[1].weight = 200000LL;
+            e1[2].target = 0x01000011u; e1[2].weight = 200000LL; // stale gen for slot 17!
+            e1[3].target = 0x02000009u; e1[3].weight = 300000LL;
+
+            HyperEdge32 e9[1]{};
+            e9[0].target = 0x05000011u; e9[0].weight = 400000LL; // valid sys_17 (gen 5)
+
+            HyperEdge32 e_bad[1]{};
+            e_bad[0].target = 0x02000009u; e_bad[0].weight = 100000LL;
+
+            make_sys(sys_1,      0x01000001u, e1, 4);
+            make_sys(sys_9_v1,   0x02000009u, e9, 1);
+            make_sys(sys_9_v2,   0x07000009u, e9, 1); // recycled slot 9 -> gen 7
+            make_sys(sys_12_bad, 0x01000002u, e_bad, 1); // stored in slot 12, low24 == 2 != 12 -> must skip!
+            make_sys(sys_17,     0x05000011u, nullptr, 0);
+
+            SparsePool gal_pool{};
+            gal_pool.init(32u, 17); // n = 18 (row_offsets_size = 17), only 3 valid active stars!
+            gal_pool.put(1u,  sys_1.data());
+            gal_pool.put(5u,  null_gal.data());
+            gal_pool.put(9u,  sys_9_v1.data());
+            gal_pool.put(12u, sys_12_bad.data());
+            gal_pool.put(17u, sys_17.data());
+
+            *reinterpret_cast<const void**>(mock_pe + mts::s7m::border_rva::kGalObjPoolPtr) = gal_pool.hdr;
+            *reinterpret_cast<const void**>(mock_pe + mts::s7m::border_rva::kNullGalObjPtr) = null_gal.data();
+
+            const uintptr_t base_addr = reinterpret_cast<uintptr_t>(mock_pe);
+            auto g1 = mts::s7m::s7m_border_test_extract_base_graph(base_addr, 1u, 17, 100000LL, 100000LL);
+            check_cond(g1 && !g1->unsupported && g1->num_nodes == 18,
+                       "extract_base_graph_locked: sparse [0..18) scan sizes by max_id+1==18 (>> 3 active stars)");
+            check_cond(g1->row_ptr.size() == 19u &&
+                       (g1->row_ptr[1 + 1] - g1->row_ptr[1]) == 1u && g1->edge_to[g1->row_ptr[1]] == 9u &&
+                       (g1->row_ptr[9 + 1] - g1->row_ptr[9]) == 1u && g1->edge_to[g1->row_ptr[9]] == 17u &&
+                       (g1->row_ptr[12 + 1] - g1->row_ptr[12]) == 0u &&
+                       g1->row_ptr[18] == 2u,
+                       "extract_base_graph_locked: skips nullptr, sentinel, low24-mismatch, and stale-gen edges in exact slot order");
+
+            // Recycle slot 9 to gen 7 -> sys_1's edge to 0x02000009u is now invalidated!
+            gal_pool.put(9u, sys_9_v2.data());
+            auto g2 = mts::s7m::s7m_border_test_extract_base_graph(base_addr, 2u, 17, 100000LL, 100000LL);
+            check_cond(g2 && !g2->unsupported &&
+                       (g2->row_ptr[1 + 1] - g2->row_ptr[1]) == 0u &&
+                       (g2->row_ptr[9 + 1] - g2->row_ptr[9]) == 1u &&
+                       g2->row_ptr[18] == 1u,
+                       "extract_base_graph_locked: slot 9 reuse invalidates stale incoming hyperlane handle");
+
+            // Empty pool (max_id == -1, cap == 0) -> n == 0 <= 0 -> safely marks unsupported without touching nullptr slots!
+            SparsePool empty_pool{};
+            empty_pool.init(0u, -1);
+            *reinterpret_cast<const void**>(mock_pe + mts::s7m::border_rva::kGalObjPoolPtr) = empty_pool.hdr;
+            auto g_empty = mts::s7m::s7m_border_test_extract_base_graph(base_addr, 3u, -1, 100000LL, 100000LL);
+            check_cond(g_empty && g_empty->unsupported,
+                       "extract_base_graph_locked: empty pool (max_id==-1, cap==0) returns unsupported sentinel cleanly");
+
+            // get_or_build_global_bp signed max_id() check (-1 empty vs sparse 43)
+            std::vector<uint8_t> gs(0x600u, 0u), null_bp(0x90u, 0u);
+            SparsePool bp_pool_sparse{};
+            bp_pool_sparse.init(64u, 43);
+            *reinterpret_cast<const void**>(mock_pe + mts::s7m::border_rva::kGalObjPoolPtr) = gal_pool.hdr;
+            *reinterpret_cast<const void**>(mock_pe + mts::s7m::border_rva::kGameStatePtr)  = gs.data();
+            *reinterpret_cast<const void**>(mock_pe + mts::s7m::border_rva::kNullBypassPtr) = null_bp.data();
+
+            *reinterpret_cast<const void**>(mock_pe + mts::s7m::border_rva::kBypassPoolPtr) = empty_pool.hdr;
+            int32_t obs_bp_max = -999;
+            check_cond(mts::s7m::s7m_border_test_probe_global_bp_max_id(base_addr, *g1, 100, &obs_bp_max) && obs_bp_max == -1,
+                       "get_or_build_global_bp: preserves signed bp_pool max_id == -1 on empty bypass pool");
+
+            *reinterpret_cast<const void**>(mock_pe + mts::s7m::border_rva::kBypassPoolPtr) = bp_pool_sparse.hdr;
+            check_cond(mts::s7m::s7m_border_test_probe_global_bp_max_id(base_addr, *g1, 100, &obs_bp_max) && obs_bp_max == 43,
+                       "get_or_build_global_bp: records sparse bp_pool max_id == 43 verbatim");
+        }
+        VirtualFree(mock_pe, 0, MEM_RELEASE);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -820,6 +981,7 @@ int main() {
     test3_exhaustive_multisource_parity();
     test4_cache_keying_and_negative_sentinel();
     test5_concurrent_16_threads_and_perf();
+    test6_phase2d_sparse_pool_scan_and_sentinel_resolvers();
 
     std::printf("test_s7m_border: %d passed, %d failed\n", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;

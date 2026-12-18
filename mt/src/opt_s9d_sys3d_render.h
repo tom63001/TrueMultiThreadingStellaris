@@ -154,9 +154,6 @@ inline constexpr size_t   kShieldHitStride            = 0x0a0u;      // 160 byte
 inline constexpr size_t   kDamageFxStride             = 0x040u;      // 64 bytes
 inline constexpr size_t   kShipEntitySlotStride       = 0x028u;      // 40 bytes
 
-inline constexpr size_t   kPoolSlotsOff               = 0x018u;
-inline constexpr size_t   kPoolCapOff                 = 0x020u;
-
 inline constexpr size_t   kGameStateSubTickOff        = 0x008u;      // uint32_t subtick_counter
 inline constexpr size_t   kGameStateAllShipsDataOff   = 0x338u;      // uint32_t*
 inline constexpr size_t   kGameStateAllShipsSizeOff   = 0x344u;      // int32_t

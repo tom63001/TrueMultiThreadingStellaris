@@ -21,7 +21,11 @@
 #include <vector>
 #include <windows.h>
 
+#include "win64_v462_9281/layouts.g.h"
+
 namespace {
+
+using V462RefDbHdr = ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseHeaderLayout;
 
 std::atomic<int> g_pass{0};
 std::atomic<int> g_fail{0};
@@ -58,15 +62,15 @@ struct MockPoolSlot {
 static_assert(sizeof(MockPoolSlot) == 16, "CEntityPool slot must be 16 bytes");
 
 struct MockEntityPool {
-    uint8_t                   raw[0x30]{};
+    uint8_t                   raw[0x38]{};
     std::vector<MockPoolSlot> slots;
 
     void init(uint32_t cap, int32_t max_id) {
         slots.assign(cap, MockPoolSlot{});
         std::memset(raw, 0, sizeof(raw));
-        *reinterpret_cast<MockPoolSlot**>(raw + s8d_rva::kPoolSlotsOff) = slots.data();
-        *reinterpret_cast<uint32_t*>(raw + s8d_rva::kPoolCapOff)        = cap;
-        *reinterpret_cast<int32_t*>(raw + s8d_rva::kPoolMaxIdOff)       = max_id;
+        *reinterpret_cast<MockPoolSlot**>(raw + V462RefDbHdr::kSlotsOffset.bytes())    = cap ? slots.data() : nullptr;
+        *reinterpret_cast<uint32_t*>(raw + V462RefDbHdr::kCapacityOffset.bytes())      = cap;
+        *reinterpret_cast<int32_t*>(raw + V462RefDbHdr::kMaxIdOffset.bytes())          = max_id;
     }
 
     void bind(uint32_t idx, void* ent) {
@@ -1616,6 +1620,205 @@ void test_country_pass6_inner_functions_and_json() {
     g_inner_h = nullptr;
 }
 
+void test_phase2d_sparse_base_graph_and_true_starbase_recycling() {
+    std::printf("--- Test 8: Phase 2D-1b Sparse [0..num_nodes) Slot Scan, True CStarbase (+0x08) & Slot Reuse ---\n");
+
+    // 1. Sparse [0..num_nodes) slot scan in get_or_build_base_graph (num_nodes == 24 >> 3 active stars at slots {2, 11, 21}!)
+    //    with interior nullptr holes, null_gal sentinel hole @ slot 7, low24 mismatch @ slot 15, and slot reuse on slot 11!
+    MockEntityPool gal_pool{}, bp_pool{};
+    MockGalObj     null_gal{}, s2{}, s11_v1{}, s11_v2{}, s15_bad{}, s21{};
+    MockBypass     null_bp{};
+    null_gal.init(0xFFFFFFFFu, false, 0, 0);
+    null_bp.init(0xFFFFFFFFu, false, 0xFFFFFFFFu);
+
+    s2.init(0x01000002u,      true, 0,      0);
+    s11_v1.init(0x0300000Bu,  true, 100000, 0); // slot 11, gen 3
+    s11_v2.init(0x0400000Bu,  true, 100000, 0); // slot 11, gen 4 (recycled!)
+    s15_bad.init(0x01000001u, true, 150000, 0); // placed in slot 15 with low24==1 != 15 -> must be skipped!
+    s21.init(0x06000015u,     true, 200000, 0); // highest valid slot 21 >> 3 active stars!
+
+    // Two disconnected hyperlane components: {s2} and {s18 -- s11 -- s21}, bridged ONLY by bypass (s2 <-> s18)!
+    MockGalObj s18{};
+    s18.init(0x01000012u, true, 180000, 0);
+
+    MockHyperlane h_18_to_11{}, h_11_to_18{}, h_11_to_21{}, h_21_to_11{};
+    h_18_to_11.set_target(0x0300000Bu); // targets gen-3 s11_v1!
+    h_11_to_18.set_target(0x01000012u);
+    h_11_to_21.set_target(0x06000015u);
+    h_21_to_11.set_target(0x0300000Bu);
+    s2.hyperlanes      = {};
+    s18.hyperlanes     = { h_18_to_11 };
+    s11_v1.hyperlanes  = { h_11_to_18, h_11_to_21 };
+    s11_v2.hyperlanes  = { h_11_to_18, h_11_to_21 };
+    s15_bad.hyperlanes = { h_11_to_21 };
+    s21.hyperlanes     = { h_21_to_11 };
+    s2.sync_arrays(); s18.sync_arrays(); s11_v1.sync_arrays(); s11_v2.sync_arrays(); s15_bad.sync_arrays(); s21.sync_arrays();
+
+    constexpr int32_t kSparseDim = 24;
+    gal_pool.init(32u, 21);
+    gal_pool.bind(2u,  s2.raw);
+    gal_pool.bind(7u,  null_gal.raw); // interior sentinel hole
+    gal_pool.bind(11u, s11_v1.raw);
+    gal_pool.bind(15u, s15_bad.raw);  // low24 mismatch hole
+    gal_pool.bind(18u, s18.raw);
+    gal_pool.bind(21u, s21.raw);
+    bp_pool.init(8u, -1);
+
+    std::vector<uint32_t> hop_ro(kSparseDim - 1);
+    uint32_t cur_off = 0;
+    for (int32_t i = 0; i < kSparseDim - 1; ++i) {
+        hop_ro[i] = cur_off;
+        cur_off += static_cast<uint32_t>(kSparseDim - 1 - i);
+    }
+    std::vector<uint16_t> hop_vals(cur_off, 0xFFFFu);
+    auto set_hop = [&](int32_t a, int32_t b, uint16_t d) {
+        const int32_t lo = (a < b) ? a : b;
+        const int32_t hi = (a < b) ? b : a;
+        hop_vals[hop_ro[lo] + static_cast<uint32_t>(hi - 1 - lo)] = d;
+    };
+    // Hyperlane hop matrix has 0xFFFF between s2 and {s18, s11, s21}!
+    set_hop(18, 11, 1u);
+    set_hop(18, 21, 2u);
+    set_hop(11, 21, 1u);
+
+    uint8_t hop_mat[0x40]{};
+    *reinterpret_cast<uint16_t**>(hop_mat + s8d_rva::kTriMatValuesDataOff) = hop_vals.data();
+    *reinterpret_cast<int32_t*>(hop_mat + s8d_rva::kTriMatValuesSizeOff)   = static_cast<int32_t>(hop_vals.size());
+    *reinterpret_cast<uint32_t**>(hop_mat + s8d_rva::kTriMatRowOffDataOff) = hop_ro.data();
+    *reinterpret_cast<int32_t*>(hop_mat + s8d_rva::kTriMatRowOffSizeOff)   = static_cast<int32_t>(hop_ro.size());
+
+    uint32_t active_sys_arr[4] = { 0x01000002u, 0x01000012u, 0x0300000Bu, 0x06000015u };
+    uint8_t gs[0x600]{};
+    *reinterpret_cast<int32_t*>(gs + s8d_rva::kGameStateDateTicksOff) = 900;
+    *reinterpret_cast<uint32_t**>(gs + s8d_rva::kGameStateSysDataOff) = active_sys_arr;
+    *reinterpret_cast<int32_t*>(gs + s8d_rva::kGameStateSysCntOff)    = 4;
+
+    MockBypass bp_a{}, bp_b{};
+    bp_a.init(0x02000003u, true, 0x01000002u);
+    bp_b.init(0x02000006u, true, 0x01000012u);
+    bp_a.conns = { 0x02000006u };
+    bp_b.conns = { 0x02000003u };
+    bp_a.sync_conns();
+    bp_b.sync_conns();
+    s2.bypasses  = { 0x02000003u };
+    s18.bypasses = { 0x02000006u };
+    s2.sync_arrays();
+    s18.sync_arrays();
+    bp_pool.init(8u, 6);
+    bp_pool.bind(3u, bp_a.raw);
+    bp_pool.bind(6u, bp_b.raw);
+    uint32_t all_bp[2] = { 0x02000003u, 0x02000006u };
+    *reinterpret_cast<uint32_t**>(gs + s8d_rva::kGameStateAllBpDataOff) = all_bp;
+    *reinterpret_cast<int32_t*>(gs + s8d_rva::kGameStateAllBpCntOff)    = 2;
+
+    MockCountry emp{};
+    emp.init(0x01000001u, true);
+    emp.border_list1    = { 0x01000002u };
+    emp.usable_bypasses = { 0x02000003u, 0x02000006u };
+    emp.sync_arrays();
+
+    S8DTestEnv env{};
+    env.game_state_ptr        = gs;
+    env.gal_obj_pool_ptr      = gal_pool.raw;
+    env.null_gal_obj_ptr      = null_gal.raw;
+    env.bypass_pool_ptr       = bp_pool.raw;
+    env.null_bypass_ptr       = null_bp.raw;
+    env.global_hop_matrix_ptr = hop_mat;
+    configure_s8d_test_env(&env, 1u);
+
+    check(test_invoke_get_border_distance_in_hops(emp.borders_ptr(), s21.raw, nullptr, 0u) == 3,
+          "Phase 2D-1b S8D1e: sparse [0..24) slot scan (4 active stars, slot 21 >> 4) traverses 2 -> 18 -> 11 -> 21 == 3 hops");
+
+    // Recycle slot 11 from gen 3 -> gen 4 and invalidate base_graph epoch by bumping sys_data_cnt -> stale 18->11 edge skipped -> unreachable (0xFFFF)!
+    gal_pool.bind(11u, s11_v2.raw);
+    *reinterpret_cast<int32_t*>(gs + s8d_rva::kGameStateSysCntOff) = 3;
+    configure_s8d_test_env(&env, 1u); // bumps cache_reset_epoch
+    check(test_invoke_get_border_distance_in_hops(emp.borders_ptr(), s21.raw, nullptr, 0u) == 0xFFFF,
+          "Phase 2D-1b S8D1e: CGalacticObject slot 11 reuse invalidates stale 18->11 hyperlane edge");
+
+    // 2. True CStarbase (0x0335a1f8, +0x08) & CMegastructure (0x0335a1f0, +0x08) sparse slot reuse & empty-pool safety
+    MockEntityPool c_pool{}, st_pool{}, mg_pool{};
+    MockCountry    null_c{};
+    MockStation    null_st{}, st_49_v1{}, st_49_v2{};
+    MockMega       null_mg{}, sb_55_v1{}, sb_55_v2{};
+    MockStationClass st_cls{};
+    MockMegaType     sb_type{};
+    st_cls.init(150000LL);
+    sb_type.init(350000LL);
+    null_c.init(0xFFFFFFFFu, false);
+    null_st.init(0xFFFFFFFFu, 0xFFFFFFFFu, nullptr);
+    null_mg.init(0xFFFFFFFFu, nullptr, nullptr);
+
+    c_pool.init(16u, 1);
+    c_pool.bind(1u, emp.raw);
+
+    sb_55_v1.init(0x02000037u, emp.raw, &sb_type); // true CStarbase @ sparse slot 55, gen 2 (+0x08)
+    sb_55_v2.init(0x09000037u, emp.raw, &sb_type); // recycled slot 55, gen 9
+    st_49_v1.init(0x04000031u, 0x01000001u, &st_cls); // CMegastructure @ sparse slot 49, gen 4 (+0x08)
+    st_49_v2.init(0x08000031u, 0x01000001u, &st_cls); // recycled slot 49, gen 8
+
+    mg_pool.init(64u, 55);
+    mg_pool.bind(20u, &null_mg); // interior sentinel hole
+    mg_pool.bind(55u, &sb_55_v1);
+    st_pool.init(64u, 49);
+    st_pool.bind(10u, null_st.raw); // interior sentinel hole
+    st_pool.bind(49u, st_49_v1.raw);
+
+    s2.megas    = { 0x02000008u /* nullptr hole */, 0x02000014u /* sentinel */, 0x02000037u };
+    s2.stations = { 0x04000005u /* nullptr hole */, 0x04000031u };
+    s2.sync_arrays();
+    emp.border_all_sys = { 0x01000004u /* nullptr star hole */, 0x01000002u, 0x01000007u /* sentinel */, 0x06000015u };
+    emp.sync_arrays();
+
+    env.country_pool_ptr  = c_pool.raw;
+    env.null_country_ptr  = null_c.raw;
+    env.mega_pool_ptr     = mg_pool.raw;
+    env.null_mega_ptr     = &null_mg;
+    env.station_pool_ptr  = st_pool.raw;
+    env.null_station_ptr  = null_st.raw;
+    env.fn_mega_get_owner = &mock_mega_get_owner;
+    configure_s8d_test_env(&env, 1u);
+
+    int64_t u_val = -1LL;
+    test_invoke_country_calc_starbase_usage(emp.raw, &u_val);
+    check(u_val == 500000LL,
+          "Phase 2D-1b S8D2e: sparse true CStarbase (+0x08 @ slot 55) + CMegastructure (+0x08 @ slot 49) sum == 500,000");
+
+    // Recycle true CStarbase slot 55 -> stale 0x02000037u invalidated -> only CMegastructure (150,000) counted!
+    mg_pool.bind(55u, &sb_55_v2);
+    test_invoke_country_calc_starbase_usage(emp.raw, &u_val);
+    check(u_val == 150000LL,
+          "Phase 2D-1b S8D2e: true CStarbase slot reuse invalidates stale gen-2 handle");
+
+    // Recycle CMegastructure slot 49 -> stale 0x04000031u invalidated -> 0 counted!
+    st_pool.bind(49u, st_49_v2.raw);
+    test_invoke_country_calc_starbase_usage(emp.raw, &u_val);
+    check(u_val == 0LL,
+          "Phase 2D-1b S8D2e: CMegastructure slot reuse invalidates stale gen-4 handle");
+
+    // Empty pools (cap == 0, max_id == -1) return 0 usage without dereferencing nullptr slots!
+    mg_pool.init(0u, -1);
+    st_pool.init(0u, -1);
+    gal_pool.init(0u, -1);
+    u_val = -1LL;
+    test_invoke_country_calc_starbase_usage(emp.raw, &u_val);
+    check(u_val == 0LL,
+          "Phase 2D-1b S8D2e: empty pools (cap==0, max_id==-1) safely return 0 usage");
+
+    // 3. get_pool_bound signed max_id() vs unsigned capacity() verification (Lessons Learned #4)
+    check(test_invoke_s8d_get_pool_bound(gal_pool.raw) == 256u,
+          "Phase 2D-1b S8D: get_pool_bound clamps empty pool (cap==0, max_id==-1) to minimum 256");
+    MockEntityPool cap_dom_pool{}, maxid_dom_pool{};
+    cap_dom_pool.init(512u, 19);
+    maxid_dom_pool.init(64u, 410);
+    check(test_invoke_s8d_get_pool_bound(cap_dom_pool.raw) == 513u,
+          "Phase 2D-1b S8D: get_pool_bound sizes capacity-dominated pool (cap=512, max_id=19) to 513");
+    check(test_invoke_s8d_get_pool_bound(maxid_dom_pool.raw) == 412u,
+          "Phase 2D-1b S8D: get_pool_bound sizes max_id-dominated sparse pool (cap=64, max_id=410) to max_id + 2 == 412");
+
+    configure_s8d_test_env(nullptr);
+}
+
 } // namespace
 
 int main() {
@@ -1630,6 +1833,7 @@ int main() {
     test_border_distance_in_hops();
     test_pass5_and_pass6_dispatch_and_topology();
     test_country_pass6_inner_functions_and_json();
+    test_phase2d_sparse_base_graph_and_true_starbase_recycling();
 
     const int passed = g_pass.load();
     const int failed = g_fail.load();

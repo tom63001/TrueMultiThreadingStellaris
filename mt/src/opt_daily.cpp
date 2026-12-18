@@ -1649,7 +1649,9 @@ uint16_t sector_hop_bfs_core(
     uint64_t*           stat_bfs_run,
     uint64_t*           stat_nodes_vis)
 {
-    const int32_t max_id  = read_galobj_pool_max_id(env.gal_pool);
+    const uint8_t* const gal_pool = env.gal_pool;
+    void* const          null_gal = const_cast<void*>(env.null_gal);
+    const int32_t max_id  = read_galobj_pool_max_id(gal_pool);
     const int32_t num_sys = max_id + 1;
 
     const auto* src_b = static_cast<const uint8_t*>(src);
@@ -1709,8 +1711,9 @@ uint16_t sector_hop_bfs_core(
     vgen[src_idx] = gen;
     t_sector_bfs.queue.push_back({src, 0u});
 
-    const uint32_t pool_cap = *reinterpret_cast<const uint32_t*>(env.gal_pool + daily_rva::kPoolCapOff);
-    const uint8_t* pool_slots = *reinterpret_cast<const uint8_t* const*>(env.gal_pool + daily_rva::kPoolSlotsOff);
+    const auto gal_slots =
+        ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CGalacticObject, V462GalObjRefDbLayout>::from_raw(gal_pool)
+            .slots_view();
     uint64_t visited_cnt = 1u;
 
     size_t head = 0;
@@ -1736,17 +1739,10 @@ uint16_t sector_hop_bfs_core(
             const uint32_t nb_idx_s16 = static_cast<uint32_t>(static_cast<int32_t>(nb_s16));
             if (vgen[nb_idx_s16] == gen) continue;
 
-            // Resolve neighbor CGalacticObject* identically to 0x00a5c30b..0x00a5c33a
-            const void* nb_obj = env.null_gal;
-            const uint32_t pool_idx = nb_handle & 0x00FFFFFFu;
-            if (pool_idx < pool_cap && pool_slots) {
-                const void* cand = *reinterpret_cast<const void* const*>(
-                    pool_slots + static_cast<size_t>(pool_idx) * 16u + 8u);
-                if (cand && *reinterpret_cast<const uint32_t*>(
-                        static_cast<const uint8_t*>(cand) + daily_rva::kGalObjHandleOff) == nb_handle) {
-                    nb_obj = cand;
-                }
-            }
+            // Resolve neighbor CGalacticObject* identically to 0x00a5c30b..0x00a5c33a (0 inner-loop header loads)
+            const void* nb_obj = gal_slots.resolve_or_null_object(
+                ::mts::sdk::PdxRef<::mts::sdk::CGalacticObject>::from_raw(nb_handle),
+                null_gal);
 
             // Mark visited (both admissible and inadmissible nodes are marked closed in vanilla 0x00a5c761!)
             vgen[nb_idx_s16] = gen;

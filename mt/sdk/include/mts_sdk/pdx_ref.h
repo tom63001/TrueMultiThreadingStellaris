@@ -13,6 +13,7 @@ struct CGalacticObject;
 struct CShip;
 struct CFleet;
 struct CCountry;
+struct CStarbase;
 struct CCosmicStorm;
 struct CCountryFocusCard;
 struct CColony;

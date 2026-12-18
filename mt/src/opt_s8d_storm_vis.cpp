@@ -17,6 +17,9 @@
 #include <utility>
 #include <vector>
 
+#include "mts_sdk/ref_database_view.h"
+#include "win64_v462_9281/layouts.g.h"
+
 namespace mts::s8 {
 
 namespace {
@@ -542,30 +545,112 @@ inline uint8_t read_script_profiler_flag() noexcept {
     return *reinterpret_cast<const uint8_t*>(g_s8d.exe_base + s8d_rva::kScriptProfilerFlag);
 }
 
-template <size_t HandleOff>
-inline uint8_t* resolve_pool_entity(const uint8_t* pool, uint8_t* null_ent, uint32_t handle) noexcept {
-    if (pool != nullptr) {
-        const uint32_t idx = handle & 0x00FFFFFFu;
-        const uint32_t cap = *reinterpret_cast<const uint32_t*>(pool + s8d_rva::kPoolCapOff);
-        if (idx < cap) {
-            const uint8_t* slots = *reinterpret_cast<const uint8_t* const*>(pool + s8d_rva::kPoolSlotsOff);
-            if (slots != nullptr) {
-                uint8_t* ent = *reinterpret_cast<uint8_t* const*>(slots + static_cast<size_t>(idx) * 16u + 8u);
-                if (ent != nullptr &&
-                    *reinterpret_cast<const uint32_t*>(ent + HandleOff) == handle) {
-                    return ent;
-                }
-            }
-        }
-    }
-    return null_ent;
+using V462RefDbHeaderLayout = ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseHeaderLayout;
+using V462RefDbSlotLayout   = ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseSlotLayout;
+
+using V462GalObjRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
+    V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CGalacticObjectLayout>;
+using V462BypassRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
+    V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CBypassLayout>;
+using V462CountryRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
+    V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CCountryLayout>;
+using V462ColonyRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
+    V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CColonyLayout>;
+using V462PopGroupRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
+    V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CPopGroupLayout>;
+using V462SpeciesRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
+    V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CSpeciesLayout>;
+using V462StarbaseRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
+    V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CStarbaseLayout>;
+using V462MegastructureRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
+    V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CMegastructureLayout>;
+
+inline uint8_t* resolve_galobj_pool_entity(
+    const uint8_t*                                  pool,
+    uint8_t*                                        null_ent,
+    ::mts::sdk::PdxRef<::mts::sdk::CGalacticObject> handle) noexcept
+{
+    return static_cast<uint8_t*>(
+        ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CGalacticObject, V462GalObjRefDbLayout>::from_raw(pool)
+            .resolve_or_null_object(handle, null_ent));
+}
+
+inline uint8_t* resolve_bypass_pool_entity(
+    const uint8_t*                          pool,
+    uint8_t*                                null_ent,
+    ::mts::sdk::PdxRef<::mts::sdk::CBypass> handle) noexcept
+{
+    return static_cast<uint8_t*>(
+        ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CBypass, V462BypassRefDbLayout>::from_raw(pool)
+            .resolve_or_null_object(handle, null_ent));
+}
+
+inline uint8_t* resolve_country_pool_entity(
+    const uint8_t*                           pool,
+    uint8_t*                                 null_ent,
+    ::mts::sdk::PdxRef<::mts::sdk::CCountry> handle) noexcept
+{
+    return static_cast<uint8_t*>(
+        ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CCountry, V462CountryRefDbLayout>::from_raw(pool)
+            .resolve_or_null_object(handle, null_ent));
+}
+
+inline uint8_t* resolve_colony_pool_entity(
+    const uint8_t*                          pool,
+    uint8_t*                                null_ent,
+    ::mts::sdk::PdxRef<::mts::sdk::CColony> handle) noexcept
+{
+    return static_cast<uint8_t*>(
+        ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CColony, V462ColonyRefDbLayout>::from_raw(pool)
+            .resolve_or_null_object(handle, null_ent));
+}
+
+inline uint8_t* resolve_pop_group_pool_entity(
+    const uint8_t*                            pool,
+    uint8_t*                                  null_ent,
+    ::mts::sdk::PdxRef<::mts::sdk::CPopGroup> handle) noexcept
+{
+    return static_cast<uint8_t*>(
+        ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CPopGroup, V462PopGroupRefDbLayout>::from_raw(pool)
+            .resolve_or_null_object(handle, null_ent));
+}
+
+inline uint8_t* resolve_species_pool_entity(
+    const uint8_t*                           pool,
+    uint8_t*                                 null_ent,
+    ::mts::sdk::PdxRef<::mts::sdk::CSpecies> handle) noexcept
+{
+    return static_cast<uint8_t*>(
+        ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CSpecies, V462SpeciesRefDbLayout>::from_raw(pool)
+            .resolve_or_null_object(handle, null_ent));
+}
+
+inline uint8_t* resolve_starbase_pool_entity(
+    const uint8_t*                            pool,
+    uint8_t*                                  null_ent,
+    ::mts::sdk::PdxRef<::mts::sdk::CStarbase> handle) noexcept
+{
+    return static_cast<uint8_t*>(
+        ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CStarbase, V462StarbaseRefDbLayout>::from_raw(pool)
+            .resolve_or_null_object(handle, null_ent));
+}
+
+inline uint8_t* resolve_megastructure_pool_entity(
+    const uint8_t*                                 pool,
+    uint8_t*                                       null_ent,
+    ::mts::sdk::PdxRef<::mts::sdk::CMegastructure> handle) noexcept
+{
+    return static_cast<uint8_t*>(
+        ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CMegastructure, V462MegastructureRefDbLayout>::from_raw(pool)
+            .resolve_or_null_object(handle, null_ent));
 }
 
 // Always size handle-indexed scratch tables by max(cap, max_id + 1) + 1 (Lessons Learned #4).
 inline uint32_t get_pool_bound(const uint8_t* pool) noexcept {
     if (!pool) return 256u;
-    const uint32_t cap    = *reinterpret_cast<const uint32_t*>(pool + s8d_rva::kPoolCapOff);
-    const int32_t  max_id = *reinterpret_cast<const int32_t*>(pool + s8d_rva::kPoolMaxIdOff);
+    const auto view = ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CSpecies, V462RefDbHeaderLayout>::from_raw(pool);
+    const uint32_t cap    = view.capacity();
+    const int32_t  max_id = view.max_id();
     const uint32_t max_u  = (max_id >= 0) ? (static_cast<uint32_t>(max_id) + 1u) : 0u;
     const uint32_t bound  = (cap >= max_u) ? (cap + 1u) : (max_u + 1u);
     return (bound > 256u) ? bound : 256u;
@@ -792,19 +877,20 @@ std::shared_ptr<const S8DStarCoordSnapshot> get_or_build_star_coord_snapshot() {
     fresh->sys_hash   = shash;
     fresh->stars.reserve(static_cast<size_t>(sys_cnt));
 
+    const auto gal_slots =
+        ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CGalacticObject, V462GalObjRefDbLayout>::from_raw(gal_pool)
+            .slots_view();
+
     for (int32_t i = 0; i < sys_cnt; ++i) {
         if (i + 2 < sys_cnt) {
             const uint32_t pf_idx = sys_ptr[i + 2] & 0x00FFFFFFu;
-            const uint32_t cap = *reinterpret_cast<const uint32_t*>(gal_pool + s8d_rva::kPoolCapOff);
-            const uint8_t* slots = *reinterpret_cast<const uint8_t* const*>(gal_pool + s8d_rva::kPoolSlotsOff);
-            if (slots && pf_idx < cap) {
-                const uint8_t* pf_ent = *reinterpret_cast<const uint8_t* const*>(slots + static_cast<size_t>(pf_idx) * 16u + 8u);
-                if (pf_ent) {
-                    _mm_prefetch(reinterpret_cast<const char*>(pf_ent + s8d_rva::kGalObjCoordObjOff), _MM_HINT_T0);
-                }
+            const auto* pf_ent = static_cast<const uint8_t*>(gal_slots.object_at(pf_idx));
+            if (pf_ent) {
+                _mm_prefetch(reinterpret_cast<const char*>(pf_ent + s8d_rva::kGalObjCoordObjOff), _MM_HINT_T0);
             }
         }
-        const uint8_t* ent = resolve_pool_entity<s8d_rva::kGalObjHandleOff>(gal_pool, null_gal, sys_ptr[i]);
+        const uint8_t* ent = resolve_galobj_pool_entity(
+            gal_pool, null_gal, ::mts::sdk::PdxRef<::mts::sdk::CGalacticObject>::from_raw(sys_ptr[i]));
         if (!ent) {
             ReleaseSRWLockExclusive(&g_s8d.star_coord_lock);
             return nullptr;
@@ -978,9 +1064,10 @@ std::shared_ptr<const S8DBaseGraphSnapshot> get_or_build_base_graph(const S8DTri
         return fresh;
     }
 
-    const uint32_t pool_cap = *reinterpret_cast<const uint32_t*>(gal_pool + s8d_rva::kPoolCapOff);
-    const uint8_t* slots    = *reinterpret_cast<const uint8_t* const*>(gal_pool + s8d_rva::kPoolSlotsOff);
-    if (!slots) {
+    const auto gal_slots =
+        ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CGalacticObject, V462GalObjRefDbLayout>::from_raw(gal_pool)
+            .slots_view();
+    if (!gal_slots.has_slots()) {
         fresh->unsupported = true;
         g_s8d.base_graph_snap = fresh;
         ReleaseSRWLockExclusive(&g_s8d.base_graph_lock);
@@ -992,10 +1079,10 @@ std::shared_ptr<const S8DBaseGraphSnapshot> get_or_build_base_graph(const S8DTri
 
     for (int32_t u = 0; u < num_nodes; ++u) {
         fresh->row_ptr[static_cast<size_t>(u)] = static_cast<uint32_t>(fresh->edge_to.size());
-        if (static_cast<uint32_t>(u) >= pool_cap) continue;
-        const uint8_t* ent = *reinterpret_cast<const uint8_t* const*>(slots + static_cast<size_t>(u) * 16u + 8u);
+        const auto* ent = static_cast<const uint8_t*>(gal_slots.object_at(static_cast<uint32_t>(u)));
         if (!ent || ent == null_gal) continue;
-        const uint32_t h = *reinterpret_cast<const uint32_t*>(ent + s8d_rva::kGalObjHandleOff);
+        const uint32_t h = ::mts::sdk::read_field<uint32_t>(
+            ent, ::mts::sdk::gen::win64_v462_9281::CGalacticObjectLayout::kHandleOffset);
         if (static_cast<int32_t>(h & 0x00FFFFFFu) != u) continue;
 
         const int32_t  hcnt  = *reinterpret_cast<const int32_t*>(ent + s8d_rva::kGalObjHyperCntOff);
@@ -1007,7 +1094,8 @@ std::shared_ptr<const S8DBaseGraphSnapshot> get_or_build_base_graph(const S8DTri
         for (int32_t hi = 0; hi < hcnt; ++hi) {
             const uint32_t dst_h = *reinterpret_cast<const uint32_t*>(
                 hdata + static_cast<size_t>(hi) * s8d_rva::kHyperlaneStride + s8d_rva::kHyperlaneTargetOff);
-            const uint8_t* dst_ent = resolve_pool_entity<s8d_rva::kGalObjHandleOff>(gal_pool, null_gal, dst_h);
+            const uint8_t* dst_ent = resolve_galobj_pool_entity(
+                gal_pool, null_gal, ::mts::sdk::PdxRef<::mts::sdk::CGalacticObject>::from_raw(dst_h));
             if (!dst_ent || dst_ent == null_gal) continue;
             const uint32_t v = dst_h & 0x00FFFFFFu;
             if (static_cast<int32_t>(v) >= num_nodes) {
@@ -1049,7 +1137,8 @@ uint64_t get_or_refresh_bypass_epoch() noexcept {
     if (all_bp && all_cnt > 0 && all_cnt <= 200000) {
         for (int32_t i = 0; i < all_cnt; ++i) {
             const uint32_t bph = all_bp[i];
-            const uint8_t* bp  = resolve_pool_entity<s8d_rva::kBypassHandleOff>(bp_pool, null_bp, bph);
+            const uint8_t* bp  = resolve_bypass_pool_entity(
+                bp_pool, null_bp, ::mts::sdk::PdxRef<::mts::sdk::CBypass>::from_raw(bph));
             if (!bp || bp == null_bp) {
                 h = mix64(h ^ static_cast<uint64_t>(bph));
                 continue;
@@ -1103,13 +1192,15 @@ bool extract_country_usable_bypass_edges(
 
     for (int32_t i = 0; i < ub_cnt; ++i) {
         const uint32_t src_bph = ub_ptr[i];
-        const uint8_t* src_bp  = resolve_pool_entity<s8d_rva::kBypassHandleOff>(bp_pool, null_bp, src_bph);
+        const uint8_t* src_bp  = resolve_bypass_pool_entity(
+            bp_pool, null_bp, ::mts::sdk::PdxRef<::mts::sdk::CBypass>::from_raw(src_bph));
         if (!src_bp || src_bp == null_bp) continue;
 
         const uint32_t src_sys_h = *reinterpret_cast<const uint32_t*>(src_bp + s8d_rva::kBypassSystemOff);
         const uint32_t src_idx   = src_sys_h & 0x00FFFFFFu;
         if (static_cast<int32_t>(src_idx) >= num_nodes) continue;
-        const uint8_t* src_sys = resolve_pool_entity<s8d_rva::kGalObjHandleOff>(gal_pool, null_gal, src_sys_h);
+        const uint8_t* src_sys = resolve_galobj_pool_entity(
+            gal_pool, null_gal, ::mts::sdk::PdxRef<::mts::sdk::CGalacticObject>::from_raw(src_sys_h));
         if (!src_sys || src_sys == null_gal || !sys_contains_bypass(src_sys, src_bph)) continue;
 
         const int32_t   ccnt  = *reinterpret_cast<const int32_t*>(src_bp + s8d_rva::kBypassConnCntOff);
@@ -1119,13 +1210,15 @@ bool extract_country_usable_bypass_edges(
         for (int32_t ci = 0; ci < ccnt; ++ci) {
             const uint32_t dst_bph = cdata[ci];
             if (!std::binary_search(ub_ptr, ub_ptr + ub_cnt, dst_bph)) continue;
-            const uint8_t* dst_bp = resolve_pool_entity<s8d_rva::kBypassHandleOff>(bp_pool, null_bp, dst_bph);
+            const uint8_t* dst_bp = resolve_bypass_pool_entity(
+                bp_pool, null_bp, ::mts::sdk::PdxRef<::mts::sdk::CBypass>::from_raw(dst_bph));
             if (!dst_bp || dst_bp == null_bp) continue;
 
             const uint32_t dst_sys_h = *reinterpret_cast<const uint32_t*>(dst_bp + s8d_rva::kBypassSystemOff);
             const uint32_t dst_idx   = dst_sys_h & 0x00FFFFFFu;
             if (static_cast<int32_t>(dst_idx) >= num_nodes || dst_idx == src_idx) continue;
-            const uint8_t* dst_sys = resolve_pool_entity<s8d_rva::kGalObjHandleOff>(gal_pool, null_gal, dst_sys_h);
+            const uint8_t* dst_sys = resolve_galobj_pool_entity(
+                gal_pool, null_gal, ::mts::sdk::PdxRef<::mts::sdk::CGalacticObject>::from_raw(dst_sys_h));
             if (!dst_sys || dst_sys == null_gal) continue;
 
             out_edges->push_back({ static_cast<int32_t>(src_idx), static_cast<int32_t>(dst_idx) });
@@ -1153,7 +1246,8 @@ bool extract_border_valid_sources(
     const auto append_list = [&](const uint32_t* arr, int32_t cnt) -> bool {
         for (int32_t i = 0; i < cnt; ++i) {
             const uint32_t h   = arr[i];
-            const uint8_t* sys = resolve_pool_entity<s8d_rva::kGalObjHandleOff>(gal_pool, null_gal, h);
+            const uint8_t* sys = resolve_galobj_pool_entity(
+                gal_pool, null_gal, ::mts::sdk::PdxRef<::mts::sdk::CGalacticObject>::from_raw(h));
             if (!sys || !call_vt1_bool(sys)) {
                 continue;
             }
@@ -1380,7 +1474,8 @@ bool build_pass5_sorted_valid_bypasses(std::vector<S8DValidBypassEntry>& out) {
     out.reserve(static_cast<size_t>(all_cnt));
     for (int32_t i = 0; i < all_cnt; ++i) {
         const uint32_t bph = all_bp[i];
-        const uint8_t* bp  = resolve_pool_entity<s8d_rva::kBypassHandleOff>(bp_pool, null_bp, bph);
+        const uint8_t* bp  = resolve_bypass_pool_entity(
+            bp_pool, null_bp, ::mts::sdk::PdxRef<::mts::sdk::CBypass>::from_raw(bph));
         if (!bp || !call_vt1_bool(bp)) continue;
         out.push_back({ bph, bph & 0x00FFFFFFu });
     }
@@ -1727,13 +1822,15 @@ int32_t __fastcall detour_country_get_unique_species(
     uint32_t* const hnd_arr  = t_scratch.handle.data();
     int32_t*  const slot_arr = t_scratch.slot.data();
 
-    const uint32_t pg_cap   = *reinterpret_cast<const uint32_t*>(pg_pool + s8d_rva::kPoolCapOff);
-    const uint8_t* pg_slots = *reinterpret_cast<const uint8_t* const*>(pg_pool + s8d_rva::kPoolSlotsOff);
+    const auto pg_slots =
+        ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CPopGroup, V462PopGroupRefDbLayout>::from_raw(pg_pool)
+            .slots_view();
 
     int32_t unique_cnt = 0;
 
     for (int32_t ci = 0; ci < col_cnt; ++ci) {
-        const uint8_t* planet = resolve_pool_entity<s8d_rva::kEntityHandle10Off>(pl_pool, null_pl, col_arr[ci]);
+        const uint8_t* planet = resolve_colony_pool_entity(
+            pl_pool, null_pl, ::mts::sdk::PdxRef<::mts::sdk::CColony>::from_raw(col_arr[ci]));
         if (!planet) continue;
 
         const int32_t   pg_cnt = *reinterpret_cast<const int32_t*>(planet + s8d_rva::kPlanetPopGroupsCntOff);
@@ -1741,17 +1838,16 @@ int32_t __fastcall detour_country_get_unique_species(
         if (pg_cnt <= 0 || !pg_arr) continue;
 
         for (int32_t pi = 0; pi < pg_cnt; ++pi) {
-            if (pi + 4 < pg_cnt && pg_slots) {
+            if (pi + 4 < pg_cnt) {
                 const uint32_t pf_idx = pg_arr[pi + 4] & 0x00FFFFFFu;
-                if (pf_idx < pg_cap) {
-                    const uint8_t* pf_pg = *reinterpret_cast<const uint8_t* const*>(pg_slots + static_cast<size_t>(pf_idx) * 16u + 8u);
-                    if (pf_pg) {
-                        _mm_prefetch(reinterpret_cast<const char*>(pf_pg + s8d_rva::kPopGroupSpeciesHandleOff), _MM_HINT_T0);
-                    }
+                const auto* pf_pg = static_cast<const uint8_t*>(pg_slots.object_at(pf_idx));
+                if (pf_pg) {
+                    _mm_prefetch(reinterpret_cast<const char*>(pf_pg + s8d_rva::kPopGroupSpeciesHandleOff), _MM_HINT_T0);
                 }
             }
 
-            const uint8_t* pg = resolve_pool_entity<s8d_rva::kEntityHandle10Off>(pg_pool, null_pg, pg_arr[pi]);
+            const uint8_t* pg = resolve_pop_group_pool_entity(
+                pg_pool, null_pg, ::mts::sdk::PdxRef<::mts::sdk::CPopGroup>::from_raw(pg_arr[pi]));
             if (!pg) continue;
 
             const uint32_t sp_h   = *reinterpret_cast<const uint32_t*>(pg + s8d_rva::kPopGroupSpeciesHandleOff);
@@ -1765,7 +1861,8 @@ int32_t __fastcall detour_country_get_unique_species(
                 continue;
             }
 
-            uint8_t* sp = resolve_pool_entity<s8d_rva::kEntityHandle10Off>(sp_pool, null_sp, sp_h);
+            uint8_t* sp = resolve_species_pool_entity(
+                sp_pool, null_sp, ::mts::sdk::PdxRef<::mts::sdk::CSpecies>::from_raw(sp_h));
             const bool valid = (sp != nullptr) && call_vt1_bool(sp + s8d_rva::kEntitySubObj08Off);
 
             int32_t assigned_slot = -1;
@@ -2059,33 +2156,35 @@ int64_t* __fastcall detour_country_calc_starbase_usage(const void* country, int6
     const uint32_t country_h = *reinterpret_cast<const uint32_t*>(cb + s8d_rva::kCountryHandleOff);
     const bool country_is_live_pooled =
         (country != null_c) &&
-        (resolve_pool_entity<s8d_rva::kCountryHandleOff>(c_pool, null_c, country_h) == country);
+        (resolve_country_pool_entity(
+             c_pool, null_c, ::mts::sdk::PdxRef<::mts::sdk::CCountry>::from_raw(country_h)) == country);
 
-    const uint32_t gal_cap   = *reinterpret_cast<const uint32_t*>(gal_pool + s8d_rva::kPoolCapOff);
-    const uint8_t* gal_slots = *reinterpret_cast<const uint8_t* const*>(gal_pool + s8d_rva::kPoolSlotsOff);
+    const auto gal_slots =
+        ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CGalacticObject, V462GalObjRefDbLayout>::from_raw(gal_pool)
+            .slots_view();
 
     int64_t sum = 0LL;
 
     for (int32_t i = 0; i < sys_cnt; ++i) {
-        if (i + 2 < sys_cnt && gal_slots) {
+        if (i + 2 < sys_cnt) {
             const uint32_t pf_idx = sys_arr[i + 2] & 0x00FFFFFFu;
-            if (pf_idx < gal_cap) {
-                const uint8_t* pf_sys = *reinterpret_cast<const uint8_t* const*>(gal_slots + static_cast<size_t>(pf_idx) * 16u + 8u);
-                if (pf_sys) {
-                    _mm_prefetch(reinterpret_cast<const char*>(pf_sys + s8d_rva::kGalObjStationsDataOff), _MM_HINT_T0);
-                }
+            const auto* pf_sys = static_cast<const uint8_t*>(gal_slots.object_at(pf_idx));
+            if (pf_sys) {
+                _mm_prefetch(reinterpret_cast<const char*>(pf_sys + s8d_rva::kGalObjStationsDataOff), _MM_HINT_T0);
             }
         }
 
-        const uint8_t* sys = resolve_pool_entity<s8d_rva::kGalObjHandleOff>(gal_pool, null_gal, sys_arr[i]);
+        const uint8_t* sys = resolve_galobj_pool_entity(
+            gal_pool, null_gal, ::mts::sdk::PdxRef<::mts::sdk::CGalacticObject>::from_raw(sys_arr[i]));
         if (!sys) continue;
 
-        // 1. Megastructures in system (0x0081f839..0x0081f8bc)
+        // 1. Starbases in system (0x0081f839..0x0081f8bc; pool 0x0335a1f8 aliased kMegaPoolPtr)
         const int32_t   mg_cnt = *reinterpret_cast<const int32_t*>(sys + s8d_rva::kGalObjMegasCntOff);
         const uint32_t* mg_arr = *reinterpret_cast<const uint32_t* const*>(sys + s8d_rva::kGalObjMegasDataOff);
         if (mg_cnt > 0 && mg_arr) {
             for (int32_t mi = 0; mi < mg_cnt; ++mi) {
-                uint8_t* mega = resolve_pool_entity<s8d_rva::kMegaHandleOff>(mg_pool, null_mg, mg_arr[mi]);
+                uint8_t* mega = resolve_starbase_pool_entity(
+                    mg_pool, null_mg, ::mts::sdk::PdxRef<::mts::sdk::CStarbase>::from_raw(mg_arr[mi]));
                 if (!mega) continue;
                 if (g_s8d.fn_mega_get_owner(mega) == country) {
                     const uint8_t* mtype = *reinterpret_cast<const uint8_t* const*>(mega + s8d_rva::kMegaTypePtrOff);
@@ -2096,19 +2195,21 @@ int64_t* __fastcall detour_country_calc_starbase_usage(const void* country, int6
             }
         }
 
-        // 2. Stations / orbital facilities in system (0x0081f8ed..0x0081f994)
+        // 2. Megastructures / orbital stations in system (0x0081f8ed..0x0081f994; pool 0x0335a1f0 aliased kStationPoolPtr)
         const int32_t   st_cnt = *reinterpret_cast<const int32_t*>(sys + s8d_rva::kGalObjStationsCntOff);
         const uint32_t* st_arr = *reinterpret_cast<const uint32_t* const*>(sys + s8d_rva::kGalObjStationsDataOff);
         if (st_cnt > 0 && st_arr) {
             for (int32_t si = 0; si < st_cnt; ++si) {
-                const uint8_t* stn = resolve_pool_entity<s8d_rva::kStationHandleOff>(st_pool, null_st, st_arr[si]);
+                const uint8_t* stn = resolve_megastructure_pool_entity(
+                    st_pool, null_st, ::mts::sdk::PdxRef<::mts::sdk::CMegastructure>::from_raw(st_arr[si]));
                 if (!stn) continue;
                 const uint32_t own_h = *reinterpret_cast<const uint32_t*>(stn + s8d_rva::kStationOwnerHandleOff);
                 bool owns = false;
                 if (country_is_live_pooled) {
                     owns = (own_h == country_h);
                 } else {
-                    owns = (resolve_pool_entity<s8d_rva::kCountryHandleOff>(c_pool, null_c, own_h) == country);
+                    owns = (resolve_country_pool_entity(
+                                c_pool, null_c, ::mts::sdk::PdxRef<::mts::sdk::CCountry>::from_raw(own_h)) == country);
                 }
                 if (owns) {
                     const uint8_t* scls = *reinterpret_cast<const uint8_t* const*>(stn + s8d_rva::kStationClassPtrOff);
@@ -2770,6 +2871,9 @@ uint8_t test_invoke_rules_species_has_happiness(
 }
 int64_t* test_invoke_country_calc_starbase_usage(const void* country, int64_t* out_val) noexcept {
     return detour_country_calc_starbase_usage(country, out_val);
+}
+uint32_t test_invoke_s8d_get_pool_bound(const void* pool) noexcept {
+    return get_pool_bound(static_cast<const uint8_t*>(pool));
 }
 
 // ============================================================================

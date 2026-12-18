@@ -135,10 +135,6 @@ inline constexpr uint32_t kScopeEmptyStrData          = 0x03357b68u;
 inline constexpr uint32_t kModNodeVecGrowthFloat      = 0x027a3270u;
 
 // Verified struct field offsets
-inline constexpr size_t   kPoolSlotsOff               = 0x18u;
-inline constexpr size_t   kPoolCapOff                 = 0x20u;
-inline constexpr size_t   kPoolMaxIdOff               = 0x24u;
-
 inline constexpr size_t   kGalObjHandleOff            = 0x08u;
 inline constexpr size_t   kGalObjSectorOff            = 0x644u;
 inline constexpr size_t   kGalObjHyperlanesDataOff    = 0x650u;
@@ -322,6 +318,13 @@ size_t s4_sector_build_reach_set(
 
 // Pure S4D1 worker-pool stress & early-exit self-test.
 bool run_s4_daily_pool_selftest(uint32_t num_threads, uint32_t num_batches, uint32_t items_per_batch);
+
+// Phase 2D-1b unit-test entry points for typed PdxRefDatabaseView resolvers & max_id() consumers
+void* s4_daily_test_resolve_galobj(const uint8_t* pool, void* null_obj, uint32_t handle) noexcept;
+void* s4_daily_test_resolve_country(const uint8_t* pool, void* null_obj, uint32_t handle) noexcept;
+void* s4_daily_test_resolve_fleet(const uint8_t* pool, void* null_obj, uint32_t handle) noexcept;
+void* s4_daily_test_resolve_colony(const uint8_t* pool, void* null_obj, uint32_t handle) noexcept;
+uint32_t s4_daily_test_probe_sensor_pass_cap(uintptr_t mock_exe_base, void (__fastcall* dummy_orig)(void*, uint32_t, uint32_t, uint32_t));
 
 // Verify-table & stats accessors
 size_t               get_s4_daily_verify_table(const S4DailyVerifyEntry** out_entries);

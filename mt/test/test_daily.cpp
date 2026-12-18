@@ -118,10 +118,11 @@ struct MockEntityPool {
     uint8_t bytes[0x40];
 
     void init(const MockPoolSlot* slots, uint32_t cap, int32_t max_id) {
+        using Hdr = ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseHeaderLayout;
         std::memset(bytes, 0, sizeof(bytes));
-        *reinterpret_cast<const MockPoolSlot**>(bytes + mts::daily_rva::kPoolSlotsOff) = slots;
-        *reinterpret_cast<uint32_t*>(bytes + mts::daily_rva::kPoolCapOff)              = cap;
-        *reinterpret_cast<int32_t*>(bytes + mts::daily_rva::kPoolMaxIdOff)             = max_id;
+        *reinterpret_cast<const MockPoolSlot**>(bytes + Hdr::kSlotsOffset.bytes()) = slots;
+        *reinterpret_cast<uint32_t*>(bytes + Hdr::kCapacityOffset.bytes())         = cap;
+        *reinterpret_cast<int32_t*>(bytes + Hdr::kMaxIdOffset.bytes())             = max_id;
     }
 };
 
@@ -136,7 +137,8 @@ uint16_t vanilla_sector_astar_ref(
     uint16_t                 max_jumps,
     bool                     allow_unassigned)
 {
-    const int32_t num_sys = *reinterpret_cast<const int32_t*>(env.gal_pool + mts::daily_rva::kPoolMaxIdOff) + 1;
+    using Hdr = ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseHeaderLayout;
+    const int32_t num_sys = *reinterpret_cast<const int32_t*>(env.gal_pool + Hdr::kMaxIdOffset.bytes()) + 1;
     const uint32_t src_h  = *reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(src) + mts::daily_rva::kGalObjHandleOff);
     const uint32_t src_i  = src_h & 0x00FFFFFFu;
     if (static_cast<int32_t>(src_i) >= num_sys) {
@@ -168,8 +170,8 @@ uint16_t vanilla_sector_astar_ref(
     state[src_i]  = 1u;
     pq.push({get_h(src, dst), static_cast<int16_t>(src_i)});
 
-    const uint32_t pool_cap = *reinterpret_cast<const uint32_t*>(env.gal_pool + mts::daily_rva::kPoolCapOff);
-    const auto* slots = *reinterpret_cast<const uint8_t* const*>(env.gal_pool + mts::daily_rva::kPoolSlotsOff);
+    const uint32_t pool_cap = *reinterpret_cast<const uint32_t*>(env.gal_pool + Hdr::kCapacityOffset.bytes());
+    const auto* slots = *reinterpret_cast<const uint8_t* const*>(env.gal_pool + Hdr::kSlotsOffset.bytes());
 
     while (!pq.empty()) {
         const auto [f_top, u_s16] = pq.top();
@@ -1741,10 +1743,11 @@ struct MockP2cDerivedPool {
     uint8_t bytes[0x80]; // >= 0x78 bytes (matching derived CCosmicStorm pool > 0x38 base sizeof)
 
     void init(const MockPoolSlot* slots, uint32_t cap, int32_t max_id) noexcept {
+        using Hdr = ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseHeaderLayout;
         std::memset(bytes, 0, sizeof(bytes));
-        *reinterpret_cast<const MockPoolSlot**>(bytes + mts::daily_rva::kPoolSlotsOff) = slots;
-        *reinterpret_cast<uint32_t*>(bytes + mts::daily_rva::kPoolCapOff)              = cap;
-        *reinterpret_cast<int32_t*>(bytes + mts::daily_rva::kPoolMaxIdOff)             = max_id;
+        *reinterpret_cast<const MockPoolSlot**>(bytes + Hdr::kSlotsOffset.bytes()) = slots;
+        *reinterpret_cast<uint32_t*>(bytes + Hdr::kCapacityOffset.bytes())         = cap;
+        *reinterpret_cast<int32_t*>(bytes + Hdr::kMaxIdOffset.bytes())             = max_id;
         // Populate derived subobject tail (+0x38..+0x7F) to confirm zero interference with 40B header prefix
         for (size_t off = 0x38u; off < sizeof(bytes); off += 4u) {
             *reinterpret_cast<uint32_t*>(bytes + off) = 0xA5A50000u | static_cast<uint32_t>(off);
@@ -2615,6 +2618,93 @@ void test_phase2c_ref_database_view_and_daily_pools() {
           "D5 detour_focus_daily normal PE TLS test executes and passes cleanly after isolated failure-abort self-test");
 }
 
+void test_phase2d_hoisted_sparse_bfs_and_slots_view() {
+    std::printf("[Test 10] Phase 2D-1b Hoisted PdxRefDatabaseSlotsView & Sparse sector_hop_bfs_core...\n");
+
+    // Sparse 64-slot pool with only 4 active stars at sparse slots {3, 19, 41, 61} (max_id == 61 >> 4 active stars!),
+    // interior nullptr holes, an interior null_gal sentinel hole at slot 27, and slot recycling on slot 41!
+    constexpr uint32_t kCountry = 0x02000007u;
+    constexpr uint32_t kSector  = 0x01000001u;
+
+    MockGalObj null_gal{}, s3{}, s19{}, s41_v1{}, s41_v2{}, s61{};
+    null_gal.init(0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu);
+    s3.init(0x01000003u,     kCountry, kSector);
+    s19.init(0x03000013u,    kCountry, 0xFFFFFFFFu); // unassigned sector
+    s41_v1.init(0x05000029u, kCountry, kSector);     // slot 41, gen 5
+    s41_v2.init(0x06000029u, kCountry, kSector);     // slot 41, gen 6 (recycled!)
+    s61.init(0x0800003Du,    kCountry, kSector);     // highest valid slot 61 >> 4 active stars!
+
+    // s3 edges: [hole slot 10, sentinel hole slot 27, s19]
+    MockHyperlane e_s3[3]{};
+    e_s3[0].target_handle = 0x0100000Au; // nullptr hole
+    e_s3[1].target_handle = 0x0100001Bu; // null_gal sentinel hole @ slot 27
+    e_s3[2].target_handle = 0x03000013u; // s19
+    s3.set_edges(e_s3, 3);
+
+    // s19 -> s41 (using gen-5 handle 0x05000029u)
+    MockHyperlane e_s19[1]{};
+    e_s19[0].target_handle = 0x05000029u;
+    s19.set_edges(e_s19, 1);
+
+    // s41 (both v1 and v2) -> s61
+    MockHyperlane e_s41[1]{};
+    e_s41[0].target_handle = 0x0800003Du;
+    s41_v1.set_edges(e_s41, 1);
+    s41_v2.set_edges(e_s41, 1);
+
+    std::vector<MockPoolSlot> slots(64u, MockPoolSlot{0u, nullptr});
+    slots[3].ptr  = s3.bytes;
+    slots[19].ptr = s19.bytes;
+    slots[27].ptr = null_gal.bytes; // interior sentinel hole
+    slots[41].ptr = s41_v1.bytes;
+    slots[61].ptr = s61.bytes;
+
+    MockEntityPool gal_pool{};
+    gal_pool.init(slots.data(), 64u, 61);
+
+    mts::SectorBfsEnv env{};
+    env.gal_pool             = gal_pool.bytes;
+    env.null_gal             = null_gal.bytes;
+    env.hop_values           = nullptr;
+    env.hop_row_offsets      = nullptr;
+    env.hop_row_offsets_size = 0;
+
+    uint16_t err_fast = 0u, err_ref = 0u;
+    uint64_t vis_fast = 0u;
+    const uint16_t d_allow = mts::sector_hop_bfs_core(
+        env, s3.bytes, s61.bytes, &err_fast, kCountry, kSector, 4u, true,
+        nullptr, nullptr, nullptr, nullptr, &vis_fast);
+    const uint16_t d_ref = vanilla_sector_astar_ref(
+        env, s3.bytes, s61.bytes, &err_ref, kCountry, kSector, 4u, true);
+    // Exact visit count: src(s3) + hole(10) + sentinel(27) + s19 + s41 + s61 = 6 visited nodes -> 3 hops!
+    CHECK(d_allow == 3u && d_allow == d_ref && vis_fast == 6u,
+          "Phase 2D-1b D1: hoisted PdxRefDatabaseSlotsView traverses sparse pool (slot 61 >> 4 active stars) with exact 3-hop path & 6 visited nodes");
+
+    // Slot reuse on slot 41 (gen 5 -> gen 6) without updating s19's hyperlane handle 0x05000029u -> must break path (0xFFFF)!
+    slots[41].ptr = s41_v2.bytes;
+    err_fast = err_ref = 0u;
+    const uint16_t d_stale = mts::sector_hop_bfs_core(
+        env, s3.bytes, s61.bytes, &err_fast, kCountry, kSector, 4u, true);
+    const uint16_t d_stale_ref = vanilla_sector_astar_ref(
+        env, s3.bytes, s61.bytes, &err_ref, kCountry, kSector, 4u, true);
+    CHECK(d_stale == 0xFFFFu && d_stale == d_stale_ref && err_fast == 0xFFFFu,
+          "Phase 2D-1b D1: slot 41 reuse (gen 5 -> gen 6) invalidates stale hyperlane handle identically to reference");
+
+    // Update s19's hyperlane to fresh gen-6 handle 0x06000029u -> 3-hop path restored!
+    e_s19[0].target_handle = 0x06000029u;
+    CHECK(mts::sector_hop_bfs_core(env, s3.bytes, s61.bytes, &err_fast, kCountry, kSector, 4u, true) == 3u,
+          "Phase 2D-1b D1: fresh gen-6 handle on recycled slot 41 restores 3-hop path");
+
+    // Empty pool (max_id == -1, cap == 0) rejects src_idx >= 0 immediately with 0xFFFFu and 0 slot dereferences!
+    MockEntityPool empty_pool{};
+    empty_pool.init(nullptr, 0u, -1);
+    env.gal_pool = empty_pool.bytes;
+    err_fast = 0u;
+    CHECK(mts::sector_hop_bfs_core(env, s3.bytes, s61.bytes, &err_fast, kCountry, kSector, 4u, true) == 0xFFFFu &&
+          err_fast == 0xFFFFu,
+          "Phase 2D-1b D1: empty pool (max_id==-1, cap==0) returns 0xFFFF without touching nullptr slots");
+}
+
 } // namespace
 
 int main() {
@@ -2628,6 +2718,7 @@ int main() {
     test_daily_atomic_rollback();
     test_phase2b_pdx_ref_and_d2_queue();
     test_phase2c_ref_database_view_and_daily_pools();
+    test_phase2d_hoisted_sparse_bfs_and_slots_view();
 
     std::printf("\n=== Summary: %d PASS, %d FAIL ===\n", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;

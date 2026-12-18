@@ -20,7 +20,11 @@
 #include <vector>
 #include <windows.h>
 
+#include "win64_v462_9281/layouts.g.h"
+
 namespace {
+
+using V462RefDbHdr = ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseHeaderLayout;
 
 std::atomic<int> g_pass{ 0 };
 std::atomic<int> g_fail{ 0 };
@@ -1078,6 +1082,27 @@ void __fastcall mock_gfx_stop_handle(void*, void*) {}
 void __fastcall mock_u32_remove_range(void*, int32_t, int32_t) {
     g_mock_rem_range_u32_calls.fetch_add(1u, std::memory_order_relaxed);
 }
+void __fastcall mock_mgr_remove_ship_gfx(void* mgr_p, int32_t idx) {
+    auto* mgr = static_cast<uint8_t*>(mgr_p);
+    int32_t& cnt = *reinterpret_cast<int32_t*>(mgr + 0x14u);
+    if (idx >= 0 && idx < cnt) {
+        uint8_t* ships_base = *reinterpret_cast<uint8_t**>(mgr + 0x08u);
+        if (ships_base && idx + 1 < cnt) {
+            std::memmove(
+                ships_base + static_cast<size_t>(idx) * s9d_rva::kShipGraphicsStride,
+                ships_base + static_cast<size_t>(idx + 1) * s9d_rva::kShipGraphicsStride,
+                static_cast<size_t>(cnt - idx - 1) * s9d_rva::kShipGraphicsStride);
+        }
+        --cnt;
+    }
+    int32_t& tr_cnt = *reinterpret_cast<int32_t*>(mgr + 0x2cu);
+    if (idx >= 0 && idx < tr_cnt) {
+        --tr_cnt;
+    }
+}
+void __fastcall mock_noop_2arg(void*, void*) {}
+void __fastcall mock_noop_3arg_f(void*, float, void*) {}
+uint8_t __fastcall mock_order_special_0(void*, void*, void*, void*, float) { return 0u; }
 
 uint8_t g_mock_observer_country[0x40]{};
 uint8_t* __fastcall mock_get_observer_country(void*) { return g_mock_observer_country; }
@@ -1112,12 +1137,32 @@ void test_live_4_detour_battle_simulation() {
     if (!img) return;
 
     // 1. Commit & populate exact 12-byte Stellaris v4.6.2 prologues at all 4 hooked RVAs
+    //    with stack-balanced trailing bytes so fallback trampoline calls unwind cleanly.
     const S9DSys3dRenderVerifyEntry* entries = nullptr;
     const size_t n_ent = get_s9d_sys3d_render_verify_table(&entries);
     for (size_t i = 0; i < n_ent; ++i) {
         commit_page_rwx(img, entries[i].rva, 64u);
-        std::memcpy(img + entries[i].rva, entries[i].expected_bytes, entries[i].len);
-        img[entries[i].rva + 12] = 0xC3;
+        uint8_t* p = img + entries[i].rva;
+        std::memcpy(p, entries[i].expected_bytes, entries[i].len);
+        if (entries[i].expected_bytes[11] == 0x55u) {
+            // Byte 11 is `push rbp` -> balance with `pop rbp; ret`
+            p[12] = 0x5Du;
+            p[13] = 0xC3u;
+        } else if (entries[i].expected_bytes[10] == 0x48u && entries[i].expected_bytes[11] == 0x89u) {
+            // Bytes 10..11 are `48 89` -> complete `mov [rsp+18h], rsi; ret`
+            p[12] = 0x74u;
+            p[13] = 0x24u;
+            p[14] = 0x18u;
+            p[15] = 0xC3u;
+        } else if (entries[i].expected_bytes[11] == 0x48u) {
+            // Byte 11 is `48` -> complete `mov [rax+20h], rsi; ret`
+            p[12] = 0x89u;
+            p[13] = 0x70u;
+            p[14] = 0x20u;
+            p[15] = 0xC3u;
+        } else {
+            p[12] = 0xC3u;
+        }
     }
 
     // 2. Bind internal engine helper thunks inside synthetic image
@@ -1126,14 +1171,20 @@ void test_live_4_detour_battle_simulation() {
         { s9d_rva::kFnRetTrue,                  reinterpret_cast<void*>(&mock_ret_true) },
         { s9d_rva::kFnRetFalse,                 reinterpret_cast<void*>(&mock_ret_false) },
         { s9d_rva::kFnShipGetCoordVt1,          reinterpret_cast<void*>(&mock_ship_get_coord_sub20) },
+        { s9d_rva::kFnShipIsInSystemVt70,       reinterpret_cast<void*>(&mock_ret_false) },
         { s9d_rva::kTrailEffectAssign,          reinterpret_cast<void*>(&mock_trail_assign_0x0151bd80) },
         { s9d_rva::kTrailEffectUpdate,          reinterpret_cast<void*>(&mock_trail_update_0x0151bee0) },
+        { s9d_rva::kMgrRemoveShipGraphicsAt,    reinterpret_cast<void*>(&mock_mgr_remove_ship_gfx) },
         { s9d_rva::kMgrUpdateFleetEffects,      reinterpret_cast<void*>(&mock_mgr_update_fleet_fx) },
         { s9d_rva::kMgrShouldShowShipInSys,     reinterpret_cast<void*>(&mock_mgr_should_show_ship) },
         { s9d_rva::kShieldHitUpdateFx,          reinterpret_cast<void*>(&mock_shield_hit_update_0x0152ac10) },
         { s9d_rva::kShieldHitReleaseFx,         reinterpret_cast<void*>(&mock_shield_hit_release_0x0152a9d0) },
         { s9d_rva::kShieldHitMoveAssign,        reinterpret_cast<void*>(&mock_shield_hit_move_0x010b8010) },
         { s9d_rva::kShieldHitRemoveRange,       reinterpret_cast<void*>(&mock_shield_hit_remove_range_0x010baab0) },
+        { s9d_rva::kShipGraphicsSyncOverride,   reinterpret_cast<void*>(&mock_noop_2arg) },
+        { s9d_rva::kShipGraphicsOrderSpecial,   reinterpret_cast<void*>(&mock_order_special_0) },
+        { s9d_rva::kShipGraphicsDeathKinematic, reinterpret_cast<void*>(&mock_noop_3arg_f) },
+        { s9d_rva::kShipShouldRenderInSys,      reinterpret_cast<void*>(&mock_ret_false) },
         { s9d_rva::kShipGraphicsEnsureEntities, reinterpret_cast<void*>(&mock_ensure_entities) },
         { s9d_rva::kShipGraphicsUpdatePose,     reinterpret_cast<void*>(&mock_update_pose) },
         { s9d_rva::kCalcHullRatioFixed,         reinterpret_cast<void*>(&mock_calc_hull_ratio) },
@@ -1235,9 +1286,10 @@ void test_live_4_detour_battle_simulation() {
     std::vector<uint8_t> gal_slots(256u * 16u, 0u);
     *reinterpret_cast<uint8_t**>(gal_slots.data() + 125u * 16u + 8u) = sys_125.data();
     *reinterpret_cast<uint8_t**>(gal_slots.data() + 77u  * 16u + 8u) = sys_77.data();
-    std::vector<uint8_t> gal_pool(0x30, 0u);
-    *reinterpret_cast<uint8_t**>(gal_pool.data() + s9d_rva::kPoolSlotsOff) = gal_slots.data();
-    *reinterpret_cast<uint32_t*>(gal_pool.data() + s9d_rva::kPoolCapOff)   = 256u;
+    std::vector<uint8_t> gal_pool(0x38, 0u);
+    *reinterpret_cast<uint8_t**>(gal_pool.data() + V462RefDbHdr::kSlotsOffset.bytes())    = gal_slots.data();
+    *reinterpret_cast<uint32_t*>(gal_pool.data() + V462RefDbHdr::kCapacityOffset.bytes()) = 256u;
+    *reinterpret_cast<int32_t*>(gal_pool.data()  + V462RefDbHdr::kMaxIdOffset.bytes())    = 125;
 
     // 2 Fleets: Fleet 1 (combat order 0x1111 -> work-beam skipped!), Fleet 2 (survey order 0x2ee2 -> work-beam called!)
     std::vector<uint8_t> ord_combat(0x40, 0u), ord_survey(0x40, 0u), ord_null(0x40, 0u);
@@ -1276,9 +1328,10 @@ void test_live_4_detour_battle_simulation() {
     std::vector<uint8_t> fleet_slots(16u * 16u, 0u);
     *reinterpret_cast<uint8_t**>(fleet_slots.data() + 1u * 16u + 8u) = fleet_1.data();
     *reinterpret_cast<uint8_t**>(fleet_slots.data() + 2u * 16u + 8u) = fleet_2.data();
-    std::vector<uint8_t> fleet_pool(0x30, 0u);
-    *reinterpret_cast<uint8_t**>(fleet_pool.data() + s9d_rva::kPoolSlotsOff) = fleet_slots.data();
-    *reinterpret_cast<uint32_t*>(fleet_pool.data() + s9d_rva::kPoolCapOff)   = 16u;
+    std::vector<uint8_t> fleet_pool(0x38, 0u);
+    *reinterpret_cast<uint8_t**>(fleet_pool.data() + V462RefDbHdr::kSlotsOffset.bytes())    = fleet_slots.data();
+    *reinterpret_cast<uint32_t*>(fleet_pool.data() + V462RefDbHdr::kCapacityOffset.bytes()) = 16u;
+    *reinterpret_cast<int32_t*>(fleet_pool.data()  + V462RefDbHdr::kMaxIdOffset.bytes())    = 2;
 
     // Ship design & ship_size
     std::vector<uint8_t> ship_size_obj(0x140, 0u), design_sec0(0x20, 0u), design_obj(0x40, 0u);
@@ -1292,7 +1345,13 @@ void test_live_4_detour_battle_simulation() {
     constexpr int32_t kActiveShips = 16;
     std::vector<std::vector<uint8_t>> ships(kTotalShips, std::vector<uint8_t>(0x1340, 0u));
     std::vector<uint8_t> null_ship(0x1340, 0u);
-    *reinterpret_cast<void***>(null_ship.data()) = vt_false_16;
+    *reinterpret_cast<void***>(null_ship.data())          = vt_false_16;
+    *reinterpret_cast<uint32_t*>(null_ship.data() + 0x18u)= 0xFFFFFFFFu;
+    *reinterpret_cast<void***>(null_ship.data() + 0x20u)  = vt_ship_sub20;
+    *reinterpret_cast<void***>(null_ship.data() + 0x40u)  = vt_ship_sub40;
+    *reinterpret_cast<uint8_t**>(null_ship.data() + 0x60u)= null_gal.data();
+    *reinterpret_cast<void***>(null_ship.data() + 0x518u) = vt_ship_sub518;
+    *reinterpret_cast<uint8_t**>(null_ship.data() + 0x520u) = design_obj.data();
 
     std::vector<uint8_t> ship_slots(256u * 16u, 0u);
     std::vector<uint32_t> all_ship_handles(kTotalShips);
@@ -1318,9 +1377,10 @@ void test_live_4_detour_battle_simulation() {
         *reinterpret_cast<uint8_t**>(ship_slots.data() + static_cast<size_t>(i) * 16u + 8u) = s;
     }
 
-    std::vector<uint8_t> ship_pool(0x30, 0u);
-    *reinterpret_cast<uint8_t**>(ship_pool.data() + s9d_rva::kPoolSlotsOff) = ship_slots.data();
-    *reinterpret_cast<uint32_t*>(ship_pool.data() + s9d_rva::kPoolCapOff)   = 256u;
+    std::vector<uint8_t> ship_pool(0x38, 0u);
+    *reinterpret_cast<uint8_t**>(ship_pool.data() + V462RefDbHdr::kSlotsOffset.bytes())    = ship_slots.data();
+    *reinterpret_cast<uint32_t*>(ship_pool.data() + V462RefDbHdr::kCapacityOffset.bytes()) = 256u;
+    *reinterpret_cast<int32_t*>(ship_pool.data()  + V462RefDbHdr::kMaxIdOffset.bytes())    = 199;
 
     // Active CShipGraphics[16] + CTrailEffect[16] + DyingTrails[8] + Timestamps[6]
     std::vector<uint8_t> dummy_pdx_entity(0x180, 0u);
@@ -1439,6 +1499,80 @@ void test_live_4_detour_battle_simulation() {
           st.dying_trails_copies_saved == 4u &&
           st.sub_fx_noop_skips >= 60u,
           "Telemetry recorded 200 prefiltered galaxy ships, 4 saved 3.6KB copies, and 60+ elided sub-fx calls");
+
+    // 8. Phase 2D-1b Sparse Slot-Table Prefetch & Slot Reuse Verification on hk_ShipGraphicsMgrUpdate / S9D3:
+    //    Build a 512-slot sparse ship pool with only 3 active ships at high slots {19, 211, 487} (>> 3 active ships!),
+    //    interior nullptr holes, null_ship sentinel hole @ slot 90, and 20 m_AllShips handles (exercising i + 12 slot prefetch!),
+    //    plus slot reuse invalidation & empty-pool (cap == 0, max_id == -1) safety!
+    {
+        std::vector<uint8_t> sp_slots(512u * 16u, 0u);
+        *reinterpret_cast<uint8_t**>(sp_slots.data() + 90u  * 16u + 8u) = null_ship.data(); // interior sentinel hole
+        *reinterpret_cast<uint8_t**>(sp_slots.data() + 19u  * 16u + 8u) = ships[0].data();
+        *reinterpret_cast<uint8_t**>(sp_slots.data() + 211u * 16u + 8u) = ships[1].data();
+        *reinterpret_cast<uint8_t**>(sp_slots.data() + 487u * 16u + 8u) = ships[2].data();
+
+        *reinterpret_cast<uint32_t*>(ships[0].data() + 0x18u) = 0x05000013u; // slot 19, gen 5
+        *reinterpret_cast<uint32_t*>(ships[1].data() + 0x18u) = 0x060000D3u; // slot 211, gen 6
+        *reinterpret_cast<uint32_t*>(ships[2].data() + 0x18u) = 0x070001E7u; // slot 487, gen 7
+
+        std::vector<uint32_t> sp_all_ships = {
+            0x01000003u, 0x0100005Au /* sentinel 90 */, 0x05000013u /* slot 19 */, 0x01000080u,
+            0x010000A0u, 0x060000D3u /* slot 211 */,    0x010000FEu, 0x01000120u,
+            0x01000140u, 0x01000160u, 0x01000180u,      0x010001A0u,
+            0x010001C0u, 0x010001D0u, 0x070001E7u /* slot 487 @ i=14 -> prefetched at i=2! */, 0x01000999u /* OOB >= 512 */,
+            0x020001E7u /* stale gen for slot 487! */,  0xFFFFFFFFu, 0x01000010u, 0x01000020u
+        };
+
+        *reinterpret_cast<uint8_t**>(ship_pool.data() + V462RefDbHdr::kSlotsOffset.bytes())    = sp_slots.data();
+        *reinterpret_cast<uint32_t*>(ship_pool.data() + V462RefDbHdr::kCapacityOffset.bytes()) = 512u;
+        *reinterpret_cast<int32_t*>(ship_pool.data()  + V462RefDbHdr::kMaxIdOffset.bytes())    = 487;
+        *reinterpret_cast<uint32_t**>(fake_gs.data() + s9d_rva::kGameStateAllShipsDataOff) = sp_all_ships.data();
+        *reinterpret_cast<int32_t*>(fake_gs.data()   + s9d_rva::kGameStateAllShipsSizeOff) = static_cast<int32_t>(sp_all_ships.size());
+        *reinterpret_cast<int32_t*>(mgr.data()  + 0x14u) = 3; // 3 active CShipGraphics slots
+
+        // Restore active_ship_gfx[0] entity_slots binding after Test 7's fn_destroy_entry zeroed it!
+        *reinterpret_cast<uintptr_t*>(active_ship_gfx.data())        = reinterpret_cast<uintptr_t>(img + s9d_rva::kVtableShipGraphics);
+        *reinterpret_cast<int32_t*>(active_ship_gfx.data() + 0x38u)  = 0;
+        *reinterpret_cast<uint8_t**>(active_ship_gfx.data() + 0x48u) = entity_slots.data();
+        *reinterpret_cast<int32_t*>(active_ship_gfx.data() + 0x54u)  = 1;
+        *reinterpret_cast<uint32_t*>(active_ship_gfx.data() + 0u * s9d_rva::kShipGraphicsStride + 0x1cu) = 0x05000013u;
+        *reinterpret_cast<uint32_t*>(active_ship_gfx.data() + 1u * s9d_rva::kShipGraphicsStride + 0x1cu) = 0x060000D3u;
+        *reinterpret_cast<uint32_t*>(active_ship_gfx.data() + 2u * s9d_rva::kShipGraphicsStride + 0x1cu) = 0x070001E7u;
+
+        // Bump subtick so subtick dedup allows fresh frame update
+        *reinterpret_cast<uint32_t*>(fake_gs.data() + s9d_rva::kGameStateSubTickOff) = 77u;
+        const uint64_t pose_before = g_mock_pose_calls.load();
+        const uint64_t pre_before  = get_s9d_sys3d_render_stats().galaxy_ships_prefiltered;
+        fn_mgr_entry(mgr.data(), 0.016f, 0.016f, view_ctx_obj);
+        check(g_mock_pose_calls.load() == pose_before + 3u &&
+              get_s9d_sys3d_render_stats().galaxy_ships_prefiltered == pre_before + sp_all_ships.size(),
+              "Phase 2D-1b S9D1: hoisted PdxRefDatabaseSlotsView prefetches & resolves sparse ships @ {19, 211, 487} while skipping holes/sentinel/OOB/stale handles");
+
+        // Slot reuse on slot 487 (gen 7 -> gen 8): active_ship_gfx[2] still holds stale 0x070001E7u!
+        // Mark active_ship_gfx[2] as death-fading (so alive==0 skips fn_mgr_remove_ship_gfx) and run fn_mgr_entry:
+        // ONLY ships 0 & 1 (+2 pose updates, NOT +3!) update pose because stale 0x070001E7u resolves to invalid null_ship!
+        uint8_t* const sg2 = active_ship_gfx.data() + 2u * s9d_rva::kShipGraphicsStride;
+        sg2[0x21u] = 1u;
+        *reinterpret_cast<float*>(sg2 + 0x234u) = 1.0f;
+        *reinterpret_cast<float*>(sg2 + 0x238u) = 0.1f;
+        *reinterpret_cast<uint32_t*>(ships[2].data() + 0x18u) = 0x080001E7u;
+        *reinterpret_cast<uint32_t*>(fake_gs.data() + s9d_rva::kGameStateSubTickOff) = 78u;
+        const uint64_t pose_before_stale = g_mock_pose_calls.load();
+        fn_mgr_entry(mgr.data(), 0.016f, 0.016f, view_ctx_obj);
+        check(g_mock_pose_calls.load() == pose_before_stale + 2u,
+              "Phase 2D-1b S9D1/S9D2: CShip slot 487 reuse invalidates stale 0x070001E7u handle cleanly (only 2/3 live ships updated)");
+
+        // Empty pool (cap == 0, max_id == -1, slots == nullptr): 0 crashes, all 20 handles safely prefiltered!
+        *reinterpret_cast<uint8_t**>(ship_pool.data() + V462RefDbHdr::kSlotsOffset.bytes())    = nullptr;
+        *reinterpret_cast<uint32_t*>(ship_pool.data() + V462RefDbHdr::kCapacityOffset.bytes()) = 0u;
+        *reinterpret_cast<int32_t*>(ship_pool.data()  + V462RefDbHdr::kMaxIdOffset.bytes())    = -1;
+        *reinterpret_cast<int32_t*>(mgr.data() + 0x14u) = 0;
+        *reinterpret_cast<uint32_t*>(fake_gs.data() + s9d_rva::kGameStateSubTickOff) = 79u;
+        const uint64_t pre_before_empty = get_s9d_sys3d_render_stats().galaxy_ships_prefiltered;
+        fn_mgr_entry(mgr.data(), 0.016f, 0.016f, view_ctx_obj);
+        check(get_s9d_sys3d_render_stats().galaxy_ships_prefiltered == pre_before_empty + sp_all_ships.size(),
+              "Phase 2D-1b S9D1: empty CShip pool (cap==0, max_id==-1) safely prefilters all handles without dereferencing nullptr slots");
+    }
 
     shutdown_s9d_sys3d_render(false);
     mts_uninstall_all_detours();

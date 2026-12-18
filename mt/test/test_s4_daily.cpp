@@ -15,7 +15,11 @@
 #include <random>
 #include <vector>
 
+#include "win64_v462_9281/layouts.g.h"
+
 namespace {
+
+using V462RefDbHdr = ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseHeaderLayout;
 
 int g_pass = 0;
 int g_fail = 0;
@@ -278,9 +282,9 @@ void test_s4d5_sector_reach_bfs() {
     const uint8_t* slots_ptr = slots.data();
     const uint32_t pool_cap  = static_cast<uint32_t>(kNumSys);
     const int32_t  max_id    = kNumSys - 1;
-    std::memcpy(pool + mts::s4_daily_rva::kPoolSlotsOff, &slots_ptr, 8u);
-    std::memcpy(pool + mts::s4_daily_rva::kPoolCapOff, &pool_cap, 4u);
-    std::memcpy(pool + mts::s4_daily_rva::kPoolMaxIdOff, &max_id, 4u);
+    std::memcpy(pool + V462RefDbHdr::kSlotsOffset.bytes(), &slots_ptr, 8u);
+    std::memcpy(pool + V462RefDbHdr::kCapacityOffset.bytes(), &pool_cap, 4u);
+    std::memcpy(pool + V462RefDbHdr::kMaxIdOffset.bytes(), &max_id, 4u);
 
     mts::S4SectorEnv env{ pool, null_obj.raw };
     std::vector<uint32_t> reach(kNumSys, 0u);
@@ -468,6 +472,124 @@ void test_pe64_signatures() {
     CHECK(std::strstr(jbuf, "\"enabled\": false") != nullptr);
 }
 
+void __fastcall dummy_s4d_sensor_wrap(void*, uint32_t, uint32_t, uint32_t) {}
+
+void test_phase2d_sparse_pools_and_hoisted_sector_bfs() {
+    std::printf("[Test 7] Phase 2D-1b sparse s4_sector_build_reach_set & typed pool resolvers...\n");
+
+    struct Edge32 { uint8_t pad0[8]{}; uint32_t target = 0; uint8_t pad1[20]{}; };
+    struct GalRaw {
+        alignas(16) uint8_t raw[0x1600]{};
+        void init(uint32_t h, uint32_t owner, uint32_t sec, const Edge32* edges, int32_t cnt) {
+            std::memset(raw, 0, sizeof(raw));
+            std::memcpy(raw + mts::s4_daily_rva::kGalObjHandleOff, &h, 4u);
+            std::memcpy(raw + mts::s4_daily_rva::kGalObjOwnerHandleOff, &owner, 4u);
+            std::memcpy(raw + mts::s4_daily_rva::kGalObjSectorOff, &sec, 4u);
+            std::memcpy(raw + mts::s4_daily_rva::kGalObjHyperlanesDataOff, &edges, 8u);
+            std::memcpy(raw + mts::s4_daily_rva::kGalObjHyperlanesCountOff, &cnt, 4u);
+        }
+    };
+    struct Slot16 { uint64_t meta = 0; void* ptr = nullptr; };
+    struct SparsePool {
+        uint8_t hdr[0x40]{};
+        std::vector<Slot16> slots;
+        void init(uint32_t cap, int32_t max_id) {
+            std::memset(hdr, 0, sizeof(hdr));
+            slots.assign(cap, Slot16{});
+            Slot16* sp = cap ? slots.data() : nullptr;
+            std::memcpy(hdr + V462RefDbHdr::kSlotsOffset.bytes(), &sp, 8u);
+            std::memcpy(hdr + V462RefDbHdr::kCapacityOffset.bytes(), &cap, 4u);
+            std::memcpy(hdr + V462RefDbHdr::kMaxIdOffset.bytes(), &max_id, 4u);
+        }
+        void put(uint32_t idx, void* obj) { slots[idx].ptr = obj; }
+    };
+
+    // 1. Hoisted sparse BFS (4 active stars @ slots {4, 29, 53, 87}, max_id == 87 >> 4 active stars!)
+    constexpr uint32_t kOwner = 0x02000003u;
+    constexpr uint32_t kSec   = 0x01000009u;
+    GalRaw null_gal{}, s4{}, s29_v1{}, s29_v2{}, s53{}, s87{};
+    null_gal.init(0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, nullptr, 0);
+
+    Edge32 e4[3]{}, e29[1]{}, e53[1]{};
+    e4[0].target  = 0x0100000Cu; // nullptr hole @ slot 12
+    e4[1].target  = 0x01000014u; // null_gal sentinel hole @ slot 20
+    e4[2].target  = 0x0300001Du; // s29_v1 @ slot 29, gen 3
+    e29[0].target = 0x04000035u; // s53 @ slot 53, gen 4
+    e53[0].target = 0x07000057u; // s87 @ slot 87, gen 7
+
+    s4.init(0x01000004u,     kOwner, kSec,        e4,  3);
+    s29_v1.init(0x0300001Du, kOwner, 0xFFFFFFFFu, e29, 1);
+    s29_v2.init(0x0900001Du, kOwner, 0xFFFFFFFFu, e29, 1); // recycled gen 9!
+    s53.init(0x04000035u,    kOwner, kSec,        e53, 1);
+    s87.init(0x07000057u,    kOwner, kSec,        nullptr, 0);
+
+    SparsePool gal_pool{};
+    gal_pool.init(128u, 87);
+    gal_pool.put(4u,  s4.raw);
+    gal_pool.put(20u, null_gal.raw);
+    gal_pool.put(29u, s29_v1.raw);
+    gal_pool.put(53u, s53.raw);
+    gal_pool.put(87u, s87.raw);
+
+    std::vector<uint32_t> reach(88u, 0u);
+    mts::S4SectorEnv env{ gal_pool.hdr, null_gal.raw };
+    const size_t cnt1 = mts::s4_sector_build_reach_set(env, s4.raw, kOwner, kSec, 4u, reach.data(), 88, 11u);
+    CHECK(cnt1 == 4u && reach[4] == 11u && reach[29] == 11u && reach[53] == 11u && reach[87] == 11u &&
+          reach[12] == 0u && reach[20] == 0u);
+
+    // Slot reuse on slot 29 (gen 3 -> gen 9) breaks stale edge 0x0300001Du -> only capital s4 reached (cnt == 1)!
+    gal_pool.put(29u, s29_v2.raw);
+    const size_t cnt_stale = mts::s4_sector_build_reach_set(env, s4.raw, kOwner, kSec, 4u, reach.data(), 88, 12u);
+    CHECK(cnt_stale == 1u && reach[4] == 12u && reach[29] != 12u && reach[87] != 12u);
+
+    // Empty pool (num_sys = max_id + 1 = 0 <= 0) returns 0 cleanly
+    SparsePool empty_pool{};
+    empty_pool.init(0u, -1);
+    mts::S4SectorEnv empty_env{ empty_pool.hdr, null_gal.raw };
+    CHECK(mts::s4_sector_build_reach_set(empty_env, s4.raw, kOwner, kSec, 4u, reach.data(), 0, 13u) == 0u);
+
+    // 2. Typed resolvers for CGalacticObject (+0x08), CCountry (+0x20), CFleet (+0x30), CColony (+0x10)
+    CHECK(mts::s4_daily_test_resolve_galobj(gal_pool.hdr, null_gal.raw, 0x07000057u) == s87.raw);
+    CHECK(mts::s4_daily_test_resolve_galobj(gal_pool.hdr, null_gal.raw, 0x0300001Du) == null_gal.raw);
+
+    alignas(16) uint8_t null_c[64]{}, c_31[64]{}, null_f[64]{}, f_45[64]{}, null_col[32]{}, col_59[32]{};
+    *reinterpret_cast<uint32_t*>(null_c   + mts::s4_daily_rva::kCountryHandleOff) = 0xFFFFFFFFu;
+    *reinterpret_cast<uint32_t*>(c_31     + mts::s4_daily_rva::kCountryHandleOff) = 0x0200001Fu;
+    *reinterpret_cast<uint32_t*>(null_f   + 0x30u) = 0xFFFFFFFFu;
+    *reinterpret_cast<uint32_t*>(f_45     + 0x30u) = 0x0300002Du;
+    *reinterpret_cast<uint32_t*>(null_col + 0x10u) = 0xFFFFFFFFu;
+    *reinterpret_cast<uint32_t*>(col_59   + 0x10u) = 0x0400003Bu;
+
+    SparsePool c_pool{}, f_pool{}, col_pool{};
+    c_pool.init(64u, 31);   c_pool.put(31u, c_31);
+    f_pool.init(64u, 45);   f_pool.put(45u, f_45);
+    col_pool.init(64u, 59); col_pool.put(59u, col_59);
+
+    CHECK(mts::s4_daily_test_resolve_country(c_pool.hdr, null_c, 0x0200001Fu) == c_31);
+    CHECK(mts::s4_daily_test_resolve_country(c_pool.hdr, null_c, 0x0500001Fu) == null_c);
+    CHECK(mts::s4_daily_test_resolve_fleet(f_pool.hdr, null_f, 0x0300002Du) == f_45);
+    CHECK(mts::s4_daily_test_resolve_fleet(f_pool.hdr, null_f, 0x0600002Du) == null_f);
+    CHECK(mts::s4_daily_test_resolve_colony(col_pool.hdr, null_col, 0x0400003Bu) == col_59);
+    CHECK(mts::s4_daily_test_resolve_colony(col_pool.hdr, null_col, 0x0700003Bu) == null_col);
+
+    // 3. detour_sensor_pass_wrapper signed max_id() check (-1 -> 0 cap; 87 -> 88 cap)
+    constexpr size_t kMockPeSpan = 0x03500000u;
+    uint8_t* mock_pe = static_cast<uint8_t*>(VirtualAlloc(nullptr, kMockPeSpan, MEM_RESERVE, PAGE_NOACCESS));
+    CHECK(mock_pe != nullptr);
+    if (mock_pe) {
+        const uintptr_t page = (reinterpret_cast<uintptr_t>(mock_pe) + mts::s4_daily_rva::kGalObjPoolPtr) & ~uintptr_t{0xFFFu};
+        const bool ok_pg = VirtualAlloc(reinterpret_cast<void*>(page), 0x2000u, MEM_COMMIT, PAGE_READWRITE) != nullptr;
+        CHECK(ok_pg);
+        if (ok_pg) {
+            *reinterpret_cast<void**>(mock_pe + mts::s4_daily_rva::kGalObjPoolPtr) = empty_pool.hdr;
+            CHECK(mts::s4_daily_test_probe_sensor_pass_cap(reinterpret_cast<uintptr_t>(mock_pe), &dummy_s4d_sensor_wrap) == 0u);
+            *reinterpret_cast<void**>(mock_pe + mts::s4_daily_rva::kGalObjPoolPtr) = gal_pool.hdr;
+            CHECK(mts::s4_daily_test_probe_sensor_pass_cap(reinterpret_cast<uintptr_t>(mock_pe), &dummy_s4d_sensor_wrap) == 88u);
+        }
+        VirtualFree(mock_pe, 0, MEM_RELEASE);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -478,6 +600,7 @@ int main() {
     test_s4d6_multi_mod_and_fixed_mul();
     test_s4d1_worker_pool();
     test_pe64_signatures();
+    test_phase2d_sparse_pools_and_hoisted_sector_bfs();
 
     std::printf("\n=== test_s4_daily Summary: %d PASS, %d FAIL ===\n", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;

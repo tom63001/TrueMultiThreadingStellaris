@@ -38,10 +38,14 @@
       "consumers": [
         "opt_daily",
         "opt_s4_ai",
+        "opt_s4_daily",
         "opt_s5_daily",
         "opt_s7_interior",
+        "opt_s7m_border",
         "opt_s8b_fleet_serial",
-        "opt_s9a_phase4_fleet"
+        "opt_s8d_storm_vis",
+        "opt_s9a_phase4_fleet",
+        "opt_s9d_sys3d_render"
       ],
       "consumer_contracts": {
         "opt_daily": {
@@ -50,6 +54,9 @@
           ],
           "functions": {
             "resolve_galobj_pool_obj": [
+              "handle"
+            ],
+            "sector_hop_bfs_core": [
               "handle"
             ]
           }
@@ -60,6 +67,19 @@
           ],
           "functions": {
             "resolve_galobj_pool_obj": [
+              "handle"
+            ]
+          }
+        },
+        "opt_s4_daily": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_galobj_pool_obj": [
+              "handle"
+            ],
+            "s4_sector_build_reach_set": [
               "handle"
             ]
           }
@@ -84,12 +104,38 @@
             ]
           }
         },
+        "opt_s7m_border": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "lookup_galobj_pool_entity": [
+              "handle"
+            ],
+            "extract_base_graph_locked": [
+              "handle"
+            ]
+          }
+        },
         "opt_s8b_fleet_serial": {
           "required_fields": [
             "handle"
           ],
           "functions": {
             "resolve_galobj_pool_obj": [
+              "handle"
+            ]
+          }
+        },
+        "opt_s8d_storm_vis": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_galobj_pool_entity": [
+              "handle"
+            ],
+            "get_or_build_base_graph": [
               "handle"
             ]
           }
@@ -103,17 +149,23 @@
               "handle"
             ]
           }
+        },
+        "opt_s9d_sys3d_render": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_galobj_pool_entity": [
+              "handle"
+            ]
+          }
         }
       },
       "candidate_consumers": [
         "opt_ai",
         "opt_distmatrix",
         "opt_micro",
-        "opt_s4_daily",
-        "opt_s4_micro",
-        "opt_s7m_border",
-        "opt_s8d_storm_vis",
-        "opt_s9d_sys3d_render"
+        "opt_s4_micro"
       ]
     },
     {
@@ -157,7 +209,8 @@
         "opt_daily",
         "opt_s5_daily",
         "opt_s8b_fleet_serial",
-        "opt_s9a_phase4_fleet"
+        "opt_s9a_phase4_fleet",
+        "opt_s9d_sys3d_render"
       ],
       "consumer_contracts": {
         "opt_daily": {
@@ -199,14 +252,26 @@
               "handle"
             ]
           }
+        },
+        "opt_s9d_sys3d_render": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_ship_pool_entity": [
+              "handle"
+            ],
+            "hk_ShipGraphicsMgrUpdate": [
+              "handle"
+            ]
+          }
         }
       },
       "candidate_consumers": [
         "opt_micro",
         "opt_s4_micro",
         "opt_s9b_weapon_target",
-        "opt_s9c_ship_dmgmath",
-        "opt_s9d_sys3d_render"
+        "opt_s9c_ship_dmgmath"
       ]
     },
     {
@@ -243,12 +308,24 @@
       ],
       "consumers": [
         "opt_daily",
+        "opt_s4_daily",
         "opt_s5_daily",
         "opt_s8b_fleet_serial",
-        "opt_s9a_phase4_fleet"
+        "opt_s9a_phase4_fleet",
+        "opt_s9d_sys3d_render"
       ],
       "consumer_contracts": {
         "opt_daily": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_fleet_pool_obj": [
+              "handle"
+            ]
+          }
+        },
+        "opt_s4_daily": {
           "required_fields": [
             "handle"
           ],
@@ -287,14 +364,22 @@
               "handle"
             ]
           }
+        },
+        "opt_s9d_sys3d_render": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_fleet_pool_entity": [
+              "handle"
+            ]
+          }
         }
       },
       "candidate_consumers": [
         "opt_micro",
-        "opt_s4_daily",
         "opt_s4_micro",
-        "opt_s9b_weapon_target",
-        "opt_s9d_sys3d_render"
+        "opt_s9b_weapon_target"
       ]
     },
     {
@@ -337,11 +422,13 @@
       "consumers": [
         "opt_daily",
         "opt_s4_ai",
+        "opt_s4_daily",
         "opt_s5_daily",
         "opt_s7_interior",
         "opt_s7m_colony",
         "opt_s8b_fleet_serial",
-        "opt_s8c_pop_daily"
+        "opt_s8c_pop_daily",
+        "opt_s8d_storm_vis"
       ],
       "consumer_contracts": {
         "opt_daily": {
@@ -365,6 +452,16 @@
           }
         },
         "opt_s4_ai": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_country_pool_obj": [
+              "handle"
+            ]
+          }
+        },
+        "opt_s4_daily": {
           "required_fields": [
             "handle"
           ],
@@ -413,17 +510,75 @@
               "handle"
             ]
           }
+        },
+        "opt_s8d_storm_vis": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_country_pool_entity": [
+              "handle"
+            ]
+          }
         }
       },
       "candidate_consumers": [
         "opt_ai",
         "opt_micro",
-        "opt_s4_daily",
         "opt_s4_micro",
         "opt_s7m_army",
-        "opt_s7m_border",
-        "opt_s8d_storm_vis"
+        "opt_s7m_border"
       ]
+    },
+    {
+      "semantic_id": "stellaris.CStarbase",
+      "cpp_name": "CStarbase",
+      "status": "verified",
+      "min_readable_size": 12,
+      "alignment": 8,
+      "fields": [
+        {
+          "name": "handle",
+          "semantic_id": "stellaris.CStarbase.handle",
+          "offset": 8,
+          "type": "uint32",
+          "access": "read"
+        }
+      ],
+      "provenance": {
+        "method": "static_disassembly_and_unit_parity",
+        "verified_against_target": "win64_v462_9281",
+        "summary": "Verified 32-bit TPdxReferenceObject<CStarbase> self-handle at +0x08 (8) against true CStarbase pool 0x0335a1f8 (CGalaxyManager+0x0f18, serialized under token 0x3e0b 'starbase_mgr' -> 0x00a765b4 token 0x3b06 'starbases'; entity WriteMembers 0x008b16b0 writes 'level', 'shipyard_build_queue', 'station', 'orbitals'; sizeof 0x14f8 at 0x001e990d) and sentinel 0x03358fd8 across CCountry::CalcStarbaseAndStationUsage (0x0081f770) and event-target starbase resolvers."
+      },
+      "evidence": [
+        {
+          "rva": "0x0081f860",
+          "symbol": "CCountry::CalcStarbaseAndStationUsage system starbases loop (pool 0x0335a1f8)",
+          "detail": "0x0081f860 mov rbx,[0x0335a1f8]; 0x0081f875 cmp eax,[rbx+0x20]; 0x0081f881 mov rbx,[rbx+rax*8+8]; 0x0081f88b cmp dword ptr [rbx+8],ecx; 0x0081f890 mov rbx,[0x03358fd8]; 0x0081f89a call 0x008b4490 (CStarbase::GetOwner)"
+        },
+        {
+          "rva": "0x004280b8",
+          "symbol": "CStarbase handle resolvers & starbase_mgr persistence (pool 0x0335a1f8)",
+          "detail": "0x004280e2 mov rax,[rax+rcx*8+8]; 0x004280ec cmp dword ptr [rax+8],r8d; 0x0042814c cmp dword ptr [rax+8],edx; 0x002e32ae -> 0x00a765b4 serializes [mgr+0x0f18] (0x002dff70 -> 0x0335a1f8) as 'starbase_mgr' -> 'starbases'"
+        }
+      ],
+      "consumers": [
+        "opt_s8d_storm_vis"
+      ],
+      "consumer_contracts": {
+        "opt_s8d_storm_vis": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_starbase_pool_entity": [
+              "handle"
+            ]
+          }
+        }
+      },
+      "candidate_consumers": [],
+      "exclusions_note": "opt_s8d_storm_vis.h historically aliased pool 0x0335a1f8 / sentinel 0x03358fd8 as kMegaPoolPtr / kNullMegaPtr."
     },
     {
       "semantic_id": "stellaris.CCosmicStorm",
@@ -584,9 +739,11 @@
         }
       ],
       "consumers": [
+        "opt_s4_daily",
         "opt_s7m_colony",
         "opt_s7m_species_ethic",
-        "opt_s8c_pop_daily"
+        "opt_s8c_pop_daily",
+        "opt_s8d_storm_vis"
       ],
       "consumer_contracts": {
         "opt_s7m_colony": {
@@ -595,6 +752,16 @@
           ],
           "functions": {
             "resolve_colony_pool_entity": [
+              "handle"
+            ]
+          }
+        },
+        "opt_s4_daily": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_colony_pool_obj": [
               "handle"
             ]
           }
@@ -618,12 +785,19 @@
               "handle"
             ]
           }
+        },
+        "opt_s8d_storm_vis": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_colony_pool_entity": [
+              "handle"
+            ]
+          }
         }
       },
-      "candidate_consumers": [
-        "opt_s4_daily",
-        "opt_s8d_storm_vis"
-      ],
+      "candidate_consumers": [],
       "exclusions_note": "opt_s4_daily, opt_s7m_species_ethic, and opt_s8d_storm_vis reference pool 0x0335a388 / sentinel 0x03359b88 under the historical alias kPlanetPoolPtr / kNullPlanetPtr."
     },
     {
@@ -665,7 +839,8 @@
       ],
       "consumers": [
         "opt_s7m_colony",
-        "opt_s7m_species_ethic"
+        "opt_s7m_species_ethic",
+        "opt_s8d_storm_vis"
       ],
       "consumer_contracts": {
         "opt_s7m_colony": {
@@ -687,13 +862,22 @@
               "handle"
             ]
           }
+        },
+        "opt_s8d_storm_vis": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_pop_group_pool_entity": [
+              "handle"
+            ]
+          }
         }
       },
       "candidate_consumers": [
         "opt_s7m_army",
         "opt_s8a_popmod_lazy",
-        "opt_s8c_pop_daily",
-        "opt_s8d_storm_vis"
+        "opt_s8c_pop_daily"
       ]
     },
     {
@@ -730,7 +914,9 @@
       ],
       "consumers": [
         "opt_s4_ai",
-        "opt_s7_interior"
+        "opt_s7_interior",
+        "opt_s7m_border",
+        "opt_s8d_storm_vis"
       ],
       "consumer_contracts": {
         "opt_s4_ai": {
@@ -752,12 +938,30 @@
               "handle"
             ]
           }
+        },
+        "opt_s7m_border": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "lookup_bypass_pool_entity": [
+              "handle"
+            ]
+          }
+        },
+        "opt_s8d_storm_vis": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_bypass_pool_entity": [
+              "handle"
+            ]
+          }
         }
       },
       "candidate_consumers": [
-        "opt_ai",
-        "opt_s7m_border",
-        "opt_s8d_storm_vis"
+        "opt_ai"
       ]
     },
     {
@@ -793,7 +997,8 @@
         }
       ],
       "consumers": [
-        "opt_s4_ai"
+        "opt_s4_ai",
+        "opt_s8d_storm_vis"
       ],
       "consumer_contracts": {
         "opt_s4_ai": {
@@ -805,11 +1010,19 @@
               "handle"
             ]
           }
+        },
+        "opt_s8d_storm_vis": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_megastructure_pool_entity": [
+              "handle"
+            ]
+          }
         }
       },
-      "candidate_consumers": [
-        "opt_s8d_storm_vis"
-      ],
+      "candidate_consumers": [],
       "exclusions_note": "opt_s8d_storm_vis.h historically aliased pool 0x0335a1f0 / sentinel 0x03358f30 as kStationPoolPtr / kNullStationPtr."
     },
     {
@@ -994,7 +1207,8 @@
         }
       ],
       "consumers": [
-        "opt_s7m_species_ethic"
+        "opt_s7m_species_ethic",
+        "opt_s8d_storm_vis"
       ],
       "consumer_contracts": {
         "opt_s7m_species_ethic": {
@@ -1006,11 +1220,20 @@
               "handle"
             ]
           }
+        },
+        "opt_s8d_storm_vis": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_species_pool_entity": [
+              "handle"
+            ]
+          }
         }
       },
       "candidate_consumers": [
-        "opt_s7m_army",
-        "opt_s8d_storm_vis"
+        "opt_s7m_army"
       ]
     },
     {
