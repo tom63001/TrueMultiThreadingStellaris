@@ -553,17 +553,55 @@ void invoke_opt_s4_m4_for_test(void* a1, void* a2) noexcept;
 
 namespace {
 
-struct S4HdrAccessEvent {
-    char     op;
-    uint32_t offset;
+enum class S4TraceRegion : uint8_t {
+    kShipArrHdr   = 0, // kStaticShipPtrArr [0x00..0x18)
+    kShipDstBuf   = 1, // S4 M3 guarded destination CShip* element buffer
+    kRngCounter   = 2, // kRngCounterGlobal (4B @ 0x033660d8)
+    kRngShadow    = 3, // kRngCounterShadowGlobal (4B @ 0x0339af80)
+    kDbgTrackerCb = 4, // fn_get_dbg_tracker() callback invocation
 };
 
-static DWORD                        g_s4_trace_tid     = 0;
-static uintptr_t                    g_s4_hdr_page_base = 0;
-static uintptr_t                    g_s4_hdr_rva_base  = 0;
-static bool                         g_s4_trace_active  = false;
-static bool                         g_s4_rearm_guard   = false;
-static std::vector<S4HdrAccessEvent> g_s4_hdr_trace;
+struct S4TraceEvent {
+    S4TraceRegion region;
+    char          op;
+    uint32_t      offset;
+
+    bool operator==(const S4TraceEvent& rhs) const noexcept {
+        return region == rhs.region && op == rhs.op && offset == rhs.offset;
+    }
+};
+
+static constexpr size_t             kMaxS4GuardedPages     = 8u;
+static DWORD                        g_s4_trace_tid         = 0;
+static uintptr_t                    g_s4_hdr_page_base     = 0;
+static uintptr_t                    g_s4_hdr_rva_base      = 0;
+static uintptr_t                    g_s4_rng_cnt_addr      = 0;
+static uintptr_t                    g_s4_rng_shd_addr      = 0;
+static uintptr_t                    g_s4_dst_buf_base      = 0;
+static size_t                       g_s4_dst_buf_len       = 0;
+static uintptr_t                    g_s4_guarded_pages[kMaxS4GuardedPages] = {};
+static size_t                       g_s4_num_guarded_pages = 0;
+static bool                         g_s4_guard_rng         = false;
+static bool                         g_s4_record_tracker_cb = false;
+static bool                         g_s4_trace_active      = false;
+static bool                         g_s4_rearm_guard       = false;
+static std::vector<S4TraceEvent>    g_s4_hdr_trace;
+
+static void s4_register_guarded_page(uintptr_t page_base) noexcept {
+    for (size_t i = 0; i < g_s4_num_guarded_pages; ++i) {
+        if (g_s4_guarded_pages[i] == page_base) return;
+    }
+    if (g_s4_num_guarded_pages < kMaxS4GuardedPages) {
+        g_s4_guarded_pages[g_s4_num_guarded_pages++] = page_base;
+    }
+}
+
+static bool s4_is_guarded_page(uintptr_t page_base) noexcept {
+    for (size_t i = 0; i < g_s4_num_guarded_pages; ++i) {
+        if (g_s4_guarded_pages[i] == page_base) return true;
+    }
+    return false;
+}
 
 static LONG CALLBACK s4_hdr_guard_veh(PEXCEPTION_POINTERS ep) {
     if (!g_s4_trace_active || GetCurrentThreadId() != g_s4_trace_tid) {
@@ -571,11 +609,25 @@ static LONG CALLBACK s4_hdr_guard_veh(PEXCEPTION_POINTERS ep) {
     }
     const DWORD code = ep->ExceptionRecord->ExceptionCode;
     if (code == STATUS_GUARD_PAGE_VIOLATION) {
-        const ULONG_PTR is_write = ep->ExceptionRecord->ExceptionInformation[0];
-        const uintptr_t addr     = static_cast<uintptr_t>(ep->ExceptionRecord->ExceptionInformation[1]);
+        const ULONG_PTR is_write   = ep->ExceptionRecord->ExceptionInformation[0];
+        const uintptr_t addr       = static_cast<uintptr_t>(ep->ExceptionRecord->ExceptionInformation[1]);
+        const uintptr_t fault_page = addr & ~static_cast<uintptr_t>(0xFFFu);
+        if (!s4_is_guarded_page(fault_page)) {
+            return EXCEPTION_CONTINUE_SEARCH;
+        }
+        const char op = is_write ? 'W' : 'R';
         if (addr >= g_s4_hdr_rva_base && addr < g_s4_hdr_rva_base + 0x18u) {
             g_s4_hdr_trace.push_back(
-                { is_write ? 'W' : 'R', static_cast<uint32_t>(addr - g_s4_hdr_rva_base) });
+                { S4TraceRegion::kShipArrHdr, op, static_cast<uint32_t>(addr - g_s4_hdr_rva_base) });
+        } else if (g_s4_dst_buf_len > 0u && addr >= g_s4_dst_buf_base && addr < g_s4_dst_buf_base + g_s4_dst_buf_len) {
+            g_s4_hdr_trace.push_back(
+                { S4TraceRegion::kShipDstBuf, op, static_cast<uint32_t>(addr - g_s4_dst_buf_base) });
+        } else if (g_s4_guard_rng && addr >= g_s4_rng_cnt_addr && addr < g_s4_rng_cnt_addr + sizeof(uint32_t)) {
+            g_s4_hdr_trace.push_back(
+                { S4TraceRegion::kRngCounter, op, static_cast<uint32_t>(addr - g_s4_rng_cnt_addr) });
+        } else if (g_s4_guard_rng && addr >= g_s4_rng_shd_addr && addr < g_s4_rng_shd_addr + sizeof(uint32_t)) {
+            g_s4_hdr_trace.push_back(
+                { S4TraceRegion::kRngShadow, op, static_cast<uint32_t>(addr - g_s4_rng_shd_addr) });
         }
         g_s4_rearm_guard = true;
         ep->ContextRecord->EFlags |= 0x100u;
@@ -583,9 +635,11 @@ static LONG CALLBACK s4_hdr_guard_veh(PEXCEPTION_POINTERS ep) {
     }
     if (code == STATUS_SINGLE_STEP && g_s4_rearm_guard) {
         g_s4_rearm_guard = false;
-        DWORD old_prot = 0;
-        VirtualProtect(reinterpret_cast<void*>(g_s4_hdr_page_base), 0x1000u,
-                       PAGE_READWRITE | PAGE_GUARD, &old_prot);
+        for (size_t i = 0; i < g_s4_num_guarded_pages; ++i) {
+            DWORD old_prot = 0;
+            VirtualProtect(reinterpret_cast<void*>(g_s4_guarded_pages[i]), 0x1000u,
+                           PAGE_READWRITE | PAGE_GUARD, &old_prot);
+        }
         return EXCEPTION_CONTINUE_EXECUTION;
     }
     return EXCEPTION_CONTINUE_SEARCH;
@@ -602,12 +656,22 @@ static uint8_t**          g_late_injected_data_ptr = nullptr;
 
 static void* __fastcall mock_s4_get_dbg_tracker() {
     ++g_dbg_tracker_calls;
+    if (g_s4_trace_active && g_s4_record_tracker_cb && GetCurrentThreadId() == g_s4_trace_tid) {
+        g_s4_hdr_trace.push_back({ S4TraceRegion::kDbgTrackerCb, 'C', 0u });
+    }
     if (g_inject_late_data_in_m4) {
-        // Executed at opt_s4_micro.cpp:2353 — AFTER ship_arr.size() (:2335) and BEFORE ship_arr.data() (:2411)!
-        g_late_data_saw_only_sz =
-            (g_s4_hdr_trace.size() == 1u) &&
-            (g_s4_hdr_trace[0].op == 'R') &&
-            (g_s4_hdr_trace[0].offset == 0x14u);
+        // Executed at opt_s4_micro.cpp:2369 — AFTER ship_arr.size() (:2350) and BEFORE RNG advance & ship_arr.data() (:2427)!
+        if (g_s4_record_tracker_cb) {
+            const std::vector<S4TraceEvent> exp_at_cb = {
+                { S4TraceRegion::kShipArrHdr,   'R', 0x14u },
+                { S4TraceRegion::kDbgTrackerCb, 'C', 0u    },
+            };
+            g_late_data_saw_only_sz = (g_s4_hdr_trace == exp_at_cb);
+        } else {
+            g_late_data_saw_only_sz =
+                (g_s4_hdr_trace.size() == 1u) &&
+                (g_s4_hdr_trace[0] == S4TraceEvent{ S4TraceRegion::kShipArrHdr, 'R', 0x14u });
+        }
         const bool was_tracing = g_s4_trace_active;
         g_s4_trace_active = false;
         DWORD old_p = 0;
@@ -801,6 +865,8 @@ void test_phase2a_s4_ship_array_header_migration() {
         g_s4_trace_tid     = GetCurrentThreadId();
         g_s4_hdr_rva_base  = exe_b + mts::s4_micro_rva::kStaticShipPtrArr;
         g_s4_hdr_page_base = g_s4_hdr_rva_base & ~static_cast<uintptr_t>(0xFFFu);
+        g_s4_rng_cnt_addr  = exe_b + mts::s4_micro_rva::kRngCounterGlobal;
+        g_s4_rng_shd_addr  = exe_b + mts::s4_micro_rva::kRngCounterShadowGlobal;
 
         auto write_s4_ship_hdr = [&](uint8_t** data_ptr, int32_t cap_val, int32_t sz_val) {
             uint8_t* hdr_p = reinterpret_cast<uint8_t*>(g_s4_hdr_rva_base);
@@ -815,191 +881,406 @@ void test_phase2a_s4_ship_array_header_migration() {
         PVOID veh_handle = AddVectoredExceptionHandler(1, &s4_hdr_guard_veh);
         check(veh_handle != nullptr, "Registered S4 Micro PAGE_GUARD hardware load/store-order tracer");
 
-        auto begin_trace = [&]() {
+        auto begin_trace = [&](bool guard_rng = false,
+                               uintptr_t dst_buf_base = 0,
+                               size_t dst_buf_bytes = 0,
+                               bool record_tracker_cb = false) {
             g_s4_hdr_trace.clear();
-            g_s4_rearm_guard  = false;
+            g_s4_rearm_guard        = false;
+            g_s4_num_guarded_pages  = 0u;
+            g_s4_guard_rng          = guard_rng;
+            g_s4_dst_buf_base       = dst_buf_base;
+            g_s4_dst_buf_len        = dst_buf_bytes;
+            g_s4_record_tracker_cb  = record_tracker_cb;
+
+            s4_register_guarded_page(g_s4_hdr_page_base);
+            if (guard_rng) {
+                s4_register_guarded_page(g_s4_rng_cnt_addr & ~static_cast<uintptr_t>(0xFFFu));
+                s4_register_guarded_page(g_s4_rng_shd_addr & ~static_cast<uintptr_t>(0xFFFu));
+            }
+            if (dst_buf_bytes > 0u) {
+                const uintptr_t p0 = dst_buf_base & ~static_cast<uintptr_t>(0xFFFu);
+                const uintptr_t p1 = (dst_buf_base + dst_buf_bytes - 1u) & ~static_cast<uintptr_t>(0xFFFu);
+                for (uintptr_t pg = p0; pg <= p1; pg += 0x1000u) {
+                    s4_register_guarded_page(pg);
+                }
+            }
+            for (size_t i = 0; i < g_s4_num_guarded_pages; ++i) {
+                DWORD old_p = 0;
+                VirtualProtect(reinterpret_cast<void*>(g_s4_guarded_pages[i]), 0x1000u,
+                               PAGE_READWRITE | PAGE_GUARD, &old_p);
+            }
             g_s4_trace_active = true;
-            DWORD old_p = 0;
-            VirtualProtect(reinterpret_cast<void*>(g_s4_hdr_page_base), 0x1000u,
-                           PAGE_READWRITE | PAGE_GUARD, &old_p);
         };
         auto end_trace = [&]() {
-            g_s4_trace_active = false;
-            DWORD old_p = 0;
-            VirtualProtect(reinterpret_cast<void*>(g_s4_hdr_page_base), 0x1000u,
-                           PAGE_READWRITE, &old_p);
+            g_s4_trace_active      = false;
+            g_s4_rearm_guard       = false;
+            g_s4_guard_rng         = false;
+            g_s4_dst_buf_base      = 0;
+            g_s4_dst_buf_len       = 0;
+            g_s4_record_tracker_cb = false;
+            for (size_t i = 0; i < g_s4_num_guarded_pages; ++i) {
+                DWORD old_p = 0;
+                VirtualProtect(reinterpret_cast<void*>(g_s4_guarded_pages[i]), 0x1000u,
+                               PAGE_READWRITE, &old_p);
+            }
+            g_s4_num_guarded_pages = 0u;
         };
 
         // --------------------------------------------------------------------
         // Path A: S4 M1 (`detour_fleet_move_mgr` ship phase)
-        // Must read size(+0x14) FIRST, data(+0x08) SECOND, entering ship phase
-        // ONLY when size > 0 && data != nullptr.
+        // Must read size(+0x14) FIRST, short-circuit data(+0x08) when size <= 0,
+        // and enter ship phase ONLY when size > 0 && data != nullptr.
         // --------------------------------------------------------------------
-        for (int32_t non_pos_sz : { 0, -9 }) {
-            g_dbg_tracker_calls = 0u;
-            write_s4_ship_hdr(ship_ptrs.data(), 16, non_pos_sz);
-            mts::configure_opt_s4_micro_for_test(
-                exe_b, 1u, &mock_s4_get_dbg_tracker, &mock_s4_flush_dbg_tracker,
-                &mock_s4_dbg_tracker_log, &mock_s4_ship_par_body, &mock_s4_orig_ship_par_top, false);
-            begin_trace();
-            mts::invoke_opt_s4_m1_for_test(nullptr, nullptr);
-            end_trace();
-            check(!g_s4_hdr_trace.empty() &&
-                  g_s4_hdr_trace[0].op == 'R' && g_s4_hdr_trace[0].offset == 0x14u &&
-                  g_dbg_tracker_calls == 0u,
-                  "S4 M1: size <= 0 (0 / -9) reads size(+0x14) first and skips ship phase");
+        {
+            const std::vector<S4TraceEvent> exp_m1_short = {
+                { S4TraceRegion::kShipArrHdr, 'R', 0x14u },
+            };
+            for (int32_t non_pos_sz : { 0, -9, std::numeric_limits<int32_t>::min() }) {
+                g_dbg_tracker_calls = 0u;
+                write_s4_ship_hdr(reinterpret_cast<uint8_t**>(0x1ULL), 16, non_pos_sz);
+                mts::configure_opt_s4_micro_for_test(
+                    exe_b, 1u, &mock_s4_get_dbg_tracker, &mock_s4_flush_dbg_tracker,
+                    &mock_s4_dbg_tracker_log, &mock_s4_ship_par_body, &mock_s4_orig_ship_par_top, false);
+                begin_trace(false, 0, 0, true);
+                mts::invoke_opt_s4_m1_for_test(nullptr, nullptr);
+                end_trace();
+                check(g_s4_hdr_trace.size() == 1u &&
+                      g_s4_hdr_trace == exp_m1_short &&
+                      g_dbg_tracker_calls == 0u,
+                      "S4 M1: size <= 0 (0 / -9 / INT32_MIN) reads ONLY size(+0x14) (trace.size()==1, zero +0x08 read)");
+            }
         }
         {
+            const std::vector<S4TraceEvent> exp_m1_null = {
+                { S4TraceRegion::kShipArrHdr, 'R', 0x14u },
+                { S4TraceRegion::kShipArrHdr, 'R', 0x08u },
+            };
             g_dbg_tracker_calls = 0u;
             write_s4_ship_hdr(nullptr, 16, 4);
             mts::configure_opt_s4_micro_for_test(
                 exe_b, 1u, &mock_s4_get_dbg_tracker, &mock_s4_flush_dbg_tracker,
                 &mock_s4_dbg_tracker_log, &mock_s4_ship_par_body, &mock_s4_orig_ship_par_top, false);
-            begin_trace();
+            begin_trace(false, 0, 0, true);
             mts::invoke_opt_s4_m1_for_test(nullptr, nullptr);
             end_trace();
             check(g_s4_hdr_trace.size() == 2u &&
-                  g_s4_hdr_trace[0].op == 'R' && g_s4_hdr_trace[0].offset == 0x14u &&
-                  g_s4_hdr_trace[1].op == 'R' && g_s4_hdr_trace[1].offset == 0x08u &&
+                  g_s4_hdr_trace == exp_m1_null &&
                   g_dbg_tracker_calls == 0u,
-                  "S4 M1: size=4 > 0 with data=nullptr reads size(+0x14) -> data(+0x08) and skips ship phase");
+                  "S4 M1: size=4 > 0 with data=nullptr traces exact [R:+0x14, R:+0x08] (size==2) and skips ship phase");
         }
         {
+            const std::vector<S4TraceEvent> exp_m1_valid = {
+                { S4TraceRegion::kShipArrHdr,   'R', 0x14u },
+                { S4TraceRegion::kShipArrHdr,   'R', 0x08u },
+                { S4TraceRegion::kDbgTrackerCb, 'C', 0u    },
+            };
             reset_pool_ships();
             g_dbg_tracker_calls = 0u;
             write_s4_ship_hdr(ship_ptrs.data(), -555, 4);
             mts::configure_opt_s4_micro_for_test(
                 exe_b, 1u, &mock_s4_get_dbg_tracker, &mock_s4_flush_dbg_tracker,
                 &mock_s4_dbg_tracker_log, &mock_s4_ship_par_body, &mock_s4_orig_ship_par_top, false);
-            begin_trace();
+            begin_trace(false, 0, 0, true);
             mts::invoke_opt_s4_m1_for_test(nullptr, nullptr);
             end_trace();
             const bool ships_ran =
                 (*reinterpret_cast<const int64_t*>(ship_ptrs[0] + 0x1318u) == 3500LL) &&
                 (*reinterpret_cast<const int64_t*>(ship_ptrs[3] + 0x1318u) == 3500LL) &&
                 (*reinterpret_cast<const int64_t*>(ship_ptrs[4] + 0x1318u) == 1000LL);
-            check(g_s4_hdr_trace.size() == 2u &&
-                  g_s4_hdr_trace[0].op == 'R' && g_s4_hdr_trace[0].offset == 0x14u &&
-                  g_s4_hdr_trace[1].op == 'R' && g_s4_hdr_trace[1].offset == 0x08u &&
+            check(g_s4_hdr_trace.size() == 3u &&
+                  g_s4_hdr_trace == exp_m1_valid &&
                   g_dbg_tracker_calls == 1u && ships_ran,
-                  "S4 M1: size=4 > 0 with valid data reads size(+0x14) -> data(+0x08) and updates exact ships [0..3]");
+                  "S4 M1: size=4 > 0 with valid data traces [R:+0x14, R:+0x08, C:tracker] and updates exact ships [0..3]");
         }
 
         // --------------------------------------------------------------------
         // Path B: S4 M3 (`micro_s4_build_ship_ptrs`)
         // Producer reads data(+0x08) -> capacity(+0x10), returns if !dst || cap < count,
         // copies valid resolved ships in thread-bucket order, writes size(+0x14) LAST.
+        // Destination CShip* buffer lives on dedicated VirtualAlloc PAGE_GUARD pages
+        // (+ trailing PAGE_NOACCESS canary page) tracked by the same VEH tracer!
         // --------------------------------------------------------------------
         {
-            std::vector<uint8_t> gs(0x400, 0);
-            std::vector<uint8_t*> dst_buf(16, reinterpret_cast<uint8_t*>(0xDEADULL));
-            uint32_t handles4[4] = {
-                (1u << 24) | 0u,
-                0xFFFFFFFFu,         // invalid handle -> skipped!
-                (1u << 24) | 2u,
-                (1u << 24) | 3u,
-            };
+            uint8_t* dst_arena = static_cast<uint8_t*>(
+                VirtualAlloc(nullptr, 0x3000u, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+            check(dst_arena != nullptr, "VirtualAlloc dedicated PAGE_GUARD destination buffer arena for S4 M3");
+            if (dst_arena) {
+                DWORD old_tail_prot = 0;
+                VirtualProtect(dst_arena + 0x2000u, 0x1000u, PAGE_NOACCESS, &old_tail_prot);
+                auto** const guarded_dst = reinterpret_cast<uint8_t**>(dst_arena);
+                const uintptr_t dst_base = reinterpret_cast<uintptr_t>(dst_arena);
+                auto fill_dst_sentinel = [&](size_t n_slots) {
+                    for (size_t i = 0; i < n_slots; ++i) {
+                        guarded_dst[i] = reinterpret_cast<uint8_t*>(0xDEADULL);
+                    }
+                };
 
-            // B1. count <= 0 or null handles -> 0 touches on kStaticShipPtrArr
-            write_s4_ship_hdr(dst_buf.data(), 16, 777);
-            *reinterpret_cast<uint32_t**>(gs.data() + 0x338u) = handles4;
-            *reinterpret_cast<int32_t*>(gs.data() + 0x344u)   = 0;
-            mts::configure_opt_s4_micro_for_test(
-                exe_b, 1u, &mock_s4_get_dbg_tracker, &mock_s4_flush_dbg_tracker,
-                &mock_s4_dbg_tracker_log, &mock_s4_ship_par_body, &mock_s4_orig_ship_par_top, false);
-            begin_trace();
-            mts::invoke_opt_s4_m3_for_test(nullptr);
-            mts::invoke_opt_s4_m3_for_test(gs.data());
-            *reinterpret_cast<int32_t*>(gs.data() + 0x344u) = -4;
-            mts::invoke_opt_s4_m3_for_test(gs.data());
-            end_trace();
-            check(g_s4_hdr_trace.empty() &&
-                  *reinterpret_cast<const int32_t*>(g_s4_hdr_rva_base + 0x14u) == 777,
-                  "S4 M3: null game_state or count <= 0 returns before touching kStaticShipPtrArr");
+                std::vector<uint8_t> gs(0x400, 0);
+                uint32_t handles4[4] = {
+                    (1u << 24) | 0u,
+                    0xFFFFFFFFu,         // invalid handle -> skipped!
+                    (1u << 24) | 2u,
+                    (1u << 24) | 3u,
+                };
 
-            // B2. data == nullptr -> reads +0x08 first, returns immediately without writing +0x14
-            *reinterpret_cast<int32_t*>(gs.data() + 0x344u) = 4;
-            write_s4_ship_hdr(nullptr, 16, 777);
-            begin_trace();
-            mts::invoke_opt_s4_m3_for_test(gs.data());
-            end_trace();
-            check(!g_s4_hdr_trace.empty() &&
-                  g_s4_hdr_trace[0].op == 'R' && g_s4_hdr_trace[0].offset == 0x08u &&
-                  *reinterpret_cast<const int32_t*>(g_s4_hdr_rva_base + 0x14u) == 777 &&
-                  !mts::get_opt_s4_keep_warm_for_test(),
-                  "S4 M3: null dst pointer reads +0x08 first and returns without writing +0x14 or warming pool");
-
-            // B3. cap < count (cap=3 < count=4, cap=0, cap=-2) -> reads +0x08 -> +0x10, leaves dst & +0x14 untouched
-            for (int32_t short_cap : { 3, 0, -2 }) {
-                write_s4_ship_hdr(dst_buf.data(), short_cap, 777);
-                begin_trace();
+                // B1. count <= 0 or null handles -> 0 touches on kStaticShipPtrArr or dst buffer
+                fill_dst_sentinel(16u);
+                write_s4_ship_hdr(guarded_dst, 16, 777);
+                *reinterpret_cast<uint32_t**>(gs.data() + 0x338u) = handles4;
+                *reinterpret_cast<int32_t*>(gs.data() + 0x344u)   = 0;
+                mts::configure_opt_s4_micro_for_test(
+                    exe_b, 1u, &mock_s4_get_dbg_tracker, &mock_s4_flush_dbg_tracker,
+                    &mock_s4_dbg_tracker_log, &mock_s4_ship_par_body, &mock_s4_orig_ship_par_top, false);
+                begin_trace(false, dst_base, 0x1000u, false);
+                mts::invoke_opt_s4_m3_for_test(nullptr);
+                mts::invoke_opt_s4_m3_for_test(gs.data());
+                *reinterpret_cast<int32_t*>(gs.data() + 0x344u) = -4;
+                mts::invoke_opt_s4_m3_for_test(gs.data());
+                *reinterpret_cast<int32_t*>(gs.data() + 0x344u)   = 4;
+                *reinterpret_cast<uint32_t**>(gs.data() + 0x338u) = nullptr;
                 mts::invoke_opt_s4_m3_for_test(gs.data());
                 end_trace();
-                check(g_s4_hdr_trace.size() == 2u &&
-                      g_s4_hdr_trace[0].op == 'R' && g_s4_hdr_trace[0].offset == 0x08u &&
-                      g_s4_hdr_trace[1].op == 'R' && g_s4_hdr_trace[1].offset == 0x10u &&
-                      dst_buf[0] == reinterpret_cast<uint8_t*>(0xDEADULL) &&
+                *reinterpret_cast<uint32_t**>(gs.data() + 0x338u) = handles4;
+                check(g_s4_hdr_trace.empty() &&
                       *reinterpret_cast<const int32_t*>(g_s4_hdr_rva_base + 0x14u) == 777,
-                      "S4 M3: insufficient capacity (cap < count) reads +0x08 -> +0x10 and aborts cleanly");
-            }
+                      "S4 M3: null game_state, null handles, or count <= 0 returns with 0 header/buffer touches");
 
-            // B4. Exact capacity boundary (cap == count == 4, 3 valid + 1 invalid) -> R(+0x08), R(+0x10), W(+0x14)=3
-            write_s4_ship_hdr(dst_buf.data(), 4, 777);
-            begin_trace();
-            mts::invoke_opt_s4_m3_for_test(gs.data());
-            end_trace();
-            check(g_s4_hdr_trace.size() == 3u &&
-                  g_s4_hdr_trace[0].op == 'R' && g_s4_hdr_trace[0].offset == 0x08u &&
-                  g_s4_hdr_trace[1].op == 'R' && g_s4_hdr_trace[1].offset == 0x10u &&
-                  g_s4_hdr_trace[2].op == 'W' && g_s4_hdr_trace[2].offset == 0x14u &&
-                  *reinterpret_cast<const int32_t*>(g_s4_hdr_rva_base + 0x14u) == 3 &&
-                  dst_buf[0] == ship_ptrs[0] && dst_buf[1] == ship_ptrs[2] && dst_buf[2] == ship_ptrs[3] &&
-                  dst_buf[3] == reinterpret_cast<uint8_t*>(0xDEADULL),
-                  "S4 M3: exact capacity boundary (cap==count==4) traces R(+0x08)->R(+0x10)->W(+0x14)=3 with exact order");
+                // B2. data == nullptr -> exact single access [R:arr+0x08] (size==1; +0x10 short-circuited, +0x14 untouched)
+                *reinterpret_cast<int32_t*>(gs.data() + 0x344u) = 4;
+                write_s4_ship_hdr(nullptr, 16, 777);
+                begin_trace(false, dst_base, 0x1000u, false);
+                mts::invoke_opt_s4_m3_for_test(gs.data());
+                end_trace();
+                const std::vector<S4TraceEvent> exp_m3_null = {
+                    { S4TraceRegion::kShipArrHdr, 'R', 0x08u },
+                };
+                check(g_s4_hdr_trace.size() == 1u &&
+                      g_s4_hdr_trace == exp_m3_null &&
+                      *reinterpret_cast<const int32_t*>(g_s4_hdr_rva_base + 0x14u) == 777 &&
+                      !mts::get_opt_s4_keep_warm_for_test(),
+                      "S4 M3: null dst pointer traces exact [R:arr+0x08] (size==1, +0x10 short-circuited, +0x14 untouched)");
 
-            // B5. Multi-threaded 4-worker bucket ordering (count == cap == 540 >= 512, invalid every 7th handle)
-            std::vector<uint32_t> handles540(kNumPoolShips, 0);
-            std::vector<uint8_t*> expected_ptrs;
-            for (int i = 0; i < kNumPoolShips; ++i) {
-                if ((i % 7) == 3) {
-                    handles540[static_cast<size_t>(i)] = 0xFFFFFFFFu;
-                } else {
-                    handles540[static_cast<size_t>(i)] = (1u << 24) | static_cast<uint32_t>(i);
-                    expected_ptrs.push_back(ship_ptrs[static_cast<size_t>(i)]);
+                // B3. cap < count (cap=3 < count=4, cap=0, cap=-2) -> exact [R:arr+0x08, R:arr+0x10] (size==2, 0 dst writes)
+                const std::vector<S4TraceEvent> exp_m3_short = {
+                    { S4TraceRegion::kShipArrHdr, 'R', 0x08u },
+                    { S4TraceRegion::kShipArrHdr, 'R', 0x10u },
+                };
+                for (int32_t short_cap : { 3, 0, -2 }) {
+                    fill_dst_sentinel(16u);
+                    write_s4_ship_hdr(guarded_dst, short_cap, 777);
+                    begin_trace(false, dst_base, 0x1000u, false);
+                    mts::invoke_opt_s4_m3_for_test(gs.data());
+                    end_trace();
+                    check(g_s4_hdr_trace.size() == 2u &&
+                          g_s4_hdr_trace == exp_m3_short &&
+                          guarded_dst[0] == reinterpret_cast<uint8_t*>(0xDEADULL) &&
+                          *reinterpret_cast<const int32_t*>(g_s4_hdr_rva_base + 0x14u) == 777,
+                          "S4 M3: insufficient capacity (cap < count) traces exact [R:arr+0x08, R:arr+0x10] (0 dst writes, +0x14 untouched)");
                 }
+
+                // B4. Exact capacity boundary (1 thread, cap == count == 4, 3 valid + 1 invalid) ->
+                //     [R:arr+0x08] -> [R:arr+0x10] -> [W:buf+0..16] -> [W:arr+0x14] strictly last!
+                fill_dst_sentinel(16u);
+                write_s4_ship_hdr(guarded_dst, 4, 777);
+                begin_trace(false, dst_base, 0x1000u, false);
+                mts::invoke_opt_s4_m3_for_test(gs.data());
+                end_trace();
+                bool b4_mid_writes_ok = (g_s4_hdr_trace.size() >= 4u);
+                for (size_t k = 2u; b4_mid_writes_ok && k + 1u < g_s4_hdr_trace.size(); ++k) {
+                    const auto& ev = g_s4_hdr_trace[k];
+                    if (ev.region != S4TraceRegion::kShipDstBuf || ev.op != 'W' || ev.offset >= 3u * sizeof(uint8_t*)) {
+                        b4_mid_writes_ok = false;
+                    }
+                }
+                check(b4_mid_writes_ok &&
+                      g_s4_hdr_trace[0] == S4TraceEvent{ S4TraceRegion::kShipArrHdr, 'R', 0x08u } &&
+                      g_s4_hdr_trace[1] == S4TraceEvent{ S4TraceRegion::kShipArrHdr, 'R', 0x10u } &&
+                      g_s4_hdr_trace.back() == S4TraceEvent{ S4TraceRegion::kShipArrHdr, 'W', 0x14u } &&
+                      *reinterpret_cast<const int32_t*>(g_s4_hdr_rva_base + 0x14u) == 3 &&
+                      guarded_dst[0] == ship_ptrs[0] && guarded_dst[1] == ship_ptrs[2] &&
+                      guarded_dst[2] == ship_ptrs[3] && guarded_dst[3] == reinterpret_cast<uint8_t*>(0xDEADULL),
+                      "S4 M3: exact capacity (cap==count==4) traces [R:arr+0x08, R:arr+0x10] -> [W:buf] -> [W:arr+0x14] last");
+
+                // B5. Exact capacity 4-thread bucket copy on single 4 KiB PAGE_GUARD page (+ PAGE_NOACCESS at +0x1000):
+                //     cap == total == 512 (4 buckets x 128 elements = 4096 B). Asserts:
+                //     (a) [R:arr+0x08] then [R:arr+0x10] happen first,
+                //     (b) all 512 destination element writes [W:buf+0..8*511] occur next in strict bucket order 0->1->2->3,
+                //     (c) [W:arr+0x14] is strictly the final hardware event AFTER all element writes complete!
+                {
+                    constexpr int32_t kExactPageShips = 512;
+                    std::vector<uint32_t> handles512(kExactPageShips, 0);
+                    for (int32_t i = 0; i < kExactPageShips; ++i) {
+                        handles512[static_cast<size_t>(i)] = (1u << 24) | static_cast<uint32_t>(i);
+                    }
+                    fill_dst_sentinel(static_cast<size_t>(kExactPageShips));
+                    DWORD old_p1 = 0;
+                    VirtualProtect(dst_arena + 0x1000u, 0x1000u, PAGE_NOACCESS, &old_p1);
+
+                    *reinterpret_cast<uint32_t**>(gs.data() + 0x338u) = handles512.data();
+                    *reinterpret_cast<int32_t*>(gs.data() + 0x344u)   = kExactPageShips;
+                    write_s4_ship_hdr(guarded_dst, kExactPageShips, -1);
+                    mts::configure_opt_s4_micro_for_test(
+                        exe_b, 4u, &mock_s4_get_dbg_tracker, &mock_s4_flush_dbg_tracker,
+                        &mock_s4_dbg_tracker_log, &mock_s4_ship_par_body, &mock_s4_orig_ship_par_top, true);
+                    begin_trace(false, dst_base, 0x1000u, false);
+                    mts::invoke_opt_s4_m3_for_test(gs.data());
+                    end_trace();
+
+                    VirtualProtect(dst_arena + 0x1000u, 0x1000u, PAGE_READWRITE, &old_p1);
+
+                    bool hdr_first_last_ok =
+                        (g_s4_hdr_trace.size() >= 7u) &&
+                        (g_s4_hdr_trace[0] == S4TraceEvent{ S4TraceRegion::kShipArrHdr, 'R', 0x08u }) &&
+                        (g_s4_hdr_trace[1] == S4TraceEvent{ S4TraceRegion::kShipArrHdr, 'R', 0x10u }) &&
+                        (g_s4_hdr_trace.back() == S4TraceEvent{ S4TraceRegion::kShipArrHdr, 'W', 0x14u });
+
+                    bool bucket_writes_ok   = hdr_first_last_ok;
+                    uint32_t prev_bucket    = 0u;
+                    bool seen_bucket[4]     = {};
+                    bool seen_bkt_start[4]  = {};
+                    bool seen_32b_blk[128]  = {};
+                    constexpr uint32_t kBucketBytes512 = 128u * static_cast<uint32_t>(sizeof(uint8_t*));
+                    for (size_t k = 2u; bucket_writes_ok && k + 1u < g_s4_hdr_trace.size(); ++k) {
+                        const auto& ev = g_s4_hdr_trace[k];
+                        if (ev.region != S4TraceRegion::kShipDstBuf || ev.op != 'W' ||
+                            ev.offset >= static_cast<uint32_t>(kExactPageShips * sizeof(uint8_t*))) {
+                            bucket_writes_ok = false;
+                            break;
+                        }
+                        const uint32_t bkt = ev.offset / kBucketBytes512;
+                        if (bkt >= 4u || bkt < prev_bucket) {
+                            bucket_writes_ok = false;
+                            break;
+                        }
+                        prev_bucket = bkt;
+                        seen_bucket[bkt] = true;
+                        if (ev.offset == bkt * kBucketBytes512) {
+                            seen_bkt_start[bkt] = true;
+                        }
+                        if ((ev.offset & 31u) == 0u && (ev.offset / 32u) < 128u) {
+                            seen_32b_blk[ev.offset / 32u] = true;
+                        }
+                    }
+                    bool all_32b_faulted = true;
+                    for (bool hit : seen_32b_blk) {
+                        if (!hit) all_32b_faulted = false;
+                    }
+                    bool all_elems_ok =
+                        (*reinterpret_cast<const int32_t*>(g_s4_hdr_rva_base + 0x14u) == kExactPageShips);
+                    for (int32_t i = 0; all_elems_ok && i < kExactPageShips; ++i) {
+                        if (guarded_dst[i] != ship_ptrs[static_cast<size_t>(i)]) {
+                            all_elems_ok = false;
+                        }
+                    }
+                    check(bucket_writes_ok &&
+                          seen_bucket[0] && seen_bucket[1] && seen_bucket[2] && seen_bucket[3] &&
+                          seen_bkt_start[0] && seen_bkt_start[1] && seen_bkt_start[2] && seen_bkt_start[3] &&
+                          all_32b_faulted && all_elems_ok && mts::get_opt_s4_keep_warm_for_test(),
+                          "S4 M3 (4 threads, cap==total==512 PAGE_GUARD buf): [R:arr+0x08, R:arr+0x10] -> bucket 0..3 [W:buf+0..4088] -> [W:arr+0x14] strictly last");
+                }
+
+                // B6. Multi-threaded 4-worker bucket filtering & ordering across 2 PAGE_GUARD pages
+                //     (count == cap == 540 >= 512, invalid every 7th handle -> out_sz == 463, [W:arr+0x14] strictly last)
+                {
+                    std::vector<uint32_t> handles540(kNumPoolShips, 0);
+                    std::vector<uint8_t*> expected_ptrs;
+                    uint32_t bkt_byte_end[4] = {};
+                    for (uint32_t t = 0; t < 4u; ++t) {
+                        const int32_t b_beg = (kNumPoolShips * static_cast<int32_t>(t)) / 4;
+                        const int32_t b_end = (kNumPoolShips * static_cast<int32_t>(t + 1u)) / 4;
+                        for (int32_t i = b_beg; i < b_end; ++i) {
+                            if ((i % 7) == 3) {
+                                handles540[static_cast<size_t>(i)] = 0xFFFFFFFFu;
+                            } else {
+                                handles540[static_cast<size_t>(i)] = (1u << 24) | static_cast<uint32_t>(i);
+                                expected_ptrs.push_back(ship_ptrs[static_cast<size_t>(i)]);
+                            }
+                        }
+                        bkt_byte_end[t] = static_cast<uint32_t>(expected_ptrs.size() * sizeof(uint8_t*));
+                    }
+
+                    fill_dst_sentinel(static_cast<size_t>(kNumPoolShips));
+                    *reinterpret_cast<uint32_t**>(gs.data() + 0x338u) = handles540.data();
+                    *reinterpret_cast<int32_t*>(gs.data() + 0x344u)   = kNumPoolShips;
+                    write_s4_ship_hdr(guarded_dst, kNumPoolShips, -1);
+                    mts::configure_opt_s4_micro_for_test(
+                        exe_b, 4u, &mock_s4_get_dbg_tracker, &mock_s4_flush_dbg_tracker,
+                        &mock_s4_dbg_tracker_log, &mock_s4_ship_par_body, &mock_s4_orig_ship_par_top, true);
+                    begin_trace(false, dst_base, 0x2000u, false);
+                    mts::invoke_opt_s4_m3_for_test(gs.data());
+                    end_trace();
+
+                    const int32_t final_sz540 = *reinterpret_cast<const int32_t*>(g_s4_hdr_rva_base + 0x14u);
+                    bool bucket_order_ok = (final_sz540 == static_cast<int32_t>(expected_ptrs.size()));
+                    for (size_t i = 0; bucket_order_ok && i < expected_ptrs.size(); ++i) {
+                        if (guarded_dst[i] != expected_ptrs[i]) bucket_order_ok = false;
+                    }
+                    for (size_t i = expected_ptrs.size(); bucket_order_ok && i < static_cast<size_t>(kNumPoolShips); ++i) {
+                        if (guarded_dst[i] != reinterpret_cast<uint8_t*>(0xDEADULL)) bucket_order_ok = false;
+                    }
+
+                    bool trace540_ok =
+                        (g_s4_hdr_trace.size() >= 7u) &&
+                        (g_s4_hdr_trace[0] == S4TraceEvent{ S4TraceRegion::kShipArrHdr, 'R', 0x08u }) &&
+                        (g_s4_hdr_trace[1] == S4TraceEvent{ S4TraceRegion::kShipArrHdr, 'R', 0x10u }) &&
+                        (g_s4_hdr_trace.back() == S4TraceEvent{ S4TraceRegion::kShipArrHdr, 'W', 0x14u });
+                    uint32_t prev_bkt540 = 0u;
+                    bool seen_bkt540[4]  = {};
+                    for (size_t k = 2u; trace540_ok && k + 1u < g_s4_hdr_trace.size(); ++k) {
+                        const auto& ev = g_s4_hdr_trace[k];
+                        if (ev.region != S4TraceRegion::kShipDstBuf || ev.op != 'W' || ev.offset >= bkt_byte_end[3]) {
+                            trace540_ok = false;
+                            break;
+                        }
+                        uint32_t bkt = 0u;
+                        while (bkt < 4u && ev.offset >= bkt_byte_end[bkt]) ++bkt;
+                        if (bkt >= 4u || bkt < prev_bkt540) {
+                            trace540_ok = false;
+                            break;
+                        }
+                        prev_bkt540 = bkt;
+                        seen_bkt540[bkt] = true;
+                    }
+
+                    check(trace540_ok &&
+                          seen_bkt540[0] && seen_bkt540[1] && seen_bkt540[2] && seen_bkt540[3] &&
+                          bucket_order_ok && mts::get_opt_s4_keep_warm_for_test(),
+                          "S4 M3 (4 threads, N=540 filtered PAGE_GUARD buf): traces bucket 0..3 writes strictly before final [W:arr+0x14]=463");
+                }
+
+                VirtualFree(dst_arena, 0, MEM_RELEASE);
             }
-            std::vector<uint8_t*> dst540(kNumPoolShips, nullptr);
-            *reinterpret_cast<uint32_t**>(gs.data() + 0x338u) = handles540.data();
-            *reinterpret_cast<int32_t*>(gs.data() + 0x344u)   = kNumPoolShips;
-            write_s4_ship_hdr(dst540.data(), kNumPoolShips, -1);
-            mts::configure_opt_s4_micro_for_test(
-                exe_b, 4u, &mock_s4_get_dbg_tracker, &mock_s4_flush_dbg_tracker,
-                &mock_s4_dbg_tracker_log, &mock_s4_ship_par_body, &mock_s4_orig_ship_par_top, true);
-            begin_trace();
-            mts::invoke_opt_s4_m3_for_test(gs.data());
-            end_trace();
-            const int32_t final_sz540 = *reinterpret_cast<const int32_t*>(g_s4_hdr_rva_base + 0x14u);
-            bool bucket_order_ok = (final_sz540 == static_cast<int32_t>(expected_ptrs.size()));
-            for (size_t i = 0; bucket_order_ok && i < expected_ptrs.size(); ++i) {
-                if (dst540[i] != expected_ptrs[i]) bucket_order_ok = false;
-            }
-            check(g_s4_hdr_trace.size() == 3u &&
-                  g_s4_hdr_trace[0].offset == 0x08u &&
-                  g_s4_hdr_trace[1].offset == 0x10u &&
-                  g_s4_hdr_trace[2].op == 'W' && g_s4_hdr_trace[2].offset == 0x14u &&
-                  bucket_order_ok && mts::get_opt_s4_keep_warm_for_test(),
-                  "S4 M3 (4 threads, N=540): preserves thread-bucket concatenation order 0..3 and final +0x14 length");
         }
 
         // --------------------------------------------------------------------
         // Path C: S4 M4 (`detour_update_ship_par_top`)
-        // Reads size(+0x14) at entry (parking pool & returning if <= 0), and
-        // reads data(+0x08) ONLY lazily at point-of-use (line 2411), preserving
-        // null-pointer parking branch and forbidding early data() snapshot!
+        // Unified PAGE_GUARD + callback event trace across kStaticShipPtrArr,
+        // kRngCounterGlobal, kRngCounterShadowGlobal, and fn_get_dbg_tracker():
+        //   Normal path (n > 0, rec_hist == 0) exact global event sequence:
+        //     1. [R:arr+0x14] (ship_arr.size())
+        //     2. [C:fn_get_dbg_tracker()] callback
+        //     3. [R:rng_cnt]
+        //     4. [W:rng_cnt] then [W:rng_shd] (counter0 + n)
+        //     5. [R:arr+0x08] (ship_arr.data())
+        //   Early-exit (n <= 0) & fallback (rec_hist != 0): exact single access [R:arr+0x14].
         // --------------------------------------------------------------------
         {
-            // C1. size <= 0 (0, -6) clears keep_warm to false and returns WITHOUT reading data(+0x08)
+            const std::vector<S4TraceEvent> exp_m4_single_sz = {
+                { S4TraceRegion::kShipArrHdr, 'R', 0x14u },
+            };
+            const std::vector<S4TraceEvent> exp_m4_normal_order = {
+                { S4TraceRegion::kShipArrHdr,   'R', 0x14u },
+                { S4TraceRegion::kDbgTrackerCb, 'C', 0u    },
+                { S4TraceRegion::kRngCounter,   'R', 0u    },
+                { S4TraceRegion::kRngCounter,   'W', 0u    },
+                { S4TraceRegion::kRngShadow,    'W', 0u    },
+                { S4TraceRegion::kShipArrHdr,   'R', 0x08u },
+            };
+
+            // C1. size <= 0 (0, -6) clears keep_warm to false and returns with ONLY [R:arr+0x14]
             for (int32_t non_pos_n : { 0, -6 }) {
+                g_dbg_tracker_calls = 0u;
                 *reinterpret_cast<uint32_t*>(mock_exe + mts::s4_micro_rva::kRngCounterGlobal)       = 100u;
                 *reinterpret_cast<uint32_t*>(mock_exe + mts::s4_micro_rva::kRngCounterShadowGlobal) = 100u;
                 write_s4_ship_hdr(reinterpret_cast<uint8_t**>(0x1ULL), 8, non_pos_n);
@@ -1007,35 +1288,43 @@ void test_phase2a_s4_ship_array_header_migration() {
                     exe_b, 1u, &mock_s4_get_dbg_tracker, &mock_s4_flush_dbg_tracker,
                     &mock_s4_dbg_tracker_log, &mock_s4_ship_par_body, &mock_s4_orig_ship_par_top, true);
                 mts::set_opt_s4_keep_warm_for_test(true);
-                begin_trace();
+                begin_trace(true, 0, 0, true);
                 mts::invoke_opt_s4_m4_for_test(nullptr, nullptr);
                 end_trace();
                 check(g_s4_hdr_trace.size() == 1u &&
-                      g_s4_hdr_trace[0].op == 'R' && g_s4_hdr_trace[0].offset == 0x14u &&
+                      g_s4_hdr_trace == exp_m4_single_sz &&
+                      g_dbg_tracker_calls == 0u &&
                       !mts::get_opt_s4_keep_warm_for_test() &&
-                      *reinterpret_cast<const uint32_t*>(mock_exe + mts::s4_micro_rva::kRngCounterGlobal) == 100u,
-                      "S4 M4: size <= 0 reads ONLY +0x14, clears keep_warm=false, and never reads +0x08");
+                      *reinterpret_cast<const uint32_t*>(mock_exe + mts::s4_micro_rva::kRngCounterGlobal) == 100u &&
+                      *reinterpret_cast<const uint32_t*>(mock_exe + mts::s4_micro_rva::kRngCounterShadowGlobal) == 100u,
+                      "S4 M4: size <= 0 traces ONLY [R:arr+0x14] (size==1, zero tracker/RNG/+0x08 touches) and parks pool");
             }
 
-            // C2. rec_hist != 0 fallback -> reads ONLY +0x14, parks keep_warm=false, invokes orig_ship_par_top
+            // C2. rec_hist != 0 fallback -> exact single access [R:arr+0x14], parks keep_warm=false, calls orig_ship_par_top
+            g_dbg_tracker_calls    = 0u;
             g_s4_orig_m4_fallbacks = 0u;
+            *reinterpret_cast<uint32_t*>(mock_exe + mts::s4_micro_rva::kRngCounterGlobal)       = 150u;
+            *reinterpret_cast<uint32_t*>(mock_exe + mts::s4_micro_rva::kRngCounterShadowGlobal) = 150u;
             mock_exe[mts::s4_micro_rva::kRecordRngHistoryGlobal] = 1u;
             write_s4_ship_hdr(reinterpret_cast<uint8_t**>(0x1ULL), 8, 3);
             mts::configure_opt_s4_micro_for_test(
                 exe_b, 1u, &mock_s4_get_dbg_tracker, &mock_s4_flush_dbg_tracker,
                 &mock_s4_dbg_tracker_log, &mock_s4_ship_par_body, &mock_s4_orig_ship_par_top, true);
             mts::set_opt_s4_keep_warm_for_test(true);
-            begin_trace();
+            begin_trace(true, 0, 0, true);
             mts::invoke_opt_s4_m4_for_test(nullptr, nullptr);
             end_trace();
             mock_exe[mts::s4_micro_rva::kRecordRngHistoryGlobal] = 0u;
             check(g_s4_hdr_trace.size() == 1u &&
-                  g_s4_hdr_trace[0].offset == 0x14u &&
+                  g_s4_hdr_trace == exp_m4_single_sz &&
+                  g_dbg_tracker_calls == 0u &&
                   g_s4_orig_m4_fallbacks == 1u &&
-                  !mts::get_opt_s4_keep_warm_for_test(),
-                  "S4 M4: rec_hist fallback reads ONLY +0x14 (no early +0x08 snapshot) and parks keep_warm=false");
+                  !mts::get_opt_s4_keep_warm_for_test() &&
+                  *reinterpret_cast<const uint32_t*>(mock_exe + mts::s4_micro_rva::kRngCounterGlobal) == 150u &&
+                  *reinterpret_cast<const uint32_t*>(mock_exe + mts::s4_micro_rva::kRngCounterShadowGlobal) == 150u,
+                  "S4 M4: rec_hist!=0 fallback traces ONLY [R:arr+0x14] (size==1, zero +0x08/RNG touches) and parks pool");
 
-            // C3. size > 0 with data == nullptr -> advances RNG +3, reads +0x08 at point-of-use, else branch parks keep_warm=false
+            // C3. size > 0 with data == nullptr -> exact 6-event global order with [R:arr+0x08] AFTER RNG writebacks
             g_s4_par_calls.clear();
             *reinterpret_cast<uint32_t*>(mock_exe + mts::s4_micro_rva::kRngCounterGlobal)       = 200u;
             *reinterpret_cast<uint32_t*>(mock_exe + mts::s4_micro_rva::kRngCounterShadowGlobal) = 200u;
@@ -1045,19 +1334,18 @@ void test_phase2a_s4_ship_array_header_migration() {
                 exe_b, 1u, &mock_s4_get_dbg_tracker, &mock_s4_flush_dbg_tracker,
                 &mock_s4_dbg_tracker_log, &mock_s4_ship_par_body, &mock_s4_orig_ship_par_top, true);
             mts::set_opt_s4_keep_warm_for_test(true);
-            begin_trace();
+            begin_trace(true, 0, 0, true);
             mts::invoke_opt_s4_m4_for_test(nullptr, nullptr);
             end_trace();
-            check(g_s4_hdr_trace.size() == 2u &&
-                  g_s4_hdr_trace[0].op == 'R' && g_s4_hdr_trace[0].offset == 0x14u &&
-                  g_s4_hdr_trace[1].op == 'R' && g_s4_hdr_trace[1].offset == 0x08u &&
+            check(g_s4_hdr_trace == exp_m4_normal_order &&
                   !mts::get_opt_s4_keep_warm_for_test() &&
                   g_s4_par_calls.empty() &&
-                  *reinterpret_cast<const uint32_t*>(mock_exe + mts::s4_micro_rva::kRngCounterGlobal) == 203u,
-                  "S4 M4: size=3 with null data reads +0x14 -> +0x08, advances RNG +3, and parks keep_warm=false");
+                  *reinterpret_cast<const uint32_t*>(mock_exe + mts::s4_micro_rva::kRngCounterGlobal) == 203u &&
+                  *reinterpret_cast<const uint32_t*>(mock_exe + mts::s4_micro_rva::kRngCounterShadowGlobal) == 203u,
+                  "S4 M4: size=3 with null data traces [R:arr+0x14 -> C:tracker -> R:rng_cnt -> W:rng_cnt -> W:rng_shd -> R:arr+0x08]");
 
-            // C4. Anti-early-snapshot proof: +0x08 holds poison 0x1 at entry and is replaced inside
-            //     fn_get_dbg_tracker (:2353) BEFORE ship_arr.data() (:2411) is read!
+            // C4. Full hardware + callback proof on normal path (n=4, rec_hist=0) with poison +0x08 replaced in tracker:
+            //     proves ship_arr.data() (+0x08) is NOT read before tracker AND NOT read between tracker and RNG writeback!
             g_s4_par_calls.clear();
             *reinterpret_cast<uint32_t*>(mock_exe + mts::s4_micro_rva::kRngCounterGlobal)       = 500u;
             *reinterpret_cast<uint32_t*>(mock_exe + mts::s4_micro_rva::kRngCounterShadowGlobal) = 500u;
@@ -1070,7 +1358,7 @@ void test_phase2a_s4_ship_array_header_migration() {
                 exe_b, 1u, &mock_s4_get_dbg_tracker, &mock_s4_flush_dbg_tracker,
                 &mock_s4_dbg_tracker_log, &mock_s4_ship_par_body, &mock_s4_orig_ship_par_top, true);
             mts::set_opt_s4_keep_warm_for_test(true);
-            begin_trace();
+            begin_trace(true, 0, 0, true);
             mts::invoke_opt_s4_m4_for_test(nullptr, nullptr);
             end_trace();
             g_inject_late_data_in_m4 = false;
@@ -1084,13 +1372,52 @@ void test_phase2a_s4_ship_array_header_migration() {
                 }
             }
             check(g_late_data_saw_only_sz &&
-                  g_s4_hdr_trace.size() == 2u &&
-                  g_s4_hdr_trace[0].op == 'R' && g_s4_hdr_trace[0].offset == 0x14u &&
-                  g_s4_hdr_trace[1].op == 'R' && g_s4_hdr_trace[1].offset == 0x08u &&
+                  g_s4_hdr_trace == exp_m4_normal_order &&
                   rng_and_order_ok &&
                   !mts::get_opt_s4_keep_warm_for_test() &&
-                  *reinterpret_cast<const uint32_t*>(mock_exe + mts::s4_micro_rva::kRngCounterGlobal) == 504u,
-                  "S4 M4: data(+0x08) is read lazily at point-of-use (:2411, never snapshotted at entry) with exact RNG parity");
+                  *reinterpret_cast<const uint32_t*>(mock_exe + mts::s4_micro_rva::kRngCounterGlobal) == 504u &&
+                  *reinterpret_cast<const uint32_t*>(mock_exe + mts::s4_micro_rva::kRngCounterShadowGlobal) == 504u,
+                  "S4 M4: hardware trace proves [R:arr+0x14 -> C:tracker -> R:rng_cnt -> W:rng_cnt -> W:rng_shd -> R:arr+0x08]");
+
+            // C5. Multi-threaded 4-worker parallel dispatch (n=96 >= 32, rec_hist=0): exact 6-event hardware trace & RNG parity
+            {
+                constexpr int32_t kParShips = 96;
+                g_s4_par_calls.clear();
+                *reinterpret_cast<uint32_t*>(mock_exe + mts::s4_micro_rva::kRngCounterGlobal)       = 1000u;
+                *reinterpret_cast<uint32_t*>(mock_exe + mts::s4_micro_rva::kRngCounterShadowGlobal) = 1000u;
+                *reinterpret_cast<uint32_t*>(mock_exe + mts::s4_micro_rva::kRngSeedGlobal)          = 0x9E3779B9u;
+                write_s4_ship_hdr(reinterpret_cast<uint8_t**>(0x1ULL), kParShips, kParShips);
+                g_late_injected_data_ptr = ship_ptrs.data();
+                g_late_data_saw_only_sz  = false;
+                g_inject_late_data_in_m4 = true;
+                mts::configure_opt_s4_micro_for_test(
+                    exe_b, 4u, &mock_s4_get_dbg_tracker, &mock_s4_flush_dbg_tracker,
+                    &mock_s4_dbg_tracker_log, &mock_s4_ship_par_body, &mock_s4_orig_ship_par_top, true);
+                mts::set_opt_s4_keep_warm_for_test(true);
+                begin_trace(true, 0, 0, true);
+                mts::invoke_opt_s4_m4_for_test(nullptr, nullptr);
+                end_trace();
+                g_inject_late_data_in_m4 = false;
+
+                std::vector<bool> seen_ship(static_cast<size_t>(kParShips), false);
+                bool par96_ok = (g_s4_par_calls.size() == static_cast<size_t>(kParShips));
+                for (const auto& rec : g_s4_par_calls) {
+                    if (rec.ship_id < 0 || rec.ship_id >= kParShips ||
+                        seen_ship[static_cast<size_t>(rec.ship_id)] ||
+                        rec.rng_val != mts::s4_crandom_eval_exact(0x9E3779B9u, 1000u + static_cast<uint32_t>(rec.ship_id))) {
+                        par96_ok = false;
+                        break;
+                    }
+                    seen_ship[static_cast<size_t>(rec.ship_id)] = true;
+                }
+                check(g_late_data_saw_only_sz &&
+                      g_s4_hdr_trace == exp_m4_normal_order &&
+                      par96_ok &&
+                      !mts::get_opt_s4_keep_warm_for_test() &&
+                      *reinterpret_cast<const uint32_t*>(mock_exe + mts::s4_micro_rva::kRngCounterGlobal) == 1096u &&
+                      *reinterpret_cast<const uint32_t*>(mock_exe + mts::s4_micro_rva::kRngCounterShadowGlobal) == 1096u,
+                      "S4 M4 (4 threads, n=96): hardware trace proves [R:arr+0x14 -> C:tracker -> R:rng_cnt -> W:rng_cnt/shd -> R:arr+0x08]");
+            }
         }
 
         if (veh_handle) {

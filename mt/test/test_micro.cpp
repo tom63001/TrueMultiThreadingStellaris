@@ -540,6 +540,10 @@ static_assert(offsetof(IndependentRawShipArray24, size)     == 0x14);
 struct MicroHdrAccessEvent {
     char     op;
     uint32_t offset;
+
+    bool operator==(const MicroHdrAccessEvent& rhs) const noexcept {
+        return op == rhs.op && offset == rhs.offset;
+    }
 };
 
 static DWORD                         g_micro_trace_tid     = 0;
@@ -555,8 +559,12 @@ static LONG CALLBACK micro_hdr_guard_veh(PEXCEPTION_POINTERS ep) {
     }
     const DWORD code = ep->ExceptionRecord->ExceptionCode;
     if (code == STATUS_GUARD_PAGE_VIOLATION) {
-        const ULONG_PTR is_write = ep->ExceptionRecord->ExceptionInformation[0];
-        const uintptr_t addr     = static_cast<uintptr_t>(ep->ExceptionRecord->ExceptionInformation[1]);
+        const ULONG_PTR is_write   = ep->ExceptionRecord->ExceptionInformation[0];
+        const uintptr_t addr       = static_cast<uintptr_t>(ep->ExceptionRecord->ExceptionInformation[1]);
+        const uintptr_t fault_page = addr & ~static_cast<uintptr_t>(0xFFFu);
+        if (fault_page != g_micro_hdr_page_base) {
+            return EXCEPTION_CONTINUE_SEARCH;
+        }
         if (addr >= g_micro_hdr_rva_base && addr < g_micro_hdr_rva_base + 0x18u) {
             g_micro_hdr_trace.push_back(
                 { is_write ? 'W' : 'R', static_cast<uint32_t>(addr - g_micro_hdr_rva_base) });
@@ -702,8 +710,21 @@ void test_phase2a_ship_array_header_migration() {
                            PAGE_READWRITE, &old_p);
         };
 
-        // Case 2a: r12_count <= 0 returns BEFORE touching kStaticShipPtrArr (even under PAGE_NOACCESS!)
+        const std::vector<MicroHdrAccessEvent> exp_data_then_size = {
+            { 'R', 0x08u },
+            { 'R', 0x14u },
+        };
+
+        // Case 2a: r12_count <= 0 returns BEFORE touching kStaticShipPtrArr (0 accesses under PAGE_GUARD & PAGE_NOACCESS!)
         {
+            write_raw_ship_hdr(ship_ptrs.data(), 16, 4);
+            bool zero_touches_traced = true;
+            for (int64_t non_pos_req : { 0LL, -1LL, -500LL }) {
+                run_traced_m1(non_pos_req, 1u);
+                if (!g_micro_hdr_trace.empty() || !g_micro_serial_order.empty()) {
+                    zero_touches_traced = false;
+                }
+            }
             mts::configure_opt_micro_m1_for_test(exe_b, &mock_micro_ship_serial, &mock_micro_hangar_noop, 1u);
             DWORD old_p = 0;
             VirtualProtect(reinterpret_cast<void*>(g_micro_hdr_page_base), 0x1000u, PAGE_NOACCESS, &old_p);
@@ -711,49 +732,46 @@ void test_phase2a_ship_array_header_migration() {
             mts::invoke_opt_micro_m1_for_test(nullptr, -1);
             mts::invoke_opt_micro_m1_for_test(nullptr, -500);
             VirtualProtect(reinterpret_cast<void*>(g_micro_hdr_page_base), 0x1000u, PAGE_READWRITE, &old_p);
-            check(mts::get_opt_micro_stats().m1_calls == 3u && g_micro_serial_order.empty(),
-                  "Micro M1: r12_count <= 0 (0, -1, -500) returns early with 0 header memory touches (PAGE_NOACCESS safe)");
+            check(zero_touches_traced &&
+                  mts::get_opt_micro_stats().m1_calls == 3u && g_micro_serial_order.empty(),
+                  "Micro M1: r12_count <= 0 (0, -1, -500) records exact trace.size()==0 under PAGE_GUARD and survives PAGE_NOACCESS");
         }
 
-        // Case 2b: data == nullptr (with positive size=4) -> reads +0x08 (data) first, never dereferences, 0 ships run
+        // Case 2b: data == nullptr (with positive size=4) -> unconditional [R:+0x08, R:+0x14] (size==2, never +0x10), 0 ships run
         {
             write_raw_ship_hdr(nullptr, -777, 4);
             run_traced_m1(4, 1u);
-            check(!g_micro_hdr_trace.empty() &&
-                  g_micro_hdr_trace[0].op == 'R' && g_micro_hdr_trace[0].offset == 0x08u &&
+            check(g_micro_hdr_trace.size() == 2u &&
+                  g_micro_hdr_trace == exp_data_then_size &&
                   g_micro_serial_order.empty(),
-                  "Micro M1: null data pointer reads +0x08 first and returns cleanly with 0 ships processed");
+                  "Micro M1: null data pointer traces exact [R:+0x08, R:+0x14] (size==2, zero +0x10 touch) and runs 0 ships");
         }
 
-        // Case 2c: size == 0 and size < 0 (-5, INT32_MIN) with valid data -> reads +0x08 then +0x14, returns 0 ships
+        // Case 2c: size == 0 and size < 0 (-5, INT32_MIN) with valid data -> exact [R:+0x08, R:+0x14] (size==2), returns 0 ships
         for (int32_t non_pos_sz : { 0, -5, std::numeric_limits<int32_t>::min() }) {
             write_raw_ship_hdr(ship_ptrs.data(), -999, non_pos_sz);
             run_traced_m1(4, 1u);
-            const bool exact_order =
-                (g_micro_hdr_trace.size() == 2u) &&
-                (g_micro_hdr_trace[0].op == 'R' && g_micro_hdr_trace[0].offset == 0x08u) &&
-                (g_micro_hdr_trace[1].op == 'R' && g_micro_hdr_trace[1].offset == 0x14u);
-            check(exact_order && g_micro_serial_order.empty(),
-                  "Micro M1: non-positive size (0 / negative) reads data(+0x08) -> size(+0x14) and returns 0 ships");
+            check(g_micro_hdr_trace.size() == 2u &&
+                  g_micro_hdr_trace == exp_data_then_size &&
+                  g_micro_serial_order.empty(),
+                  "Micro M1: non-positive size (0 / negative) traces exact [R:+0x08, R:+0x14] (size==2) and returns 0 ships");
         }
 
-        // Case 2d: Normal request <= size (r12_count=3, size=5, poison cap=-12345) -> processes exact [0, 1, 2]
+        // Case 2d: Normal request <= size (r12_count=3, size=5, poison cap=-12345) -> exact [R:+0x08, R:+0x14], runs [0, 1, 2]
         {
             reset_ships();
             write_raw_ship_hdr(ship_ptrs.data(), -12345, 5);
             run_traced_m1(3, 1u);
-            const bool exact_order =
-                (g_micro_hdr_trace.size() == 2u) &&
-                (g_micro_hdr_trace[0].op == 'R' && g_micro_hdr_trace[0].offset == 0x08u) &&
-                (g_micro_hdr_trace[1].op == 'R' && g_micro_hdr_trace[1].offset == 0x14u);
             const std::vector<int32_t> exp3 = { 0, 1, 2 };
-            check(exact_order && g_micro_serial_order == exp3 &&
+            check(g_micro_hdr_trace.size() == 2u &&
+                  g_micro_hdr_trace == exp_data_then_size &&
+                  g_micro_serial_order == exp3 &&
                   *reinterpret_cast<const int32_t*>(ship_ptrs[2] + 0xb1cu) == 9 &&
                   *reinterpret_cast<const int32_t*>(ship_ptrs[3] + 0xb1cu) == 10,
-                  "Micro M1: r12_count=3 <= size=5 reads +0x08 -> +0x14 (never +0x10) and runs exact ships [0,1,2]");
+                  "Micro M1: r12_count=3 <= size=5 traces exact [R:+0x08, R:+0x14] (never +0x10) and runs exact ships [0,1,2]");
         }
 
-        // Case 2e: Request exceeds size (r12_count=9 > size=4) -> clamps to size=4, runs [0,1,2,3], leaves header size=4
+        // Case 2e: Request exceeds size (r12_count=9 > size=4) -> exact [R:+0x08, R:+0x14], clamps to 4, leaves header size=4
         {
             reset_ships();
             write_raw_ship_hdr(ship_ptrs.data(), 4, 4);
@@ -761,13 +779,13 @@ void test_phase2a_ship_array_header_migration() {
             const std::vector<int32_t> exp4 = { 0, 1, 2, 3 };
             const int32_t post_hdr_sz = *reinterpret_cast<const int32_t*>(g_micro_hdr_rva_base + 0x14u);
             check(g_micro_hdr_trace.size() == 2u &&
-                  g_micro_hdr_trace[0].offset == 0x08u && g_micro_hdr_trace[1].offset == 0x14u &&
+                  g_micro_hdr_trace == exp_data_then_size &&
                   g_micro_serial_order == exp4 && post_hdr_sz == 4 &&
                   *reinterpret_cast<const int32_t*>(ship_ptrs[4] + 0xb1cu) == 10,
-                  "Micro M1: r12_count=9 > size=4 shortens count to 4, runs [0..3] in order, and does not mutate header");
+                  "Micro M1: r12_count=9 > size=4 traces exact [R:+0x08, R:+0x14], shortens to 4, and does not mutate header");
         }
 
-        // Case 2f: Multi-threaded 4-worker dispatch + shortening (r12_count=600 > size=520 >= 512)
+        // Case 2f: Multi-threaded 4-worker dispatch + shortening (r12_count=600 > size=520 >= 512) -> exact [R:+0x08, R:+0x14]
         {
             reset_ships();
             write_raw_ship_hdr(ship_ptrs.data(), 520, 520);
@@ -780,8 +798,10 @@ void test_phase2a_ship_array_header_migration() {
                     asc_ok = false;
                 }
             }
-            check(asc_ok && *reinterpret_cast<const int32_t*>(ship_ptrs[520] + 0xb1cu) == 10,
-                  "Micro M1 (4 threads): r12_count=600 > size=520 clamps to 520 and preserves strict ascending 0..519 order");
+            check(g_micro_hdr_trace.size() == 2u &&
+                  g_micro_hdr_trace == exp_data_then_size &&
+                  asc_ok && *reinterpret_cast<const int32_t*>(ship_ptrs[520] + 0xb1cu) == 10,
+                  "Micro M1 (4 threads): r12_count=600 > size=520 traces exact [R:+0x08, R:+0x14] and preserves 0..519 order");
         }
 
         if (veh_handle) {
