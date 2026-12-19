@@ -100,14 +100,11 @@ ModuleState g_st{};
 
 struct AtomicStats {
     std::atomic<uint64_t> species_calls{0};
-    std::atomic<uint64_t> species_cache_hits{0};
     std::atomic<uint64_t> species_fast_scans{0};
     std::atomic<uint64_t> species_fallbacks{0};
 
     std::atomic<uint64_t> popgroup_calls{0};
-    std::atomic<uint64_t> popgroup_index_hits{0};
     std::atomic<uint64_t> popgroup_small_scans{0};
-    std::atomic<uint64_t> popgroup_rebuilds{0};
     std::atomic<uint64_t> popgroup_misses{0};
 
     std::atomic<uint64_t> ethic_attr_calls{0};
@@ -127,10 +124,6 @@ struct AtomicStats {
 
 AtomicStats g_stats{};
 
-// Monotonic epoch bumped whenever CColony::FindPopGroup returns null_pg (miss),
-// which precedes every CColony::CreatePopGroup (0x00ed7990) AND every in-place
-// CPopGroup::m_Species mutation (0x007485d5). Also bumped on cache reset.
-std::atomic<uint64_t> g_popgroup_miss_epoch{1};
 std::atomic<uint32_t> g_cache_reset_epoch{1};
 
 // ============================================================================
@@ -237,45 +230,17 @@ inline uint8_t* get_base_species_exact(uint8_t* sp, const uint8_t* sp_pool, uint
 
 // ============================================================================
 // S7M1: CCountry::GetUniqueBaseSpecies (0x007cb990)
-//   O(1) TLS Generation-Stamped Dedup + Validated out_buf==nullptr Fast-Cache
+//   Generation-stamped deduplication within one invocation
 // ============================================================================
-struct CachedSpeciesLink {
-    uint32_t       sp_handle   = 0;
-    const uint8_t* sp_ptr      = nullptr;
-    uint32_t       base_handle = 0;
-};
-
-struct CountrySpeciesCacheSlot {
-    const void*                    country       = nullptr;
-    const uint32_t*                colonies_ptr  = nullptr;
-    int32_t                        colonies_cnt  = -1;
-    uint64_t                       shape_hash    = 0;
-    uint64_t                       miss_epoch    = 0;
-    uint32_t                       reset_epoch   = 0;
-    int32_t                        unique_count  = 0;
-    bool                           links_complete = false;
-    uint16_t                       num_links     = 0;
-    CachedSpeciesLink              links[64]{};
-};
-
 struct SpeciesTlsScratch {
     uint32_t                       cur_gen       = 0;
-    uint32_t                       reset_epoch   = 0;
     std::vector<uint32_t>          seen_sp_gen;
     std::vector<uint32_t>          seen_sp_handle;
     std::vector<uint32_t>          seen_base_gen;
     std::vector<const uint8_t*>    seen_base_ptr;
     std::vector<const uint8_t*>    overflow_base_ptrs;
 
-    static constexpr size_t        kCountryCacheCap = 64u; // power-of-2
-    CountrySpeciesCacheSlot        country_cache[kCountryCacheCap]{};
-
     uint32_t next_gen(uint32_t sp_bound) {
-        const uint32_t re = g_cache_reset_epoch.load(std::memory_order_relaxed);
-        if (reset_epoch != re) {
-            for (auto& s : country_cache) s.country = nullptr;
-            reset_epoch = re;
-        }
         // Cap generation array growth safely at 1M slots (4 MiB) while sizing
         // strictly by CEntityPool::capacity + 1 (Lesson #4).
         const size_t target_sz = static_cast<size_t>((sp_bound < (1u << 20)) ? sp_bound : (1u << 20));
@@ -308,59 +273,6 @@ inline SpeciesTlsScratch& get_tls_species() {
     return *p;
 }
 
-inline bool compute_country_colony_shape(
-    const uint32_t* col_data,
-    int32_t         col_cnt,
-    const uint8_t*  planet_pool,
-    uint8_t*        null_planet,
-    uint64_t*       out_hash,
-    int64_t*        out_total_pg) noexcept
-{
-    uint64_t h = mix64(reinterpret_cast<uintptr_t>(col_data) ^ (static_cast<uint64_t>(static_cast<uint32_t>(col_cnt)) << 32));
-    int64_t total_pg = 0;
-    for (int32_t i = 0; i < col_cnt; ++i) {
-        const uint32_t col_h = col_data[i];
-        const uint8_t* col = resolve_colony_pool_entity(
-            planet_pool, null_planet, ::mts::sdk::PdxRef<::mts::sdk::CColony>::from_raw(col_h));
-        if (!col) {
-            h = mix64(h ^ static_cast<uint64_t>(col_h));
-            continue;
-        }
-        const uint32_t* pg_data = *reinterpret_cast<const uint32_t* const*>(col + rva::kColonyPopGroupsDataOff);
-        const int32_t   pg_cnt  = *reinterpret_cast<const int32_t*>(col + rva::kColonyPopGroupsCountOff);
-        h ^= mix64(static_cast<uint64_t>(col_h) ^
-                   (reinterpret_cast<uintptr_t>(pg_data) * 0x9E3779B97F4A7C15ULL) ^
-                   static_cast<uint64_t>(static_cast<uint32_t>(pg_cnt)));
-        if (pg_cnt > 0 && pg_data != nullptr) {
-            total_pg += pg_cnt;
-            const uint32_t h0 = pg_data[0];
-            const uint32_t hm = pg_data[pg_cnt >> 1];
-            const uint32_t h1 = pg_data[pg_cnt - 1];
-            h = mix64(h ^ (static_cast<uint64_t>(h0) | (static_cast<uint64_t>(hm) << 21) | (static_cast<uint64_t>(h1) << 42)));
-        }
-    }
-    *out_hash = h;
-    *out_total_pg = total_pg;
-    return true;
-}
-
-inline bool validate_cached_species_links(
-    const CountrySpeciesCacheSlot& slot,
-    const uint8_t*                 sp_pool,
-    uint8_t*                       null_sp) noexcept
-{
-    if (!slot.links_complete) return false;
-    for (uint16_t i = 0; i < slot.num_links; ++i) {
-        const CachedSpeciesLink& lk = slot.links[i];
-        const uint8_t* sp = resolve_species_pool_entity(
-            sp_pool, null_sp, ::mts::sdk::PdxRef<::mts::sdk::CSpecies>::from_raw(lk.sp_handle));
-        if (sp != lk.sp_ptr) return false;
-        if (*reinterpret_cast<const uint32_t*>(sp + rva::kSpeciesBaseHandleOff) != lk.base_handle) return false;
-        if (!call_entity_is_valid_plus8(sp)) return false;
-    }
-    return true;
-}
-
 int32_t compute_unique_base_species_fast(
     const void* country_ptr,
     int32_t     max_out,
@@ -383,38 +295,9 @@ int32_t compute_unique_base_species_fast(
     uint8_t*       null_sp     = read_global_ptr(rva::kNullSpeciesPtr,  g_st.test_env.null_species_ptr);
 
     const bool count_only = (out_buf == nullptr || max_out <= 0);
-    uint64_t shape_hash = 0;
-    int64_t  total_pg   = 0;
-    CountrySpeciesCacheSlot* cache_slot = nullptr;
-    const uint64_t cur_miss_epoch  = g_popgroup_miss_epoch.load(std::memory_order_relaxed);
-    const uint32_t cur_reset_epoch = g_cache_reset_epoch.load(std::memory_order_relaxed);
-
-    // For count-only queries on empires with >64 pop groups (99.9% of calls from 0x007c9580),
-    // validate the colony + popgroup shape fingerprint and cached CSpecies base-links.
-    // For <=64 total pop groups, the O(1) generation-stamped pass takes <120 ns directly
-    // and reads every [pg + 0x198] live.
+    // #24: Base validity, species and group membership can change without
+    // a FindPopGroup miss or a change to the colony array. Reuse storage only.
     SpeciesTlsScratch& tls_species = get_tls_species();
-    const bool allow_cross_call_cache = count_only && (g_st.test_mode || g_st.opt_popgroup);
-    if (allow_cross_call_cache) {
-        compute_country_colony_shape(col_data, col_cnt, planet_pool, null_planet, &shape_hash, &total_pg);
-        if (total_pg > 64) {
-            const size_t cidx = static_cast<size_t>(mix64(reinterpret_cast<uintptr_t>(country_ptr))) &
-                                (SpeciesTlsScratch::kCountryCacheCap - 1u);
-            cache_slot = &tls_species.country_cache[cidx];
-            if (cache_slot->country == country_ptr &&
-                cache_slot->colonies_ptr == col_data &&
-                cache_slot->colonies_cnt == col_cnt &&
-                cache_slot->shape_hash == shape_hash &&
-                cache_slot->miss_epoch == cur_miss_epoch &&
-                cache_slot->reset_epoch == cur_reset_epoch &&
-                validate_cached_species_links(*cache_slot, sp_pool, null_sp))
-            {
-                g_stats.species_cache_hits.fetch_add(1, std::memory_order_relaxed);
-                return cache_slot->unique_count;
-            }
-        }
-    }
-
     g_stats.species_fast_scans.fetch_add(1, std::memory_order_relaxed);
 
     const uint32_t sp_bound = get_pool_bound(sp_pool);
@@ -426,10 +309,7 @@ int32_t compute_unique_base_species_fast(
     uint32_t*       seen_base_gen  = tls_species.seen_base_gen.data();
     const uint8_t** seen_base_ptr  = tls_species.seen_base_ptr.data();
 
-    int32_t  unique_count   = 0;
-    uint16_t recorded_links = 0;
-    bool     links_ok       = true;
-    CachedSpeciesLink temp_links[64];
+    int32_t unique_count = 0;
 
     for (int32_t ci = 0; ci < col_cnt; ++ci) {
         const uint32_t col_h = col_data[ci];
@@ -467,17 +347,6 @@ int32_t compute_unique_base_species_fast(
 
             if (!call_entity_is_valid_plus8(sp)) {
                 continue;
-            }
-
-            if (cache_slot != nullptr) {
-                if (recorded_links < 64u) {
-                    temp_links[recorded_links].sp_handle   = sp_h;
-                    temp_links[recorded_links].sp_ptr      = sp;
-                    temp_links[recorded_links].base_handle = *reinterpret_cast<const uint32_t*>(sp + rva::kSpeciesBaseHandleOff);
-                    ++recorded_links;
-                } else {
-                    links_ok = false;
-                }
             }
 
             uint8_t* base_sp = get_base_species_exact(sp, sp_pool, null_sp);
@@ -519,21 +388,6 @@ int32_t compute_unique_base_species_fast(
             if (!count_only && unique_idx < max_out) {
                 out_buf[unique_idx] = sp;
             }
-        }
-    }
-
-    if (cache_slot != nullptr) {
-        cache_slot->country        = country_ptr;
-        cache_slot->colonies_ptr   = col_data;
-        cache_slot->colonies_cnt   = col_cnt;
-        cache_slot->shape_hash     = shape_hash;
-        cache_slot->miss_epoch     = cur_miss_epoch;
-        cache_slot->reset_epoch    = cur_reset_epoch;
-        cache_slot->unique_count   = unique_count;
-        cache_slot->links_complete = links_ok;
-        cache_slot->num_links      = recorded_links;
-        if (links_ok && recorded_links > 0u) {
-            std::memcpy(cache_slot->links, temp_links, static_cast<size_t>(recorded_links) * sizeof(CachedSpeciesLink));
         }
     }
 
@@ -591,94 +445,8 @@ int32_t __fastcall hk_country_get_unique_base_species(
 
 // ============================================================================
 // S7M2a: CColony::FindPopGroup (0x00ed7760)
-//   Per-Colony 8-Byte Open-Addressing Flat Side-Index with Self-Healing Hits
+//   Resolve current handles in array order, stopping at the first exact match.
 // ============================================================================
-struct PopGroupBucket {
-    uint32_t species_h  = 0;
-    uint16_t cat_lo16   = 0;
-    uint16_t slot_plus1 = 0; // 0 = empty bucket, else 1-based index into colony->pop_groups
-};
-static_assert(sizeof(PopGroupBucket) == 8, "PopGroupBucket must stay 8 bytes (8 buckets per 64B cache line)");
-
-inline uint16_t compute_cat_tag16(uint64_t cat_key) noexcept {
-    const uint64_t mixed = (cat_key >> 3) ^ (cat_key >> 19) ^ (cat_key >> 35);
-    return static_cast<uint16_t>(mixed & 0xFFFFu);
-}
-
-inline uint64_t hash_popgroup_key(uint32_t species_h, uint64_t cat_key) noexcept {
-    return mix64(static_cast<uint64_t>(species_h) ^ (cat_key * 0x9E3779B97F4A7C15ULL));
-}
-
-struct ColonyFlatIndex {
-    const void*                 colony         = nullptr;
-    const uint32_t*             pg_data        = nullptr;
-    int32_t                     pg_count       = -1;
-    uint32_t                    first_h        = 0;
-    uint32_t                    mid_h          = 0;
-    uint32_t                    last_h         = 0;
-    uint32_t                    mask           = 63u;
-    bool                        had_duplicates = false;
-    PopGroupBucket              inline_buckets[64]{}; // covers up to 32 pop groups inline with 0 heap allocs
-    std::vector<PopGroupBucket> large_buckets;        // used only when colony has > 32 pop groups
-
-    PopGroupBucket* buckets_ptr() noexcept {
-        return large_buckets.empty() ? inline_buckets : large_buckets.data();
-    }
-    const PopGroupBucket* buckets_ptr() const noexcept {
-        return large_buckets.empty() ? inline_buckets : large_buckets.data();
-    }
-};
-
-struct ColonySideIndexTls {
-    static constexpr size_t kTableCap = 256u; // power-of-2 per-thread colony table
-    uint32_t                reset_epoch = 0;
-    ColonyFlatIndex*        mru         = nullptr;
-    ColonyFlatIndex         slots[kTableCap]{};
-
-    ColonyFlatIndex* get_slot(const void* colony) noexcept {
-        const uint32_t re = g_cache_reset_epoch.load(std::memory_order_relaxed);
-        if (reset_epoch != re) {
-            mru = nullptr;
-            for (auto& s : slots) {
-                s.colony = nullptr;
-                s.pg_count = -1;
-            }
-            reset_epoch = re;
-        }
-        if (mru && mru->colony == colony) {
-            return mru;
-        }
-        const size_t base = static_cast<size_t>(mix64(reinterpret_cast<uintptr_t>(colony)));
-        // 4-way associative probe window so hot sets of colonies do not evict each other
-        ColonyFlatIndex* empty_cand = nullptr;
-        for (size_t probe = 0; probe < 4u; ++probe) {
-            ColonyFlatIndex* cand = &slots[(base + probe) & (kTableCap - 1u)];
-            if (cand->colony == colony) {
-                mru = cand;
-                return cand;
-            }
-            if (!empty_cand && cand->colony == nullptr) {
-                empty_cand = cand;
-            }
-        }
-        ColonyFlatIndex* victim = empty_cand ? empty_cand : &slots[base & (kTableCap - 1u)];
-        mru = victim;
-        return victim;
-    }
-};
-
-thread_local std::unique_ptr<ColonySideIndexTls> tls_colony_idx_ptr;
-
-inline ColonySideIndexTls& get_tls_colony_idx() {
-    ColonySideIndexTls* p = tls_colony_idx_ptr.get();
-    if (!p) {
-        tls_colony_idx_ptr = std::make_unique<ColonySideIndexTls>();
-        p = tls_colony_idx_ptr.get();
-    }
-    return *p;
-}
-
-// Exact Vanilla linear scan (used for tiny colonies <= 4, >65534 overflow, and null_pg edge case)
 uint8_t* linear_find_pop_group_exact(
     const uint32_t* pg_handles,
     int32_t         pg_count,
@@ -697,99 +465,6 @@ uint8_t* linear_find_pop_group_exact(
             return pg;
         }
     }
-    g_popgroup_miss_epoch.fetch_add(1, std::memory_order_relaxed);
-    g_stats.popgroup_misses.fetch_add(1, std::memory_order_relaxed);
-    return null_pg;
-}
-
-// Single-pass self-healing rebuild of ColonyFlatIndex + exact first-match return
-uint8_t* rebuild_colony_index_and_find(
-    ColonyFlatIndex* idx,
-    const void*      colony,
-    const uint32_t*  pg_handles,
-    int32_t          pg_count,
-    const uint8_t*   pg_pool,
-    uint8_t*         null_pg,
-    uint32_t         req_species_h,
-    uint64_t         req_cat_key) noexcept
-{
-    g_stats.popgroup_rebuilds.fetch_add(1, std::memory_order_relaxed);
-
-    uint32_t cap = 64u;
-    const uint32_t need = static_cast<uint32_t>(pg_count) * 2u;
-    while (cap < need) {
-        cap <<= 1u;
-    }
-
-    PopGroupBucket* buckets = nullptr;
-    if (cap <= 64u) {
-        if (!idx->large_buckets.empty()) {
-            idx->large_buckets.clear();
-        }
-        std::memset(idx->inline_buckets, 0, sizeof(idx->inline_buckets));
-        buckets = idx->inline_buckets;
-    } else {
-        idx->large_buckets.assign(cap, PopGroupBucket{});
-        buckets = idx->large_buckets.data();
-    }
-
-    const uint32_t mask = cap - 1u;
-    idx->colony         = colony;
-    idx->pg_data        = pg_handles;
-    idx->pg_count       = pg_count;
-    idx->first_h        = pg_handles[0];
-    idx->mid_h          = pg_handles[pg_count >> 1];
-    idx->last_h         = pg_handles[pg_count - 1];
-    idx->mask           = mask;
-    idx->had_duplicates = false;
-
-    uint8_t* first_match = nullptr;
-
-    for (int32_t slot = 0; slot < pg_count; ++slot) {
-        const uint32_t pg_h = pg_handles[slot];
-        uint8_t* pg = resolve_pop_group_pool_entity(
-            pg_pool, null_pg, ::mts::sdk::PdxRef<::mts::sdk::CPopGroup>::from_raw(pg_h));
-        if (!pg) continue;
-
-        const uint32_t sp_h    = *reinterpret_cast<const uint32_t*>(pg + rva::kPopGroupSpeciesHandleOff);
-        const uint64_t cat_key = *reinterpret_cast<const uint64_t*>(pg + rva::kPopGroupCategoryKeyOff);
-
-        if (!first_match && sp_h == req_species_h && cat_key == req_cat_key) {
-            first_match = pg;
-        }
-
-        if (pg == null_pg) continue;
-
-        const uint16_t tag16 = compute_cat_tag16(cat_key);
-        const uint64_t h     = hash_popgroup_key(sp_h, cat_key);
-        for (uint32_t step = 0; step <= mask; ++step) {
-            PopGroupBucket& b = buckets[(static_cast<uint32_t>(h) + step) & mask];
-            if (b.slot_plus1 == 0u) {
-                b.species_h  = sp_h;
-                b.cat_lo16   = tag16;
-                b.slot_plus1 = static_cast<uint16_t>(slot + 1);
-                break;
-            }
-            if (b.species_h == sp_h && b.cat_lo16 == tag16) {
-                const uint32_t prev_slot = static_cast<uint32_t>(b.slot_plus1) - 1u;
-                uint8_t* prev_pg = resolve_pop_group_pool_entity(
-                    pg_pool, null_pg, ::mts::sdk::PdxRef<::mts::sdk::CPopGroup>::from_raw(pg_handles[prev_slot]));
-                if (prev_pg != null_pg &&
-                    *reinterpret_cast<const uint64_t*>(prev_pg + rva::kPopGroupCategoryKeyOff) == cat_key)
-                {
-                    // Duplicate (species_h, cat_key) on the same colony: keep the earliest slot!
-                    idx->had_duplicates = true;
-                    break;
-                }
-            }
-        }
-    }
-
-    if (first_match) {
-        return first_match;
-    }
-
-    g_popgroup_miss_epoch.fetch_add(1, std::memory_order_relaxed);
     g_stats.popgroup_misses.fetch_add(1, std::memory_order_relaxed);
     return null_pg;
 }
@@ -812,93 +487,12 @@ void* find_pop_group_fast(const void* colony_ptr, const void* key_req_ptr) noexc
     const uint32_t req_species_h = *reinterpret_cast<const uint32_t*>(key_req + rva::kPopGroupReqSpeciesOff);
     const uint64_t req_cat_key   = *reinterpret_cast<const uint64_t*>(key_req + rva::kPopGroupReqCategoryOff);
 
-    // Guard the degenerate case where the caller explicitly asks for null_pg's dummy fields.
-    if (null_pg != nullptr &&
-        *reinterpret_cast<const uint32_t*>(null_pg + rva::kPopGroupSpeciesHandleOff) == req_species_h &&
-        *reinterpret_cast<const uint64_t*>(null_pg + rva::kPopGroupCategoryKeyOff) == req_cat_key)
-    {
-        return linear_find_pop_group_exact(pg_handles, pg_count, pg_pool, null_pg, req_species_h, req_cat_key);
-    }
-
-    // Small colonies (<= 4 pop groups) or >65534 overflow: direct unrolled scan.
+    // #24: A group earlier than a previously valid hit can acquire the same
+    // key in place. Checking that prefix costs as much as a first-match scan.
     if (pg_count <= 4 || pg_count > 65534) {
         g_stats.popgroup_small_scans.fetch_add(1, std::memory_order_relaxed);
-        return linear_find_pop_group_exact(pg_handles, pg_count, pg_pool, null_pg, req_species_h, req_cat_key);
     }
-
-    ColonyFlatIndex* idx = get_tls_colony_idx().get_slot(colony_ptr);
-    if (idx->colony != colony_ptr ||
-        idx->pg_data != pg_handles ||
-        idx->pg_count != pg_count ||
-        idx->first_h != pg_handles[0] ||
-        idx->mid_h != pg_handles[pg_count >> 1] ||
-        idx->last_h != pg_handles[pg_count - 1])
-    {
-        return rebuild_colony_index_and_find(
-            idx, colony_ptr, pg_handles, pg_count, pg_pool, null_pg, req_species_h, req_cat_key);
-    }
-
-    const PopGroupBucket* buckets = idx->buckets_ptr();
-    const uint32_t mask  = idx->mask;
-    const uint16_t tag16 = compute_cat_tag16(req_cat_key);
-    const uint64_t h     = hash_popgroup_key(req_species_h, req_cat_key);
-
-    for (uint32_t step = 0; step <= mask; ++step) {
-        const PopGroupBucket b = buckets[(static_cast<uint32_t>(h) + step) & mask];
-        if (b.slot_plus1 == 0u) {
-            // Miss in flat table: self-heal rebuild + scan guarantees 0% risk of
-            // missing a freshly mutated in-place [pg + 0x198]/[pg + 0x1a0] key.
-            return rebuild_colony_index_and_find(
-                idx, colony_ptr, pg_handles, pg_count, pg_pool, null_pg, req_species_h, req_cat_key);
-        }
-
-        if (b.species_h == req_species_h && b.cat_lo16 == tag16) {
-            const uint32_t slot = static_cast<uint32_t>(b.slot_plus1) - 1u;
-            if (slot >= static_cast<uint32_t>(pg_count)) {
-                return rebuild_colony_index_and_find(
-                    idx, colony_ptr, pg_handles, pg_count, pg_pool, null_pg, req_species_h, req_cat_key);
-            }
-
-            uint8_t* pg = resolve_pop_group_pool_entity(
-                pg_pool, null_pg, ::mts::sdk::PdxRef<::mts::sdk::CPopGroup>::from_raw(pg_handles[slot]));
-            if (pg == null_pg) {
-                return rebuild_colony_index_and_find(
-                    idx, colony_ptr, pg_handles, pg_count, pg_pool, null_pg, req_species_h, req_cat_key);
-            }
-
-            const uint32_t cur_sp  = *reinterpret_cast<const uint32_t*>(pg + rva::kPopGroupSpeciesHandleOff);
-            const uint64_t cur_cat = *reinterpret_cast<const uint64_t*>(pg + rva::kPopGroupCategoryKeyOff);
-            if (cur_sp == req_species_h && cur_cat == req_cat_key) {
-                if (idx->had_duplicates && slot > 0u) {
-                    // Verify no earlier slot < slot acquired this key
-                    for (uint32_t prev = 0; prev < slot; ++prev) {
-                        uint8_t* p2 = resolve_pop_group_pool_entity(
-                            pg_pool, null_pg, ::mts::sdk::PdxRef<::mts::sdk::CPopGroup>::from_raw(pg_handles[prev]));
-                        if (p2 &&
-                            *reinterpret_cast<const uint32_t*>(p2 + rva::kPopGroupSpeciesHandleOff) == req_species_h &&
-                            *reinterpret_cast<const uint64_t*>(p2 + rva::kPopGroupCategoryKeyOff) == req_cat_key)
-                        {
-                            return rebuild_colony_index_and_find(
-                                idx, colony_ptr, pg_handles, pg_count, pg_pool, null_pg, req_species_h, req_cat_key);
-                        }
-                    }
-                }
-                g_stats.popgroup_index_hits.fetch_add(1, std::memory_order_relaxed);
-                return pg;
-            }
-
-            // If `slot` no longer matches even the bucket's species or 16-bit tag, `slot`
-            // was mutated in-place (0x007485d5): self-heal rebuild immediately.
-            if (cur_sp != req_species_h || compute_cat_tag16(cur_cat) != tag16) {
-                return rebuild_colony_index_and_find(
-                    idx, colony_ptr, pg_handles, pg_count, pg_pool, null_pg, req_species_h, req_cat_key);
-            }
-            // Otherwise: rare 1-in-65536 16-bit tag collision between two valid categories of the same species; keep probing.
-        }
-    }
-
-    return rebuild_colony_index_and_find(
-        idx, colony_ptr, pg_handles, pg_count, pg_pool, null_pg, req_species_h, req_cat_key);
+    return linear_find_pop_group_exact(pg_handles, pg_count, pg_pool, null_pg, req_species_h, req_cat_key);
 }
 
 void* __fastcall hk_colony_find_pop_group(const void* colony, const void* key_req) {
@@ -1752,14 +1346,11 @@ EthicComboInterner& global_ethic_combo_interner() noexcept {
 S7MSpeciesEthicStats get_s7m_species_ethic_stats() noexcept {
     S7MSpeciesEthicStats s{};
     s.species_calls            = g_stats.species_calls.load(std::memory_order_relaxed);
-    s.species_cache_hits       = g_stats.species_cache_hits.load(std::memory_order_relaxed);
     s.species_fast_scans       = g_stats.species_fast_scans.load(std::memory_order_relaxed);
     s.species_fallbacks        = g_stats.species_fallbacks.load(std::memory_order_relaxed);
 
     s.popgroup_calls           = g_stats.popgroup_calls.load(std::memory_order_relaxed);
-    s.popgroup_index_hits      = g_stats.popgroup_index_hits.load(std::memory_order_relaxed);
     s.popgroup_small_scans     = g_stats.popgroup_small_scans.load(std::memory_order_relaxed);
-    s.popgroup_rebuilds        = g_stats.popgroup_rebuilds.load(std::memory_order_relaxed);
     s.popgroup_misses          = g_stats.popgroup_misses.load(std::memory_order_relaxed);
 
     s.ethic_attr_calls         = g_stats.ethic_attr_calls.load(std::memory_order_relaxed);
@@ -1792,14 +1383,11 @@ S7MSpeciesEthicStats get_s7m_species_ethic_stats() noexcept {
 
 void reset_s7m_species_ethic_stats_for_test() noexcept {
     g_stats.species_calls.store(0, std::memory_order_relaxed);
-    g_stats.species_cache_hits.store(0, std::memory_order_relaxed);
     g_stats.species_fast_scans.store(0, std::memory_order_relaxed);
     g_stats.species_fallbacks.store(0, std::memory_order_relaxed);
 
     g_stats.popgroup_calls.store(0, std::memory_order_relaxed);
-    g_stats.popgroup_index_hits.store(0, std::memory_order_relaxed);
     g_stats.popgroup_small_scans.store(0, std::memory_order_relaxed);
-    g_stats.popgroup_rebuilds.store(0, std::memory_order_relaxed);
     g_stats.popgroup_misses.store(0, std::memory_order_relaxed);
 
     g_stats.ethic_attr_calls.store(0, std::memory_order_relaxed);
@@ -1828,7 +1416,6 @@ void reset_s7m_species_ethic_stats_for_test() noexcept {
     g_stats.verify_mismatches.store(0, std::memory_order_relaxed);
 
     g_cache_reset_epoch.fetch_add(1, std::memory_order_relaxed);
-    g_popgroup_miss_epoch.fetch_add(1, std::memory_order_relaxed);
 }
 
 void configure_s7m_test_env(const S7MTestEnv* env) noexcept {
@@ -1840,7 +1427,6 @@ void configure_s7m_test_env(const S7MTestEnv* env) noexcept {
         g_st.test_env  = S7MTestEnv{};
     }
     g_cache_reset_epoch.fetch_add(1, std::memory_order_relaxed);
-    g_popgroup_miss_epoch.fetch_add(1, std::memory_order_relaxed);
 }
 
 int32_t test_invoke_get_unique_base_species(const void* country, int32_t max_out, void** out_buf) noexcept {

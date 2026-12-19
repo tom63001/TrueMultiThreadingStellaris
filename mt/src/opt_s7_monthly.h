@@ -15,8 +15,8 @@ namespace mts {
 // shared country/colony/border hot paths:
 //
 //   - S7M1 / S7M2 (opt_s7m_species_ethic):
-//       CCountry::GetUniqueBaseSpecies (0x007cb990) O(1) gen-stamped dedup,
-//       CColony::FindPopGroup (0x00ed7760) flat open-addressing side-index,
+//       CCountry::GetUniqueBaseSpecies (0x007cb990) per-call generation-stamped dedup,
+//       CColony::FindPopGroup (0x00ed7760) first match in live array order,
 //       CEthic static modifier binding / 128-bit interned bitmask.
 //   - S7M3 / S7M4 (opt_s7m_army):
 //       Colony defense-army quota fast-match (0x00a55c10) and sequential

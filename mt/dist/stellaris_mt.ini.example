@@ -57,7 +57,7 @@ MTS_OPT_S4_AI      = 1     # Stage 4 AI/Monthly/Triggers: sentinel spin-storm fi
 MTS_OPT_S5_DAILY   = 1     # Stage 5 Daily: empty DelayedEvents, fused CalcRegenAll/CalcPower+HSA, FleetPar LPT, zero-RFO CModifier, Cloak/S5A7/S5A8 64-fleet midtick
 
 [simulation_stage7]
-MTS_OPT_S7_MONTHLY  = 1    # Stage 7A Monthly/Borders: O(1) species dedup, PopGroup flat hash, 128-bit ethic interner, defense-army fast skip + 1024-bit ordinal bitset, 2-stage OCC parallel colony precompute, Multi-Source CSR border table
+MTS_OPT_S7_MONTHLY  = 1    # Stage 7A Monthly/Borders: per-call species dedup, first-match PopGroup scan, 128-bit ethic interner, defense-army fast skip + 1024-bit ordinal bitset, 2-stage OCC parallel colony precompute, Multi-Source CSR border table
 MTS_OPT_S7_INTERIOR = 1    # Stage 7B AI Interior Minister: O(N+E) civilian-ship reachable BFS (eliminates 6000x clique merge sorts) + tooltip-free AI building prechecks
 MTS_OPT_S7_POPMOD   = 1    # Stage 7D CPopGroup Modifiers: AVX2+prefetch 256B CModifier clone, fused devirt children release, leaf MarkDirty fast-skip + AVX2 mask cache
 

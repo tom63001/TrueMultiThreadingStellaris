@@ -379,9 +379,9 @@ void test_verify_table_and_live_pe64() {
 }
 
 // ============================================================================
-// Test 2: S7M1 (CCountry::GetUniqueBaseSpecies) Parity, Sub-Species Order & Cache
+// Test 2: S7M1 (CCountry::GetUniqueBaseSpecies) Parity and Sub-Species Order
 // ============================================================================
-void test_s7m1_species_dedup_and_cache() {
+void test_s7m1_species_dedup_and_order() {
     RefWorld world;
     g_ref_world = &world;
 
@@ -423,7 +423,7 @@ void test_s7m1_species_dedup_and_cache() {
     world.sp_pool.bind(940u, sp_robot_base.raw);
     world.sp_pool.bind(42u,  sp_dead.raw);
 
-    // Build 12 colonies * 8 pop groups = 96 pop groups (> 64 threshold so fast-cache engages!)
+    // Build 12 colonies * 8 pop groups = 96 pop groups.
     std::vector<MockColony>   colonies(12);
     std::vector<MockPopGroup> pgs(120);
     for (uint32_t ci = 0; ci < 12u; ++ci) {
@@ -483,15 +483,15 @@ void test_s7m1_species_dedup_and_cache() {
           trunc_arr[1] == reinterpret_cast<void*>(uintptr_t(0xCAFEBABEULL)),
           "S7M1 max_out==1 returns full count without overrunning out_buf[1]");
 
-    // 2. Test out_buf == nullptr fast-cache hit (0x007c9580 pattern)
+    // 2. Repeated count-only calls must each see current state (0x007c9580).
     const int32_t c1 = mts::s7m::test_invoke_get_unique_base_species(country.raw, 0, nullptr);
     const int32_t c2 = mts::s7m::test_invoke_get_unique_base_species(country.raw, 0, nullptr);
     const int32_t c3 = mts::s7m::test_invoke_get_unique_base_species(country.raw, 0, nullptr);
     const auto st1 = mts::s7m::get_s7m_species_ethic_stats();
-    check(c1 == 2 && c2 == 2 && c3 == 2 && st1.species_cache_hits >= 2u,
-          "S7M1 out_buf==nullptr fast-cache hits on steady empire state");
+    check(c1 == 2 && c2 == 2 && c3 == 2 && st1.species_cache_hits == 0u && st1.species_fast_scans == 5u,
+          "S7M1 count-only queries scan even on steady empire state");
 
-    // 3. Invalidate via newly added CPopGroup with sp_robot_base on colony 7
+    // 3. Add a CPopGroup with sp_robot_base on colony 7.
     const uint32_t new_pg_idx = 105u;
     const uint32_t new_pgh    = (2u << 24) | new_pg_idx;
     pgs[new_pg_idx].init(new_pgh, h_robot_base, 0x2000ULL);
@@ -500,18 +500,18 @@ void test_s7m1_species_dedup_and_cache() {
     colonies[7].sync_array();
 
     check(mts::s7m::test_invoke_get_unique_base_species(country.raw, 0, nullptr) == 3,
-          "S7M1 cache invalidates immediately when a CPopGroup is created");
+          "S7M1 counts newly created CPopGroup");
     check(mts::s7m::test_invoke_get_unique_base_species(country.raw, 0, nullptr) == 3,
-          "S7M1 re-caches updated count == 3");
+          "S7M1 repeated count == 3");
 
-    // 4. Invalidate via in-place 0x007485ba (FindPopGroup miss -> in-place pg.mutate_key_inplace)
-    // Remove robot popgroup first -> back to 2, warm cache, then assimilate an interior popgroup to robot!
+    // 4. Exercise assimilation after a FindPopGroup miss (0x007485ba).
+    // Remove robot popgroup first, then assimilate an interior popgroup to robot.
     colonies[7].pg_handles.pop_back();
     colonies[7].sync_array();
     check(mts::s7m::test_invoke_get_unique_base_species(country.raw, 0, nullptr) == 2,
-          "S7M1 cache invalidates immediately when a CPopGroup is removed");
+          "S7M1 reflects CPopGroup removal");
     check(mts::s7m::test_invoke_get_unique_base_species(country.raw, 0, nullptr) == 2,
-          "S7M1 cache warmed at count == 2");
+          "S7M1 repeated count == 2");
 
     MockPopGroupKeyReq assimilate_req(h_robot_base, 0x9999ULL);
     void* miss_res = mts::s7m::test_invoke_colony_find_pop_group(colonies[5].raw, assimilate_req.raw);
@@ -519,16 +519,16 @@ void test_s7m1_species_dedup_and_cache() {
     // Interior slot (k=3 on colony 5 -> not first, mid, or last colony/slot!) mutates in-place:
     pgs[5u * 8u + 3u + 1u].mutate_key_inplace(h_robot_base, 0x9999ULL);
     check(mts::s7m::test_invoke_get_unique_base_species(country.raw, 0, nullptr) == 3,
-          "S7M1 cache invalidates on interior in-place CPopGroup assimilation via miss_epoch");
+          "S7M1 reflects interior in-place assimilation following a miss");
 
-    // 5. Invalidate via CSpecies::SetBaseSpecies ([sp + 0x38] modified in-place without touching any popgroup!)
+    // 5. CSpecies::SetBaseSpecies without touching any popgroup.
     check(mts::s7m::test_invoke_get_unique_base_species(country.raw, 0, nullptr) == 3,
-          "S7M1 cache warmed at count == 3 before SetBaseSpecies");
+          "S7M1 count == 3 before SetBaseSpecies");
     sp_xeno_base.set_base_handle(h_human_base); // merge xeno into human base family!
     check(mts::s7m::test_invoke_get_unique_base_species(country.raw, 0, nullptr) == 2,
-          "S7M1 cache invalidates immediately when CSpecies::m_BaseSpecies (+0x38) changes");
+          "S7M1 reflects changes to CSpecies::m_BaseSpecies (+0x38)");
 
-    // 6. Invalidate via colony loss
+    // 6. Colony loss
     country.colony_handles.clear();
     country.sync_array();
     check(mts::s7m::test_invoke_get_unique_base_species(country.raw, 0, nullptr) == 0,
@@ -553,9 +553,9 @@ void test_s7m1_species_dedup_and_cache() {
 }
 
 // ============================================================================
-// Test 3: S7M2a (CColony::FindPopGroup) Flat Side-Index, Tag Collision & Self-Heal
+// Test 3: S7M2a (CColony::FindPopGroup) Full Keys, First Match and Mutation
 // ============================================================================
-void test_s7m2a_colony_popgroup_index() {
+void test_s7m2a_colony_popgroup_lookup() {
     RefWorld world;
     g_ref_world = &world;
 
@@ -568,7 +568,7 @@ void test_s7m2a_colony_popgroup_index() {
 
     std::vector<MockPopGroup> pgs(200);
 
-    // Small colony (3 pop groups -> <= 4 fast linear path)
+    // Small colony with three pop groups.
     for (uint32_t i = 0; i < 3u; ++i) {
         const uint32_t h = (1u << 24) | (i + 1u);
         pgs[i].init(h, 100u + i, 0x5000ULL + i * 8u);
@@ -577,13 +577,8 @@ void test_s7m2a_colony_popgroup_index() {
     }
     small_col.sync_array();
 
-    // Big colony (90 pop groups -> triggers >32 large_buckets 256-slot flat open-addressing table!)
-    // Include:
-    //  - Two distinct category keys engineered to produce the EXACT SAME 16-bit tag:
-    //      compute_cat_tag16(cat) = ((cat >> 3) ^ (cat >> 19) ^ (cat >> 35)) & 0xFFFF
-    //      catA = 0x0000000000000008ULL -> tag = 1
-    //      catB = 0x0008000000080008ULL -> (1 ^ 1 ^ 1) = 1!
-    //  - Duplicate (species_h=777, cat=0xCAFE00) at slot 15 and slot 60 (slot 15 MUST win!)
+    // The two 64-bit categories share their low 16 bits. The complete key
+    // (777, 0xCAFE00) also appears twice, at slots 15 and 60. Slot 15 wins.
     const uint64_t cat_collide_a = 0x0000000000000008ULL;
     const uint64_t cat_collide_b = 0x0008000000080008ULL;
 
@@ -620,7 +615,7 @@ void test_s7m2a_colony_popgroup_index() {
     check(mts::s7m::test_invoke_colony_find_pop_group(small_col.raw, s_miss.raw) == world.null_pg.raw,
           "S7M2a small colony (<=4) returns null_pg on miss");
 
-    // Big colony initial build + warm O(1) hits
+    // Repeated lookups must distinguish full keys and preserve array order.
     for (int pass = 0; pass < 3; ++pass) {
         MockPopGroupKeyReq q_a(555u, cat_collide_a);
         MockPopGroupKeyReq q_b(555u, cat_collide_b);
@@ -628,13 +623,13 @@ void test_s7m2a_colony_popgroup_index() {
         MockPopGroupKeyReq q_last(289u, 0xA0000ULL + 89ULL * 16ULL);
 
         check(mts::s7m::test_invoke_colony_find_pop_group(big_col.raw, q_a.raw) == pgs[10u + 25u].raw,
-              "S7M2a resolves 16-bit tag-colliding category A");
+              "S7M2a identifies category A by its full key");
         check(mts::s7m::test_invoke_colony_find_pop_group(big_col.raw, q_b.raw) == pgs[10u + 72u].raw,
-              "S7M2a resolves 16-bit tag-colliding category B");
+              "S7M2a identifies category B by its full key");
         check(mts::s7m::test_invoke_colony_find_pop_group(big_col.raw, q_dup.raw) == pgs[10u + 15u].raw,
               "S7M2a returns lowest-index slot (15 < 60) on duplicate key");
         check(mts::s7m::test_invoke_colony_find_pop_group(big_col.raw, q_last.raw) == pgs[10u + 89u].raw,
-              "S7M2a resolves tail slot 89 in O(1)");
+              "S7M2a resolves tail slot 89");
     }
 
     // In-place 0x007485d5 mutation test (WITHOUT changing pg_count or pg_handles!):
@@ -643,11 +638,11 @@ void test_s7m2a_colony_popgroup_index() {
     MockPopGroupKeyReq q_old40(240u, 0xA0000ULL + 40ULL * 16ULL);
     MockPopGroupKeyReq q_new40(8888u, 0xBEEF8888ULL);
     check(mts::s7m::test_invoke_colony_find_pop_group(big_col.raw, q_old40.raw) == world.null_pg.raw,
-          "S7M2a self-heals when querying old key of in-place mutated PopGroup");
+          "S7M2a rejects old key after in-place mutation");
     check(mts::s7m::test_invoke_colony_find_pop_group(big_col.raw, q_new40.raw) == pgs[10u + 40u].raw,
-          "S7M2a self-heals when querying new key of in-place mutated PopGroup");
+          "S7M2a resolves new key after in-place mutation");
     check(mts::s7m::test_invoke_colony_find_pop_group(big_col.raw, q_new40.raw) == pgs[10u + 40u].raw,
-          "S7M2a hits self-healed new key in O(1) on subsequent query");
+          "S7M2a resolves new key on subsequent query");
 
     // Mutate duplicate slot 15 away -> now slot 60 must be returned for (777, 0xCAFE00)!
     pgs[10u + 15u].mutate_key_inplace(9999u, 0x12345678ULL);
@@ -662,10 +657,136 @@ void test_s7m2a_colony_popgroup_index() {
           "S7M2a rejects recycled pool generation handle with 0 UAF");
 
     const auto st = mts::s7m::get_s7m_species_ethic_stats();
-    check(st.popgroup_index_hits >= 8u && st.verify_mismatches == 0u,
-          "S7M2a zero shadow-verifier mismatches and confirmed flat index hits");
+    check(st.popgroup_index_hits == 0 && st.popgroup_rebuilds == 0 && st.popgroup_misses == 3 &&
+          st.verify_checks == st.popgroup_calls && st.verify_mismatches == 0u,
+          "S7M2a verifies every lookup with three misses and no stale results");
 
     mts::s7m::configure_s7m_test_env(nullptr);
+    g_ref_world = nullptr;
+}
+
+// Issue #24: repeat a query after an unannounced mutation, then reconfigure
+// the hook and repeat on the same world. Check the reference even in normal mode.
+void test_s7m_live_mutations() {
+    using namespace mts::s7m;
+    RefWorld world;
+    g_ref_world = &world;
+    world.planet_pool.init(2, 1);
+    world.pg_pool.init(66, 65);
+    world.sp_pool.init(5, 4);
+    world.null_planet.init(~0u);
+    world.null_pg.init(~0u, ~0u, 0xDEAD0000ULL);
+    world.null_sp.init(~0u, false);
+
+    constexpr uint32_t base_h = 0x02000001u, a_h = 0x01000002u, b_h = 0x03000003u, other_h = 0x01000004u;
+    MockSpecies base, a, b, other;
+    other.init(other_h, true);
+    world.sp_pool.bind(2, a.raw);
+    world.sp_pool.bind(3, b.raw);
+    world.sp_pool.bind(4, other.raw);
+
+    MockCountry country;
+    MockColony col;
+    col.init(1);
+    world.planet_pool.bind(1, col.raw);
+    country.colony_handles.push_back(1);
+    country.sync_array();
+    std::vector<MockPopGroup> groups(65);
+    for (uint32_t i = 0; i < groups.size(); ++i) {
+        const uint32_t handle = 0x02000001u + i;
+        groups[i].init(handle, i % 2 ? b_h : a_h, 0x1000u + 16u * i);
+        world.pg_pool.bind(i + 1, groups[i].raw);
+        col.pg_handles.push_back(handle);
+    }
+    col.sync_array();
+
+    S7MTestEnv env{};
+    env.planet_pool_ptr = world.planet_pool.raw;
+    env.null_planet_ptr = world.null_planet.raw;
+    env.pop_group_pool_ptr = world.pg_pool.raw;
+    env.null_pop_group_ptr = world.null_pg.raw;
+    env.species_pool_ptr = world.sp_pool.raw;
+    env.null_species_ptr = world.null_sp.raw;
+    env.orig_get_unique_species = &ref_get_unique_base_species;
+    env.orig_find_pop_group = &ref_colony_find_pop_group;
+
+    for (bool verify : {false, true}) {
+        env.verify_mode = verify;
+        auto exercise = [&](const char* name, auto query, auto reference, auto before, auto after, auto mutate) {
+            configure_s7m_test_env(&env);
+            reset_s7m_species_ethic_stats_for_test();
+            const auto warm = query();
+            mutate();
+            const auto hot = query();
+            const auto expected = reference();
+            configure_s7m_test_env(&env);
+            const auto cold = query();
+            const auto st = get_s7m_species_ethic_stats();
+            check(warm == before && expected == after && hot == expected && cold == expected &&
+                  st.verify_checks == (verify ? 3u : 0u) && st.verify_mismatches == 0,
+                  (std::string(name) + (verify ? " (verify=1)" : " (verify=0)")).c_str());
+        };
+
+        auto count = [&] { return test_invoke_get_unique_base_species(country.raw, 0, nullptr); };
+        auto ref_count = [&] { return ref_get_unique_base_species(country.raw, 0, nullptr, nullptr); };
+        auto reset_species = [&] {
+            world.sp_pool.bind(1, base.raw);
+            base.init(base_h, true);
+            a.init(a_h, true, base_h);
+            b.init(b_h, true, base_h);
+            groups[2].mutate_key_inplace(a_h, 0x1020);
+        };
+        reset_species();
+        exercise("S7M1 unchanged family", count, ref_count, 1, 1, [] {});
+        exercise("S7M1 unbind base", count, ref_count, 1, 2, [&] { world.sp_pool.bind(1, nullptr); });
+        exercise("S7M1 restore base", count, ref_count, 2, 1, [&] { world.sp_pool.bind(1, base.raw); });
+        exercise("S7M1 recycle base at same address", count, ref_count, 1, 2, [&] {
+            base.init(base_h + 0x01000000u, true);
+        });
+        reset_species();
+        exercise("S7M1 invalidate base in place", count, ref_count, 1, 2, [&] { base.init(base_h, false); });
+        reset_species();
+        exercise("S7M1 unbind base and clear links", count, ref_count, 1, 2, [&] {
+            world.sp_pool.bind(1, nullptr);
+            a.set_base_handle(~0u);
+            b.set_base_handle(~0u);
+        });
+        reset_species();
+        a.init(a_h, false, other_h);
+        exercise("S7M1 reactivate child", count, ref_count, 1, 2, [&] { a.init(a_h, true, other_h); });
+        reset_species();
+        exercise("S7M1 change species without a miss", count, ref_count, 1, 2, [&] {
+            groups[2].mutate_key_inplace(other_h, 0x1020);
+        });
+
+        reset_species();
+        MockPopGroupKeyReq req(a_h, 0x1060);
+        auto find = [&] { return test_invoke_colony_find_pop_group(col.raw, req.raw); };
+        auto ref_find = [&] { return ref_colony_find_pop_group(col.raw, req.raw); };
+        auto duplicate = [&] { groups[2].mutate_key_inplace(a_h, 0x1060); };
+        exercise("S7M2a unique key", find, ref_find, groups[6].raw, groups[6].raw, [] {});
+        exercise("S7M2a earlier category change", find, ref_find, groups[6].raw, groups[2].raw, duplicate);
+        groups[2].mutate_key_inplace(b_h, 0x1060);
+        exercise("S7M2a earlier species change", find, ref_find, groups[6].raw, groups[2].raw, duplicate);
+
+        // Exercise both sides of the former count-cache and lookup thresholds.
+        reset_species();
+        const auto handles = col.pg_handles;
+        col.pg_handles.pop_back();
+        col.sync_array();
+        exercise("S7M1 64 groups", count, ref_count, 1, 2, [&] { world.sp_pool.bind(1, nullptr); });
+        reset_species();
+        col.pg_handles = {handles[0], handles[2], handles[3], handles[6]};
+        col.sync_array();
+        exercise("S7M2a four groups", find, ref_find, groups[6].raw, groups[2].raw, duplicate);
+        groups[2].mutate_key_inplace(a_h, 0x1020);
+        col.pg_handles.push_back(handles[4]);
+        col.sync_array();
+        exercise("S7M2a five groups", find, ref_find, groups[6].raw, groups[2].raw, duplicate);
+        col.pg_handles = handles;
+        col.sync_array();
+    }
+    configure_s7m_test_env(nullptr);
     g_ref_world = nullptr;
 }
 
@@ -1355,8 +1476,9 @@ void test_phase2d_sparse_species_colony_popgroup_pools() {
 int main() {
     std::printf("=== Stage 7A MonthlyUpdate Slice 1 (test_s7m_species_ethic) ===\n");
     test_verify_table_and_live_pe64();
-    test_s7m1_species_dedup_and_cache();
-    test_s7m2a_colony_popgroup_index();
+    test_s7m1_species_dedup_and_order();
+    test_s7m2a_colony_popgroup_lookup();
+    test_s7m_live_mutations();
     test_s7m2bc_ethic_and_modnode();
     test_multithreaded_stress_and_lifecycle();
     test_phase2d_sparse_species_colony_popgroup_pools();

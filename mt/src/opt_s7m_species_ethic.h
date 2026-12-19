@@ -11,7 +11,7 @@ namespace mts::s7m {
 
 // ============================================================================
 // Stage 7A MonthlyUpdate Slice 1 (S7M1 + S7M2):
-//   Species Deduplication Cache, Colony CPopGroup Flat Side-Index, and
+//   Species Deduplication, Colony CPopGroup First-Match Lookup, and
 //   CEthic Static Modifier Binding / 128-bit Interned Bitmask
 //
 // Audited against Stellaris Corona Borealis v4.6.2 (9281),
@@ -22,18 +22,11 @@ namespace mts::s7m {
 //   - S7M1  (0x007cb990): CCountry::GetUniqueBaseSpecies
 //       Replaces per-call _chkstk VLA + O(Colonies * PopGroups * UniqueSpecies)
 //       linear search + CPdxWrapArray std::rotate + double GetBaseSpecies calls
-//       with O(1) TLS generation-stamped species/base-species deduplication
-//       (sizing handle arrays by CEntityPool::capacity + 1) and a validated
-//       shape-fingerprinted fast-cache for out_buf == nullptr queries (99.9%
-//       of calls from 0x007c9580). Preserves exact first-encounter CSpecies*
-//       write order into out_buf when out_buf != nullptr.
+//       with TLS generation-stamped deduplication within each call.
+//       Preserve the first encountered CSpecies* for each distinct base.
 //   - S7M2a (0x00ed7760): CColony::FindPopGroup
-//       Per-colony L1/L2-resident 8-byte open-addressing flat hash side-index
-//       mapping (species_handle, category_key) -> slot_in_colony_array,
-//       validating [colony + 0x20], [colony + 0x2c], boundary handles, and
-//       [pg + 0x10 == handle && pg + 0x198 == species_id && pg + 0x1a0 == cat]
-//       on every hit, with self-healing O(K) rescan + rebuild on any stale hit
-//       or miss (100% immune to UAF and in-place 0x007485d5 key mutations).
+//       Scan live handles in array order. Both species and category can
+//       change in place, including on a group preceding a previous match.
 //   - S7M2b (0x00492290): CEthic::CalcPopAttraction
 //       O(1) empty-modifier fast return ([ethic + 0x4cc] == 0), reusable
 //       thread_local POD (planet_scope, pop_group_scope) CEventScope pair
@@ -257,14 +250,14 @@ size_t format_ethic_pop_attraction_key(const char* key_ptr, size_t key_len, char
 // ============================================================================
 struct S7MSpeciesEthicStats {
     uint64_t species_calls            = 0;
-    uint64_t species_cache_hits       = 0;
+    uint64_t species_cache_hits       = 0; // Retired, kept for probe compatibility.
     uint64_t species_fast_scans       = 0;
     uint64_t species_fallbacks        = 0;
 
     uint64_t popgroup_calls           = 0;
-    uint64_t popgroup_index_hits      = 0;
-    uint64_t popgroup_small_scans     = 0;
-    uint64_t popgroup_rebuilds        = 0;
+    uint64_t popgroup_index_hits      = 0; // Retired, kept for probe compatibility.
+    uint64_t popgroup_small_scans     = 0; // Historical size bucket (<=4 or >65534).
+    uint64_t popgroup_rebuilds        = 0; // Retired, kept for probe compatibility.
     uint64_t popgroup_misses          = 0;
 
     uint64_t ethic_attr_calls         = 0;

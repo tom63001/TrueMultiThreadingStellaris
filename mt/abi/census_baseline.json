@@ -8548,26 +8548,6 @@
         "\\bkPool(?:Slots|Cap|MaxId)Off\\b",
         "\\bresolve_pool_(?:obj|entity(?:_exact)?)\\b"
       ],
-      "function": "compute_country_colony_shape",
-      "reason": "Phase 2D-1a entity-pool caller migration (compute_country_colony_shape)"
-    },
-    {
-      "access": "any",
-      "file": "mt/src/opt_s7m_species_ethic.cpp",
-      "forbid_patterns": [
-        "\\bkPool(?:Slots|Cap|MaxId)Off\\b",
-        "\\bresolve_pool_(?:obj|entity(?:_exact)?)\\b"
-      ],
-      "function": "validate_cached_species_links",
-      "reason": "Phase 2D-1a entity-pool caller migration (validate_cached_species_links)"
-    },
-    {
-      "access": "any",
-      "file": "mt/src/opt_s7m_species_ethic.cpp",
-      "forbid_patterns": [
-        "\\bkPool(?:Slots|Cap|MaxId)Off\\b",
-        "\\bresolve_pool_(?:obj|entity(?:_exact)?)\\b"
-      ],
       "function": "compute_unique_base_species_fast",
       "reason": "Phase 2D-1a entity-pool caller migration (compute_unique_base_species_fast)"
     },
@@ -8580,16 +8560,6 @@
       ],
       "function": "linear_find_pop_group_exact",
       "reason": "Phase 2D-1a entity-pool caller migration (linear_find_pop_group_exact)"
-    },
-    {
-      "access": "any",
-      "file": "mt/src/opt_s7m_species_ethic.cpp",
-      "forbid_patterns": [
-        "\\bkPool(?:Slots|Cap|MaxId)Off\\b",
-        "\\bresolve_pool_(?:obj|entity(?:_exact)?)\\b"
-      ],
-      "function": "rebuild_colony_index_and_find",
-      "reason": "Phase 2D-1a entity-pool caller migration (rebuild_colony_index_and_find)"
     },
     {
       "access": "any",
