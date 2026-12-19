@@ -705,7 +705,7 @@
       "semantic_id": "stellaris.CColony",
       "cpp_name": "CColony",
       "status": "verified",
-      "min_readable_size": 20,
+      "min_readable_size": 48,
       "alignment": 8,
       "fields": [
         {
@@ -714,12 +714,26 @@
           "offset": 16,
           "type": "uint32",
           "access": "read"
+        },
+        {
+          "name": "pop_groups_data",
+          "semantic_id": "stellaris.CColony.pop_groups_data",
+          "offset": 32,
+          "type": "pointer64",
+          "access": "read"
+        },
+        {
+          "name": "pop_groups_count",
+          "semantic_id": "stellaris.CColony.pop_groups_count",
+          "offset": 44,
+          "type": "int32",
+          "access": "read"
         }
       ],
       "provenance": {
         "method": "static_disassembly_and_unit_parity",
         "verified_against_target": "win64_v462_9281",
-        "summary": "Verified 32-bit TPdxReferenceObject<CColony> self-handle at +0x10 (16) across CColonyManager::MonthlyUpdate serial commit loop, CColony::MonthlyUpdateSerial, CColony::UpdateMigration, and GetPopGroupOwnerCountry against kColonyPoolPtr (0x0335a388) and kNullColonyPtr (0x03359b88); .rdata string at 0x025cf770 (colony.cpp) and [colony+0x10f8] -> 0x00deb860 -> CPlanet* confirm pool 0x0335a388 stores CColony (sizeof 0x1278)."
+        "summary": "Verified 32-bit TPdxReferenceObject<CColony> self-handle at +0x10 (16) plus read-only pop_groups handle array pointer at +0x20 (32) and signed 32-bit count at +0x2c (44, 4-byte uint32 handle elements resolved against kPopGroupPoolPtr 0x0335a1d0) across CColonyManager::MonthlyUpdate serial commit loop, CColony::MonthlyUpdateSerial, CColony::UpdateMigration, GetPopGroupOwnerCountry, 0x00ee3cb0 (via 0x00f7266d/0x00f72738), 0x00ee06b0/0x00ee0804, and 0x00ee0a00 against kColonyPoolPtr (0x0335a388) and kNullColonyPtr (0x03359b88); .rdata string at 0x025cf770 (colony.cpp) and [colony+0x10f8] -> 0x00deb860 -> CPlanet* confirm pool 0x0335a388 stores CColony (sizeof 0x1278). Does not infer a full CPdxArrayHeader at +0x18, capacity at +0x28, or write access."
       },
       "evidence": [
         {
@@ -736,6 +750,21 @@
           "rva": "0x0073cfa0",
           "symbol": "GetPopGroupOwnerCountry colony lookup (kColonyPoolPtr 0x0335a388)",
           "detail": "0x0073cfb0 mov r8d,[rcx+0x1a8] (pop_group->colony_handle); 0x0073cfcd mov rcx,[rax+rcx*8+8]; 0x0073cfd7 cmp dword ptr [rcx+0x10],r8d"
+        },
+        {
+          "rva": "0x00ee3cb0",
+          "symbol": "CColony pop-groups loop called from CColonyManager loop (0x00f7266d -> 0x00f72738)",
+          "detail": "0x00f7266d resolves CColony* from kColonyPoolPtr 0x0335a388 checking [rsi+0x10]; 0x00ee3cbd mov rsi,qword ptr [rcx+0x20]; 0x00ee3cc3 movsxd rax,dword ptr [rcx+0x2c]; 0x00ee3cca lea rbp,[rsi+rax*4]; 0x00ee3cec mov r8d,dword ptr [rsi] resolved against kPopGroupPoolPtr 0x0335a1d0"
+        },
+        {
+          "rva": "0x00ee0804",
+          "symbol": "CColony::FindPopGroup (0x00ee06b0)",
+          "detail": "0x00ee06eb mov r12d,dword ptr [rcx+0x2c]; 0x00ee0804 mov rdx,qword ptr [r13+0x20]; 0x00ee0808 movsxd rax,dword ptr [r13+0x2c]; 0x00ee080c lea r10,[rdx+rax*4]; 0x00ee0823 mov eax,dword ptr [rdx] resolved against kPopGroupPoolPtr 0x0335a1d0, reading CPopGroup +0x198 species_handle and +0x1a0 category_ptr"
+        },
+        {
+          "rva": "0x00ee0a00",
+          "symbol": "CColony pop-groups predicate count helper (0x00ee0a00)",
+          "detail": "0x00ee0a15 mov rdi,qword ptr [rcx+0x20]; 0x00ee0a1b movsxd rax,dword ptr [rcx+0x2c]; 0x00ee0a22 lea rbp,[rdi+rax*4]; 0x00ee0a42 mov ebx,dword ptr [rdi] resolved against kPopGroupPoolPtr 0x0335a1d0"
         }
       ],
       "consumers": [
@@ -748,11 +777,24 @@
       "consumer_contracts": {
         "opt_s7m_colony": {
           "required_fields": [
-            "handle"
+            "handle",
+            "pop_groups_count",
+            "pop_groups_data"
           ],
           "functions": {
             "resolve_colony_pool_entity": [
               "handle"
+            ],
+            "compute_colony_occ_fingerprint": [
+              "pop_groups_count",
+              "pop_groups_data"
+            ],
+            "stage1_worker_fn": [
+              "pop_groups_count",
+              "pop_groups_data"
+            ],
+            "detour_calc_pop_ethic_weights": [
+              "pop_groups_count"
             ]
           }
         },
@@ -798,7 +840,7 @@
         }
       },
       "candidate_consumers": [],
-      "exclusions_note": "opt_s4_daily, opt_s7m_species_ethic, and opt_s8d_storm_vis reference pool 0x0335a388 / sentinel 0x03359b88 under the historical alias kPlanetPoolPtr / kNullPlanetPtr."
+      "exclusions_note": "opt_s4_daily, opt_s7m_species_ethic, and opt_s8d_storm_vis reference pool 0x0335a388 / sentinel 0x03359b88 under the historical alias kPlanetPoolPtr / kNullPlanetPtr. Phase 3A adds only pop_groups_data (+0x20, pointer64, read) and pop_groups_count (+0x2c, int32, read) for opt_s7m_colony; it does not infer a full CPdxArrayHeader at +0x18, capacity at +0x28, or write access. opt_s7m_species_ethic keeps its own pop_groups constants until Phase 3B."
     },
     {
       "semantic_id": "stellaris.CPopGroup",

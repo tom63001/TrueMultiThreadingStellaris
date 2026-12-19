@@ -165,8 +165,6 @@ inline constexpr size_t   kScratchAssemblyCountOff     = 0x34u;  // int32_t (0 =
 // Verified CColony offsets
 inline constexpr size_t   kColonyVtableSubObjOff       = 0x08u;  // [colony + 8] -> vt[1] IsValid()
 inline constexpr size_t   kColonyHandleOff             = 0x10u;  // uint32_t
-inline constexpr size_t   kColonyPopGroupsDataOff      = 0x20u;  // uint32_t*
-inline constexpr size_t   kColonyPopGroupsCountOff     = 0x2cu;  // int32_t
 inline constexpr size_t   kColonyBuildingsCountOff     = 0x64u;  // int32_t
 inline constexpr size_t   kColonyDistrictsCountOff     = 0x94u;  // int32_t
 inline constexpr size_t   kColonyModNodeIdOff          = 0x128u; // int32_t (CModifierNode at +0x120)

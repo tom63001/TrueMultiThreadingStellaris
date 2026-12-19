@@ -129,7 +129,7 @@ static_assert((CBypassLayout::kHandleSize <= CBypassLayout::kMinReadableSize) &&
 static_assert((CBypassLayout::kHandleOffset.bytes() % CBypassLayout::kHandleSize) == 0u, "CBypassLayout.handle natural alignment violation");
 
 struct CColonyLayout {
-    static constexpr std::size_t kMinReadableSize   = 20u;
+    static constexpr std::size_t kMinReadableSize   = 48u;
     static constexpr bool        kHasKnownExactSize = false;
     static constexpr std::size_t kAlignment         = 8u;
 
@@ -138,6 +138,18 @@ struct CColonyLayout {
     static constexpr std::size_t kHandleSize = 4u;
     static constexpr bool kHandleCanRead  = true;
     static constexpr bool kHandleCanWrite = false;
+
+    static constexpr ::mts::sdk::ByteOffset kPopGroupsDataOffset{32u};
+    using PopGroupsDataValueType = std::uintptr_t;
+    static constexpr std::size_t kPopGroupsDataSize = 8u;
+    static constexpr bool kPopGroupsDataCanRead  = true;
+    static constexpr bool kPopGroupsDataCanWrite = false;
+
+    static constexpr ::mts::sdk::ByteOffset kPopGroupsCountOffset{44u};
+    using PopGroupsCountValueType = std::int32_t;
+    static constexpr std::size_t kPopGroupsCountSize = 4u;
+    static constexpr bool kPopGroupsCountCanRead  = true;
+    static constexpr bool kPopGroupsCountCanWrite = false;
 };
 
 static_assert(CColonyLayout::kMinReadableSize > 0u, "CColonyLayout min_readable_size must be positive");
@@ -145,6 +157,15 @@ static_assert((CColonyLayout::kAlignment != 0u) && ((CColonyLayout::kAlignment &
 static_assert(sizeof(CColonyLayout::HandleValueType) == CColonyLayout::kHandleSize, "CColonyLayout.handle width mismatch");
 static_assert((CColonyLayout::kHandleSize <= CColonyLayout::kMinReadableSize) && (CColonyLayout::kHandleOffset.bytes() <= CColonyLayout::kMinReadableSize - CColonyLayout::kHandleSize), "CColonyLayout.handle exceeds min_readable_size");
 static_assert((CColonyLayout::kHandleOffset.bytes() % CColonyLayout::kHandleSize) == 0u, "CColonyLayout.handle natural alignment violation");
+static_assert(sizeof(CColonyLayout::PopGroupsDataValueType) == CColonyLayout::kPopGroupsDataSize, "CColonyLayout.pop_groups_data width mismatch");
+static_assert((CColonyLayout::kPopGroupsDataSize <= CColonyLayout::kMinReadableSize) && (CColonyLayout::kPopGroupsDataOffset.bytes() <= CColonyLayout::kMinReadableSize - CColonyLayout::kPopGroupsDataSize), "CColonyLayout.pop_groups_data exceeds min_readable_size");
+static_assert((CColonyLayout::kPopGroupsDataOffset.bytes() % CColonyLayout::kPopGroupsDataSize) == 0u, "CColonyLayout.pop_groups_data natural alignment violation");
+static_assert(sizeof(CColonyLayout::PopGroupsCountValueType) == CColonyLayout::kPopGroupsCountSize, "CColonyLayout.pop_groups_count width mismatch");
+static_assert((CColonyLayout::kPopGroupsCountSize <= CColonyLayout::kMinReadableSize) && (CColonyLayout::kPopGroupsCountOffset.bytes() <= CColonyLayout::kMinReadableSize - CColonyLayout::kPopGroupsCountSize), "CColonyLayout.pop_groups_count exceeds min_readable_size");
+static_assert((CColonyLayout::kPopGroupsCountOffset.bytes() % CColonyLayout::kPopGroupsCountSize) == 0u, "CColonyLayout.pop_groups_count natural alignment violation");
+static_assert((CColonyLayout::kHandleOffset.bytes() + CColonyLayout::kHandleSize <= CColonyLayout::kPopGroupsDataOffset.bytes()) || (CColonyLayout::kPopGroupsDataOffset.bytes() + CColonyLayout::kPopGroupsDataSize <= CColonyLayout::kHandleOffset.bytes()), "CColonyLayout.handle overlaps CColonyLayout.pop_groups_data");
+static_assert((CColonyLayout::kHandleOffset.bytes() + CColonyLayout::kHandleSize <= CColonyLayout::kPopGroupsCountOffset.bytes()) || (CColonyLayout::kPopGroupsCountOffset.bytes() + CColonyLayout::kPopGroupsCountSize <= CColonyLayout::kHandleOffset.bytes()), "CColonyLayout.handle overlaps CColonyLayout.pop_groups_count");
+static_assert((CColonyLayout::kPopGroupsDataOffset.bytes() + CColonyLayout::kPopGroupsDataSize <= CColonyLayout::kPopGroupsCountOffset.bytes()) || (CColonyLayout::kPopGroupsCountOffset.bytes() + CColonyLayout::kPopGroupsCountSize <= CColonyLayout::kPopGroupsDataOffset.bytes()), "CColonyLayout.pop_groups_data overlaps CColonyLayout.pop_groups_count");
 
 struct CCosmicStormLayout {
     static constexpr std::size_t kMinReadableSize   = 36u;

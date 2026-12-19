@@ -18,6 +18,7 @@
 #include <new>
 #include <vector>
 
+#include "mts_sdk/colony_view.h"
 #include "mts_sdk/ref_database_view.h"
 #include "win64_v462_9281/layouts.g.h"
 
@@ -649,6 +650,7 @@ inline bool should_verify_now() noexcept {
 // ============================================================================
 using V462RefDbHeaderLayout = ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseHeaderLayout;
 using V462RefDbSlotLayout   = ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseSlotLayout;
+using V462ColonyConstView   = ::mts::sdk::ColonyConstView<::mts::sdk::gen::win64_v462_9281::CColonyLayout>;
 
 using V462CountryRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
     V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CCountryLayout>;
@@ -774,8 +776,9 @@ bool compute_colony_occ_fingerprint(
     const uint32_t date_ticks = *reinterpret_cast<const uint32_t*>(gs + colony_rva::kGameStateDateTicksOff);
     const uint32_t rand_c4    = *reinterpret_cast<const uint32_t*>(gs + colony_rva::kGameStateRandSeedC4Off);
     const uint32_t col_h      = *reinterpret_cast<const uint32_t*>(colony + colony_rva::kColonyHandleOff);
-    const int32_t  pg_cnt     = *reinterpret_cast<const int32_t*>(colony + colony_rva::kColonyPopGroupsCountOff);
-    const uint32_t* pg_handles= *reinterpret_cast<const uint32_t* const*>(colony + colony_rva::kColonyPopGroupsDataOff);
+    const auto     colony_view = V462ColonyConstView::from_raw(colony);
+    const int32_t  pg_cnt     = colony_view.pop_groups_count();
+    const uint32_t* pg_handles= colony_view.pop_groups_data();
     if (pg_cnt < 0 || (pg_cnt > 0 && !pg_handles)) return false;
 
     // 1. Colony state hash: controller, governor, flags, modifier node dirty/id, buildings, districts,
@@ -993,8 +996,9 @@ void stage1_worker_fn(void* raw_ctx, uint32_t /*worker_idx*/, uint32_t /*num_wor
             }
 
             // Pre-warm unique uncached PopGroup equivalence classes on this active colony
-            const int32_t   pg_cnt     = *reinterpret_cast<const int32_t*>(item.colony + colony_rva::kColonyPopGroupsCountOff);
-            const uint32_t* pg_handles = *reinterpret_cast<const uint32_t* const*>(item.colony + colony_rva::kColonyPopGroupsDataOff);
+            const auto      colony_view = V462ColonyConstView::from_raw(item.colony);
+            const int32_t   pg_cnt      = colony_view.pop_groups_count();
+            const uint32_t* pg_handles  = colony_view.pop_groups_data();
             if (pg_cnt <= 0 || !pg_handles) continue;
 
             const int32_t scan_lim = (pg_cnt > 64) ? 64 : pg_cnt;
@@ -1386,7 +1390,7 @@ void __fastcall detour_calc_pop_ethic_weights(
     int64_t fast_total = 0;
     bool    got_fast   = false;
 
-    const int32_t pg_cnt = *reinterpret_cast<const int32_t*>(colony + colony_rva::kColonyPopGroupsCountOff);
+    const int32_t pg_cnt = V462ColonyConstView::from_raw(colony).pop_groups_count();
     const bool use_occ_cache = g_s7c.test_mode || g_s7c.enable_stage1 ||
                                (use_cached_country_attr != 0u && pg_cnt >= 12);
 
