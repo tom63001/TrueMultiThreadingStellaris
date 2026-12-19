@@ -17,6 +17,8 @@ bool run_s5_pacing_fixes_selftest();
 
 namespace {
 
+constexpr size_t kFixtureCountryHandleOff = 0x20u;
+
 int g_pass = 0;
 int g_fail = 0;
 
@@ -265,8 +267,8 @@ void test_phase2d_sparse_pools_and_pass2_bounds() {
           "s5_daily sparse CFleet (+0x30) resolves slot 49 and rejects mismatched generation");
 
     alignas(16) uint8_t null_country[64]{}, country_37[64]{};
-    *reinterpret_cast<uint32_t*>(null_country + mts::s5_daily_rva::kCountryHandleOff) = 0xFFFFFFFFu;
-    *reinterpret_cast<uint32_t*>(country_37   + mts::s5_daily_rva::kCountryHandleOff) = 0x08000025u;
+    *reinterpret_cast<uint32_t*>(null_country + kFixtureCountryHandleOff) = 0xFFFFFFFFu;
+    *reinterpret_cast<uint32_t*>(country_37   + kFixtureCountryHandleOff) = 0x08000025u;
     country_pool.init(64u, 37);
     country_pool.put(37u, country_37);
     check(mts::s5_daily_test_resolve_country(country_pool.hdr, null_country, 0x08000025u) == country_37 &&
@@ -345,6 +347,342 @@ void test_phase2d_sparse_pools_and_pass2_bounds() {
     }
 }
 
+void test_phase3d_country_const_view_s5_daily() {
+    using Hdr = ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseHeaderLayout;
+    struct Slot16 {
+        uint64_t meta = 0;
+        void*    ptr  = nullptr;
+    };
+    struct SparsePool {
+        uint8_t             hdr[0x80]{};
+        std::vector<Slot16> slots;
+
+        void init(uint32_t cap, int32_t max_id) {
+            std::memset(hdr, 0, sizeof(hdr));
+            slots.assign(cap, Slot16{});
+            *reinterpret_cast<Slot16**>(hdr + Hdr::kSlotsOffset.bytes())     = cap ? slots.data() : nullptr;
+            *reinterpret_cast<uint32_t*>(hdr + Hdr::kCapacityOffset.bytes()) = cap;
+            *reinterpret_cast<int32_t*>(hdr + Hdr::kMaxIdOffset.bytes())     = max_id;
+        }
+        void put(uint32_t idx, void* obj) { slots[idx].ptr = obj; }
+    };
+    struct MockPdxU32Arr {
+        void*     vtable = nullptr;
+        uint32_t* data   = nullptr;
+        int32_t   cap    = 0;
+        int32_t   size   = 0;
+    };
+    struct alignas(8) MockCloakAlliesArr {
+        uintptr_t vtable;
+        void**    data;
+        int32_t   cap;
+        int32_t   size;
+        void**    sbo_ptr;
+        uint8_t   has_sbo;
+        uint8_t   pad[7];
+    };
+    struct MockCountry {
+        std::vector<uint8_t> raw;
+        std::vector<uint8_t> own_buckets;
+        std::vector<uint8_t> ctype;
+        std::vector<uint8_t> vis_bytes;
+        uint32_t             vis_buf[16]{};
+        uint32_t             new_buf[16]{};
+
+        void init(uint32_t handle, const std::vector<mts::S5CloakEntry>& own_entries, uint32_t ctype_flags) {
+            raw.assign(0x3B00u, 0u);
+            ctype.assign(0x100u, 0u);
+            vis_bytes.assign(128u, 0u);
+            *reinterpret_cast<uint32_t*>(ctype.data() + 0x80u) = ctype_flags;
+
+            // Neighbor poison flanking +0x20 (+0x1c and +0x24)
+            *reinterpret_cast<uint32_t*>(raw.data() + 0x1cu)                     = 0xDEAD1C1Cu;
+            *reinterpret_cast<uint32_t*>(raw.data() + kFixtureCountryHandleOff)  = handle;
+            *reinterpret_cast<uint32_t*>(raw.data() + 0x24u)                     = 0xBEEF2424u;
+            *reinterpret_cast<const uint8_t**>(raw.data() + mts::s5_daily_rva::kCountryVisDataOff) = vis_bytes.data();
+            *reinterpret_cast<int32_t*>(raw.data() + mts::s5_daily_rva::kCountryVisLenOff)         = static_cast<int32_t>(vis_bytes.size());
+            *reinterpret_cast<const uint8_t**>(raw.data() + mts::s5_daily_rva::kCountryTypePtrOff) = ctype.data();
+
+            own_buckets.assign(own_entries.size() * 0xACu + 1u, 0u);
+            for (size_t i = 0; i < own_entries.size(); ++i) {
+                uint8_t* b = own_buckets.data() + i * 0xACu;
+                b[0] = 1u;
+                *reinterpret_cast<uint32_t*>(b + 4u)    = own_entries[i].sys_h;
+                *reinterpret_cast<int32_t*>(b + 0xA8u)  = 2;
+                *reinterpret_cast<int32_t*>(b + 8u + 2u * 8u) = own_entries[i].strength;
+            }
+            own_buckets[own_entries.size() * 0xACu] = 0xFFu;
+
+            uint8_t* cd = raw.data() + mts::s5_daily_rva::kCountryCloakDetectOff;
+            *reinterpret_cast<void**>(cd + 0x00u)    = raw.data();
+            *reinterpret_cast<uint8_t**>(cd + 0x10u) = own_buckets.data();
+            *reinterpret_cast<int32_t*>(cd + 0x18u)  = static_cast<int32_t>(own_entries.size());
+
+            auto* va = reinterpret_cast<MockPdxU32Arr*>(raw.data() + mts::s5_daily_rva::kCountryVisFleetsOff);
+            va->data = vis_buf;
+            va->cap  = 16;
+            auto* na = reinterpret_cast<MockPdxU32Arr*>(raw.data() + mts::s5_daily_rva::kCountryNewlyVisFleetsOff);
+            na->data = new_buf;
+            na->cap  = 16;
+        }
+    };
+
+    // High-VA vtable page for country_is_valid(country) ([country+0x18..0x1f]) so +0x1c stays poisoned (>= 0x800)
+    void* high_vt_page = nullptr;
+    const uintptr_t vt_hints[] = { 0x0000099900990000ULL, 0x00000AAA00AA0000ULL, 0x00000BBB00BB0000ULL };
+    for (uintptr_t h : vt_hints) {
+        high_vt_page = VirtualAlloc(reinterpret_cast<void*>(h), 0x1000u, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+        if (high_vt_page) break;
+    }
+    if (!high_vt_page) {
+        high_vt_page = VirtualAlloc(nullptr, 0x1000u, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    }
+    auto valid_vfn = +[](void*) -> uint8_t { return 1u; };
+    void** high_country_vt = static_cast<void**>(high_vt_page);
+    if (high_country_vt) {
+        high_country_vt[1] = reinterpret_cast<void*>(valid_vfn);
+    }
+
+    constexpr size_t kMockPeSpan = 0x03500000u;
+    uint8_t* mock_pe = static_cast<uint8_t*>(VirtualAlloc(nullptr, kMockPeSpan, MEM_RESERVE, PAGE_NOACCESS));
+    check(mock_pe != nullptr && high_country_vt != nullptr, "Phase 3D S5 fixture: reserved mock PE & high-VA vtable");
+    if (!mock_pe || !high_country_vt) {
+        if (high_vt_page) VirtualFree(high_vt_page, 0, MEM_RELEASE);
+        if (mock_pe) VirtualFree(mock_pe, 0, MEM_RELEASE);
+        return;
+    }
+
+    auto commit_rva = [&](uint32_t rva) -> bool {
+        const uintptr_t page = (reinterpret_cast<uintptr_t>(mock_pe) + rva) & ~uintptr_t{0xFFFu};
+        return VirtualAlloc(reinterpret_cast<void*>(page), 0x2000u, MEM_COMMIT, PAGE_READWRITE) != nullptr;
+    };
+    const uint32_t rvas[] = {
+        mts::s5_daily_rva::kGameStatePtr,      mts::s5_daily_rva::kGalObjPoolPtr,
+        mts::s5_daily_rva::kNullGalObjPtr,     mts::s5_daily_rva::kFleetPoolPtr,
+        mts::s5_daily_rva::kNullFleetPtr,      mts::s5_daily_rva::kCountryPoolPtr,
+        mts::s5_daily_rva::kNullCountryPtr,    mts::s5_daily_rva::kGameRuleManagerPtr,
+        mts::s5_daily_rva::kGlobalFowOffFlag,
+    };
+    bool ok_commit = true;
+    for (uint32_t r : rvas) {
+        if (!commit_rva(r)) ok_commit = false;
+    }
+    check(ok_commit, "Phase 3D S5 fixture: committed mock PE globals");
+
+    if (ok_commit) {
+        MockCountry self_37{}, ally_189{}, enemy_250{}, other_oob_300{}, ally_oob_2053{};
+        self_37.init(0x08000025u,       { { 0x0200005Bu, 4 } },                       (1u << 9));
+        ally_189.init(0x050000BDu,      { { 0x0200005Bu, 9 }, { 0x0200005Fu, 6 } },   (1u << 9));
+        enemy_250.init(0x090000FAu,     { { 0x0200005Fu, 77 } },                      (1u << 9));
+        other_oob_300.init(0x0400012Cu, {},                                           (1u << 9));
+        ally_oob_2053.init(0x04000805u, {},                                           (1u << 9));
+        self_37.vis_bytes[91] = 3u; // sys 91 visible; sys 95 dark (0)
+
+        SparsePool gal_pool{}, fleet_pool{}, country_pool{};
+        country_pool.init(512u, 260); // sparse slots 37, 189, 250 <= max_id 260; slot 300 > max_id (OOB for Pass2 CSR)
+        country_pool.put(37u,  self_37.raw.data());
+        country_pool.put(189u, ally_189.raw.data());
+        country_pool.put(250u, enemy_250.raw.data());
+        country_pool.put(300u, other_oob_300.raw.data());
+
+        void* gal_vt[2]   = { nullptr, reinterpret_cast<void*>(valid_vfn) };
+        void* fleet_vt[5] = { nullptr, nullptr, nullptr, nullptr, reinterpret_cast<void*>(valid_vfn) };
+        alignas(16) uint8_t sys_91[0x40]{}, sys_95[0x40]{};
+        *reinterpret_cast<void***>(sys_91) = gal_vt;
+        *reinterpret_cast<void***>(sys_95) = gal_vt;
+        *reinterpret_cast<uint32_t*>(sys_91 + mts::s5_daily_rva::kGalObjHandleOff) = 0x0200005Bu;
+        *reinterpret_cast<uint32_t*>(sys_95 + mts::s5_daily_rva::kGalObjHandleOff) = 0x0200005Fu;
+        gal_pool.init(128u, 95);
+        gal_pool.put(91u, sys_91);
+        gal_pool.put(95u, sys_95);
+
+        auto make_fleet = [&](uint32_t fh, uint32_t owner_h, uint32_t sys_h) {
+            std::vector<uint8_t> f(0x1400u, 0u);
+            *reinterpret_cast<void***>(f.data() + 0x18u) = fleet_vt;
+            *reinterpret_cast<uint32_t*>(f.data() + mts::s5_daily_rva::kFleetHandleOff)        = fh;
+            *reinterpret_cast<int32_t*>(f.data()  + mts::s5_daily_rva::kFleetShipCountOff)     = 4;
+            *reinterpret_cast<int32_t*>(f.data()  + mts::s5_daily_rva::kFleetDisabledCountOff) = 0;
+            *reinterpret_cast<uint32_t*>(f.data() + mts::s5_daily_rva::kFleetOwnerHandleOff)   = owner_h;
+            *reinterpret_cast<uint32_t*>(f.data() + mts::s5_daily_rva::kFleetSysHandleOff)     = sys_h;
+            return f;
+        };
+        auto flt_self    = make_fleet(0x0600000Cu, 0x08000025u, 0x0200005Fu);
+        auto flt_ally    = make_fleet(0x0600001Du, 0x050000BDu, 0x0200005Fu);
+        auto flt_enemy   = make_fleet(0x06000029u, 0x090000FAu, 0xFFFFFFFFu); // sys_valid==0: visible ONLY via Step 2a own-CSR
+        auto flt_unowned = make_fleet(0x06000037u, 0xFFFFFFFFu, 0x0200005Bu); // null fowner -> 0xFFFFFFFFu
+        fleet_pool.init(64u, 55);
+        fleet_pool.put(12u, flt_self.data());
+        fleet_pool.put(29u, flt_ally.data());
+        fleet_pool.put(41u, flt_enemy.data());
+        fleet_pool.put(55u, flt_unowned.data());
+
+        std::vector<uint8_t> gs(0x800u, 0u), gal_mgr(0x1100u, 0u);
+        uint8_t dummy_rmgr = 1u;
+        const uint32_t active_countries[] = {
+            0x01000005u, // sparse hole
+            0x99000025u, // stale generation on slot 37
+            0x08000025u, // self_37
+            0x050000BDu, // ally_189
+            0x090000FAu, // enemy_250
+            0x0400012Cu, // other_oob_300 (> max_id 260)
+        };
+        const uint32_t active_systems[] = { 0x0200005Bu, 0x0200005Fu };
+        const uint32_t active_fleets[]  = { 0x0600000Cu, 0x0600001Du, 0x06000029u, 0x06000037u };
+
+        *reinterpret_cast<uint8_t**>(gs.data() + 0x750u)        = gal_mgr.data();
+        *reinterpret_cast<int32_t*>(gal_mgr.data() + 0x106cu)   = 55;
+        *reinterpret_cast<const uint32_t**>(gs.data() + 0x350u) = active_countries;
+        *reinterpret_cast<int32_t*>(gs.data() + 0x35cu)         = 6;
+        *reinterpret_cast<const uint32_t**>(gs.data() + 0x380u) = active_systems;
+        *reinterpret_cast<int32_t*>(gs.data() + 0x38cu)         = 2;
+        *reinterpret_cast<const uint32_t**>(gs.data() + 0x2f0u) = active_fleets;
+        *reinterpret_cast<int32_t*>(gs.data() + 0x2fcu)         = 4;
+
+        // kNullCountryPtr = nullptr so unresolved fleet owner yields fowner == nullptr -> : 0xFFFFFFFFu branch
+        *reinterpret_cast<void**>(mock_pe + mts::s5_daily_rva::kGameStatePtr)       = gs.data();
+        *reinterpret_cast<void**>(mock_pe + mts::s5_daily_rva::kGalObjPoolPtr)      = gal_pool.hdr;
+        *reinterpret_cast<void**>(mock_pe + mts::s5_daily_rva::kNullGalObjPtr)      = nullptr;
+        *reinterpret_cast<void**>(mock_pe + mts::s5_daily_rva::kFleetPoolPtr)       = fleet_pool.hdr;
+        *reinterpret_cast<void**>(mock_pe + mts::s5_daily_rva::kNullFleetPtr)       = nullptr;
+        *reinterpret_cast<void**>(mock_pe + mts::s5_daily_rva::kCountryPoolPtr)     = country_pool.hdr;
+        *reinterpret_cast<void**>(mock_pe + mts::s5_daily_rva::kNullCountryPtr)     = nullptr;
+        *reinterpret_cast<void**>(mock_pe + mts::s5_daily_rva::kGameRuleManagerPtr) = &dummy_rmgr;
+        *reinterpret_cast<uint8_t*>(mock_pe + mts::s5_daily_rva::kGlobalFowOffFlag) = 0u;
+
+        static void*                        s_self_ptr      = nullptr;
+        static void*                        s_ally_ptr      = nullptr;
+        static void*                        s_ally_oob_ptr  = nullptr;
+        static void*                        s_heap_buf_1[4] = {};
+        static void*                        s_heap_buf_2[4] = {};
+        static int                          s_allies_mode   = 0;
+        static uint32_t                     s_free_calls    = 0;
+        static void*                        s_last_freed    = nullptr;
+        static uint32_t                     s_cloak_fb      = 0;
+        static uint32_t                     s_init_own_orig = 0;
+        static uint32_t                     s_self_rel_reqs = 0;
+        static std::vector<mts::S5CloakEntry> s_eff_writes;
+
+        s_self_ptr      = self_37.raw.data();
+        s_ally_ptr      = ally_189.raw.data();
+        s_ally_oob_ptr  = ally_oob_2053.raw.data();
+        s_free_calls    = 0;
+        s_last_freed    = nullptr;
+        s_cloak_fb      = 0;
+        s_init_own_orig = 0;
+        s_self_rel_reqs = 0;
+        s_eff_writes.clear();
+
+        mts::S5DailySensorTestEnv env{};
+        env.exe_base            = reinterpret_cast<uintptr_t>(mock_pe);
+        env.orig_cloak_det_upd  = +[](void*) { ++s_cloak_fb; };
+        env.orig_cloak_init_own = +[](void*) { ++s_init_own_orig; };
+        env.fn_crt_free         = +[](void* p) { ++s_free_calls; s_last_freed = p; };
+        env.fn_sys_blocks       = +[](void*, void*) -> uint8_t { return 0u; };
+        env.fn_cloak_eff_ins    = +[](void*, void* out_pair, uint32_t, const uint32_t* k, const int32_t* v) -> void* {
+            static_cast<uint8_t*>(out_pair)[8] = 1u;
+            s_eff_writes.push_back({ *k, *v });
+            return nullptr;
+        };
+        env.fn_get_allies = +[](void*, void* raw_arr) {
+            auto* arr = static_cast<MockCloakAlliesArr*>(raw_arr);
+            if (s_allies_mode == 0) {
+                s_heap_buf_1[0] = nullptr;
+                s_heap_buf_1[1] = s_self_ptr; // self-skip
+                s_heap_buf_1[2] = s_ally_ptr; // sparse ally 189
+                arr->data    = s_heap_buf_1;
+                arr->cap     = 4;
+                arr->size    = 3;
+                arr->has_sbo = 0u;
+            } else {
+                s_heap_buf_2[0] = s_self_ptr;
+                s_heap_buf_2[1] = s_ally_ptr;
+                s_heap_buf_2[2] = s_ally_oob_ptr; // aidx 2053 >= 2048 -> OOB cleanup + fallback
+                arr->data    = s_heap_buf_2;
+                arr->cap     = 4;
+                arr->size    = 3;
+                arr->has_sbo = 0u;
+            }
+        };
+        env.fn_rel_flags = +[](void* other, uint32_t* out_flags, void* viewer) -> uint32_t* {
+            if (other == viewer) ++s_self_rel_reqs;
+            *out_flags = (other == s_ally_ptr && viewer == s_self_ptr) ? (1u << 3) : 0u;
+            return out_flags;
+        };
+        env.orig_pass1_wrap = +[](void* cd_arg, uint32_t, uint32_t, uint32_t) {
+            // 1) Distinct self (37) + ally (189) sparse merge with +0x1c=0xDEAD1C1C poison & self-skip
+            s_allies_mode = 0;
+            mts::s5_daily_test_invoke_cloak_detect_update(cd_arg);
+            std::sort(s_eff_writes.begin(), s_eff_writes.end(),
+                      [](const auto& a, const auto& b) { return a.sys_h < b.sys_h; });
+            check(s_cloak_fb == 0u && s_free_calls == 1u && s_last_freed == s_heap_buf_1 &&
+                  s_eff_writes.size() == 2u &&
+                  s_eff_writes[0].sys_h == 0x0200005Bu && s_eff_writes[0].strength == 9 &&
+                  s_eff_writes[1].sys_h == 0x0200005Fu && s_eff_writes[1].strength == 6,
+                  "Phase 3D Cloak: Pass1 + CloakDetectUpdate merge distinct self vs sparse ally with +0x1c poison");
+
+            // 2) Ally OOB (slot 2053 >= 2048) frees heap allies buffer before fallback
+            s_allies_mode = 1;
+            mts::s5_daily_test_invoke_cloak_detect_update(cd_arg);
+            check(s_cloak_fb == 1u && s_free_calls == 2u && s_last_freed == s_heap_buf_2,
+                  "Phase 3D Cloak: ally OOB (>= 2048) cleans up heap allies array and falls back cleanly");
+
+            // 3) Unchanged O(1) skip, then mark_cloak_shadow_dirty via CloakInitOwn invalidates self shadow
+            s_allies_mode = 0;
+            const size_t writes_before = s_eff_writes.size();
+            mts::s5_daily_test_invoke_cloak_detect_update(cd_arg);
+            check(s_cloak_fb == 1u && s_eff_writes.size() == writes_before,
+                  "Phase 3D Cloak: unchanged signature takes O(1) skip");
+            mts::s5_daily_test_invoke_cloak_init_own(cd_arg);
+            mts::s5_daily_test_invoke_cloak_detect_update(cd_arg);
+            check(s_init_own_orig == 1u && s_cloak_fb == 2u,
+                  "Phase 3D Cloak: mark_cloak_shadow_dirty marks owner shadow dirty with +0x1c poison");
+        };
+        env.orig_pass2_dispatch = +[](void* self_arg, void* enemy_arg, void*, void*) {
+            mts::s5_daily_test_invoke_update_visible_fleets(self_arg);
+            mts::s5_daily_test_invoke_update_visible_fleets(enemy_arg);
+        };
+
+        mts::s5_daily_test_configure_sensor_env(&env);
+
+        // Execute Pass1 + CloakDetectUpdate + mark_cloak_shadow_dirty (all countries carry +0x1c = 0xDEAD1C1Cu)
+        uint8_t* self_cd = self_37.raw.data() + mts::s5_daily_rva::kCountryCloakDetectOff;
+        mts::s5_daily_test_invoke_pass1_wrapper(self_cd, 0u, 6u, 0u);
+
+        // Execute Pass2 snapshot + UpdateVisibleFleets (fow_off == 0; high-VA vtable keeps +0x1c poisoned != handle)
+        *reinterpret_cast<void***>(self_37.raw.data()   + 0x18u) = high_country_vt;
+        *reinterpret_cast<void***>(enemy_250.raw.data() + 0x18u) = high_country_vt;
+        check(*reinterpret_cast<const uint32_t*>(self_37.raw.data()   + 0x1cu) != 0x08000025u &&
+              *reinterpret_cast<const uint32_t*>(ally_189.raw.data()  + 0x1cu) == 0xDEAD1C1Cu &&
+              *reinterpret_cast<const uint32_t*>(other_oob_300.raw.data() + 0x1cu) == 0xDEAD1C1Cu,
+              "Phase 3D Pass2: +0x1c neighbor word remains poisoned across self, ally, and OOB other");
+
+        mts::s5_daily_test_invoke_pass2_dispatch(self_37.raw.data(), enemy_250.raw.data(), nullptr, nullptr);
+
+        const auto* self_va  = reinterpret_cast<const MockPdxU32Arr*>(self_37.raw.data()   + mts::s5_daily_rva::kCountryVisFleetsOff);
+        const auto* enemy_va = reinterpret_cast<const MockPdxU32Arr*>(enemy_250.raw.data() + mts::s5_daily_rva::kCountryVisFleetsOff);
+        check(s_self_rel_reqs == 0u &&
+              self_va->size == 3 &&
+              self_va->data[0] == 0x0600000Cu &&
+              self_va->data[1] == 0x0600001Du &&
+              self_va->data[2] == 0x06000037u,
+              "Phase 3D VisFleets: self + allied other + vis-system null-fowner fleet visible; enemy & OOB other skipped");
+        check(enemy_va->size == 1 && enemy_va->data[0] == 0x06000029u,
+              "Phase 3D Pass2: null fowner -> 0xFFFFFFFFu excluded from owner CSR; enemy sees only own fleet");
+
+        // Also exercise UpdateVisibleFleets self-read with raw 0xDEAD1C1Cu at +0x1c under fow_off = 1
+        *reinterpret_cast<uint32_t*>(enemy_250.raw.data() + 0x1cu) = 0xDEAD1C1Cu;
+        *reinterpret_cast<uint8_t*>(mock_pe + mts::s5_daily_rva::kGlobalFowOffFlag) = 1u;
+        mts::s5_daily_test_invoke_pass2_dispatch(self_37.raw.data(), enemy_250.raw.data(), nullptr, nullptr);
+        check(enemy_va->size == 4 && enemy_va->data[0] == 0x0600000Cu && enemy_va->data[3] == 0x06000037u,
+              "Phase 3D VisFleets: self handle read ignores raw 0xDEAD1C1C neighbor poison at +0x1c");
+
+        mts::s5_daily_test_configure_sensor_env(nullptr);
+    }
+
+    VirtualFree(high_vt_page, 0, MEM_RELEASE);
+    VirtualFree(mock_pe, 0, MEM_RELEASE);
+}
+
 } // namespace
 
 int main() {
@@ -356,6 +694,7 @@ int main() {
     test_pool_stress();
     test_pacing_fixes();
     test_phase2d_sparse_pools_and_pass2_bounds();
+    test_phase3d_country_const_view_s5_daily();
 
     std::printf("test_s5_daily: %d passed, %d failed\n", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;

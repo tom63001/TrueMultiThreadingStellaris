@@ -191,7 +191,6 @@ inline constexpr size_t   kBordersList2CntOff        = 0x64u;
 
 // CCountry
 inline constexpr size_t   kCountryIface18Off         = 0x18u;
-inline constexpr size_t   kCountryHandleOff          = 0x20u;
 inline constexpr size_t   kCountrySensorDirty88Off   = 0x88u;
 inline constexpr size_t   kCountryBpAccessDataOff    = 0x1d0u;
 inline constexpr size_t   kCountryBpAccessCntOff     = 0x1dcu;

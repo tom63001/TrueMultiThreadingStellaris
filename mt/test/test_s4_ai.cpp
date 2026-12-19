@@ -21,6 +21,7 @@
 namespace {
 
 using V462RefDbHdr = ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseHeaderLayout;
+constexpr size_t kFixtureCountryHandleOff = 0x20u;
 
 int g_pass = 0;
 int g_fail = 0;
@@ -379,8 +380,8 @@ struct MockBpEnv {
     struct alignas(64) CountryObj {
         uint8_t data[0x3a00]{};
         void set_valid_vt(void** v) { *reinterpret_cast<void***>(data + mts::s4_ai_rva::kCountryValidIfaceOff) = v; }
-        void set_handle(uint32_t h) { *reinterpret_cast<uint32_t*>(data + mts::s4_ai_rva::kCountryHandleOff) = h; }
-        uint32_t handle() const     { return *reinterpret_cast<const uint32_t*>(data + mts::s4_ai_rva::kCountryHandleOff); }
+        void set_handle(uint32_t h) { *reinterpret_cast<uint32_t*>(data + kFixtureCountryHandleOff) = h; }
+        uint32_t handle() const     { return *reinterpret_cast<const uint32_t*>(data + kFixtureCountryHandleOff); }
         bool is_valid() const {
             const auto* vt = *reinterpret_cast<void* const* const*>(data + mts::s4_ai_rva::kCountryValidIfaceOff);
             return reinterpret_cast<uint8_t(__fastcall*)(const void*)>(vt[1])(data + mts::s4_ai_rva::kCountryValidIfaceOff) != 0u;
@@ -1302,8 +1303,8 @@ void test_phase2d_sparse_pool_resolvers() {
                "Phase 2D-1a: CBypass slot recycling invalidates old generation handle");
 
     alignas(16) uint8_t null_c[64]{}, c_44[64]{};
-    *reinterpret_cast<uint32_t*>(null_c + mts::s4_ai_rva::kCountryHandleOff) = 0xFFFFFFFFu;
-    *reinterpret_cast<uint32_t*>(c_44   + mts::s4_ai_rva::kCountryHandleOff) = 0x0500002Cu;
+    *reinterpret_cast<uint32_t*>(null_c + kFixtureCountryHandleOff) = 0xFFFFFFFFu;
+    *reinterpret_cast<uint32_t*>(c_44   + kFixtureCountryHandleOff) = 0x0500002Cu;
     sparse_country.init(64u, 44);
     sparse_country.put(44u, c_44);
     check_cond(mts::s4_ai_test_resolve_country(sparse_country.hdr, null_c, 0x0500002Cu) == c_44 &&
@@ -1334,6 +1335,114 @@ void test_phase2d_sparse_pool_resolvers() {
                "Phase 2D-1a: CCosmicStorm slot reuse invalidates stale handle and resolves MSB-set handle");
 }
 
+// ============================================================================
+// Test 10: Phase 3D CountryConstView Self vs Controlling Handle Stamps
+// ============================================================================
+void test_phase3d_country_handle_stamps() {
+    std::printf("[Test 10] Phase 3D CountryConstView self vs controlling handle stamps...\n");
+
+    MockBpEnv m{};
+    m.init_all();
+    MockBpEnv::active = &m;
+
+    // High-VA vtable keeps +0x18..+0x1f valid on ctrl/owner while guaranteeing non-zero poison at +0x1c.
+    void* hi_vt_mem = VirtualAlloc(
+        reinterpret_cast<void*>(0x000002CC00000000ULL), 4096u, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    void** hi_vt = hi_vt_mem ? static_cast<void**>(hi_vt_mem) : m.vt_valid;
+    if (hi_vt_mem) {
+        std::memcpy(hi_vt, m.vt_valid, sizeof(m.vt_valid));
+    }
+
+    // Distinct sparse slots & generations: self=c[0]@3 (0x5A), ctrl=c[1]@6 (0xC7), owner=c[2]@5 (0x21).
+    m.country_pool.init(16u, 6);
+    m.c[0].set_handle(0x5A000003u);
+    m.c[1].set_valid_vt(hi_vt);
+    m.c[1].set_handle(0xC7000006u);
+    m.c[2].set_valid_vt(hi_vt);
+    m.c[2].set_handle(0x21000005u);
+    m.country_pool.put(3u, &m.c[0]);
+    m.country_pool.put(6u, &m.c[1]);
+    m.country_pool.put(5u, &m.c[2]);
+
+    // Neighbor poison at +0x1c (and +0x24) around +0x20 handle on self, ctrl, and owner.
+    *reinterpret_cast<uint32_t*>(m.c[0].data + 0x1cu) = 0xDEAD0002u;
+    *reinterpret_cast<uint32_t*>(m.c[0].data + 0x24u) = 0xCAFE0002u;
+    *reinterpret_cast<uint32_t*>(m.c[1].data + 0x24u) = 0xCAFE0001u;
+    *reinterpret_cast<uint32_t*>(m.c[2].data + 0x24u) = 0xCAFE0004u;
+    const uint32_t ctrl_poison_1c = *reinterpret_cast<const uint32_t*>(m.c[1].data + 0x1cu);
+
+    m.sys[0].set_owner(m.c[2].handle());
+    m.bp_gw.set_ctrl_h(m.c[1].handle());
+    m.rel_keys[1][0] = m.c[0].handle(); // full 32-bit 0x5A000003u required for relation lookup
+    m.rel_vals[1][0] = &m.rel_01;
+    m.c[1].set_rel_map(&m.c[1], m.rel_keys[1], m.rel_vals[1], 1);
+    m.rel_01.set_flags(0x8u); // closed borders, truce == 0
+    m.acc_buf[0][0] = 0u;     // deny access bitmap -> requires owner.hos[self_idx=3]
+    std::memset(m.hos_buf, 0, sizeof(m.hos_buf));
+    m.hos_buf[2][3] = 0x02u;  // owner hostile ONLY to self_idx=3 (not 2, not 6)
+
+    mts::S4AiBypassCache cache{};
+    const bool heap_ok = cache.init_heap();
+    uint64_t calls = 0u, hits = 0u, cross_hits = 0u, scope_hits = 0u;
+    auto env = m.make_env(22u, 1u);
+
+    auto eval_once = [&](const mts::S4AiBypassEnv& e) -> uint8_t {
+        return mts::s4_ai_bypass_can_use_eval(
+            &m.bp_gw, &m.c[0], cache, e, false, 0u, 0u, 0u,
+            &MockBpEnv::oracle_can_use, &calls, &hits, &cross_hits, &scope_hits);
+    };
+
+    // 1. Distinct self (idx 3) vs ctrl (idx 6) hostile bytes: catches accidental self-country reuse!
+    const uint8_t r_closed_a = eval_once(env);
+    const uint8_t r_closed_b = eval_once(env);
+    const uint64_t ch_after_closed = cross_hits;
+    m.hos_buf[0][6] = 0x02u; // mutate ONLY self.hos[ctrl_idx=6], leaving self.hos[self_idx=3] == 0!
+    const uint8_t r_ctrl_hos_a = eval_once(env);
+    const uint8_t r_ctrl_hos_b = eval_once(env);
+    const uint64_t ch_after_ctrl = cross_hits;
+    m.hos_buf[2][3] = 0x00u; // mutate owner.hos[self_idx=3] while setting owner.hos[ctrl_idx=6] = 2
+    m.hos_buf[2][6] = 0x02u;
+    const uint8_t r_self_nohos = eval_once(env);
+    m.hos_buf[2][3] = 0x02u;
+
+    check_cond(heap_ok && ctrl_poison_1c != 0u &&
+               r_closed_a == 0u && r_closed_b == 0u && ch_after_closed == 1u &&
+               r_ctrl_hos_a == 1u && r_ctrl_hos_b == 1u && ch_after_ctrl == 2u &&
+               r_self_nohos == 0u,
+               "Phase 3D: +0x1c poison & distinct self(3) vs ctrl(6) hostile indices/generations stay bit-exact");
+
+    // 2. Out-of-bounds hostile index (ctrl_idx=6 >= hos_cnt=6, and self_idx=3 >= owner hos_cnt=3) -> diplo_ready=false
+    m.c[0].set_hostile(m.hos_buf[0], 6);
+    const uint64_t ch_oob0 = cross_hits;
+    const uint8_t r_oob_ctrl0 = eval_once(env);
+    const uint8_t r_oob_ctrl1 = eval_once(env);
+    m.c[0].set_hostile(m.hos_buf[0], 8);
+    m.c[2].set_hostile(m.hos_buf[2], 3);
+    const uint8_t r_oob_self0 = eval_once(env);
+    const uint8_t r_oob_self1 = eval_once(env);
+    check_cond(r_oob_ctrl0 == 0u && r_oob_ctrl1 == 0u &&
+               r_oob_self0 == 0u && r_oob_self1 == 0u && cross_hits == ch_oob0,
+               "Phase 3D: out-of-bounds self/ctrl hostile index sets diplo_ready=false (0 cross-phase cache hits)");
+
+    // 3. ctrl == country_b skip: even with self hos_cnt=2 (< self_idx=3) & null_relation=nullptr, ctrl block is skipped
+    m.c[0].set_valid_vt(hi_vt);
+    m.c[0].set_hostile(m.hos_buf[0], 2);
+    m.bp_gw.set_sys78(m.sys[2].handle()); // unowned sys[2] -> owner_valid=false
+    m.bp_gw.set_ctrl_h(m.c[0].handle());  // ctrl resolves to &m.c[0] == country_b
+    auto env_self_ctrl = env;
+    env_self_ctrl.null_relation = nullptr;
+    const uint64_t ch_skip0 = cross_hits;
+    const uint8_t r_skip_a = eval_once(env_self_ctrl);
+    const uint8_t r_skip_b = eval_once(env_self_ctrl);
+    check_cond(r_skip_a == 1u && r_skip_b == 1u && cross_hits == ch_skip0 + 1u,
+               "Phase 3D: ctrl == country_b skips ctrl handle/hostile/relation reads and preserves diplo_ready=true");
+
+    cache.free_heap();
+    if (hi_vt_mem) {
+        VirtualFree(hi_vt_mem, 0u, MEM_RELEASE);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1347,6 +1456,7 @@ int main() {
     test_multithreaded_and_contract();
     test_live_pe64_stellaris();
     test_phase2d_sparse_pool_resolvers();
+    test_phase3d_country_handle_stamps();
 
     std::printf("\n=== Summary: %d PASS, %d FAIL ===\n", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;

@@ -147,7 +147,6 @@ inline constexpr size_t   kFleetCloakPtrOff         = 0x12b8u;
 inline constexpr size_t   kFleetDisabledCountOff    = 0x1340u;
 inline constexpr size_t   kFleetMiaCountOff         = 0x134cu;
 
-inline constexpr size_t   kCountryHandleOff         = 0x20u;
 inline constexpr size_t   kCountrySensorCountOff    = 0x6cu;
 inline constexpr size_t   kCountryRestrictDataOff   = 0xe0u;
 inline constexpr size_t   kCountryRestrictCountOff  = 0xecu;

@@ -21,6 +21,8 @@ namespace {
 
 using V462RefDbHdr = ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseHeaderLayout;
 
+constexpr size_t kFixtureCountryHandleOff = 0x20u;
+
 int g_pass = 0;
 int g_fail = 0;
 
@@ -553,8 +555,8 @@ void test_phase2d_sparse_pools_and_hoisted_sector_bfs() {
     CHECK(mts::s4_daily_test_resolve_galobj(gal_pool.hdr, null_gal.raw, 0x0300001Du) == null_gal.raw);
 
     alignas(16) uint8_t null_c[64]{}, c_31[64]{}, null_f[64]{}, f_45[64]{}, null_col[32]{}, col_59[32]{};
-    *reinterpret_cast<uint32_t*>(null_c   + mts::s4_daily_rva::kCountryHandleOff) = 0xFFFFFFFFu;
-    *reinterpret_cast<uint32_t*>(c_31     + mts::s4_daily_rva::kCountryHandleOff) = 0x0200001Fu;
+    *reinterpret_cast<uint32_t*>(null_c   + kFixtureCountryHandleOff) = 0xFFFFFFFFu;
+    *reinterpret_cast<uint32_t*>(c_31     + kFixtureCountryHandleOff) = 0x0200001Fu;
     *reinterpret_cast<uint32_t*>(null_f   + 0x30u) = 0xFFFFFFFFu;
     *reinterpret_cast<uint32_t*>(f_45     + 0x30u) = 0x0300002Du;
     *reinterpret_cast<uint32_t*>(null_col + 0x10u) = 0xFFFFFFFFu;
@@ -590,6 +592,137 @@ void test_phase2d_sparse_pools_and_hoisted_sector_bfs() {
     }
 }
 
+uint32_t g_p3d_rel_flags_val    = 0u;
+uint32_t g_p3d_rel_flags_calls  = 0u;
+uint32_t g_p3d_cansee_sys_calls = 0u;
+
+uint8_t __fastcall mock_p3d_fleet_valid_true(void*) { return 1u; }
+uint8_t __fastcall mock_p3d_fleet_valid_false(void*) { return 0u; }
+uint8_t __fastcall mock_p3d_orig_cansee(void*, void*, uint8_t) { return 0xAAu; }
+uint32_t* __fastcall mock_p3d_rel_flags(void*, uint32_t* out_flags, void*) {
+    ++g_p3d_rel_flags_calls;
+    *out_flags = g_p3d_rel_flags_val;
+    return out_flags;
+}
+uint8_t __fastcall mock_p3d_cansee_sys(void*, void*, uint8_t) {
+    ++g_p3d_cansee_sys_calls;
+    return 0u;
+}
+uint8_t __fastcall mock_p3d_get_sys_vis(void*, void*) { return 0u; }
+
+void test_phase3d_country_can_see_fleet() {
+    std::printf("[Test 8] Phase 3D detour_country_can_see_fleet CountryConstView handle migration...\n");
+
+    struct Slot16 { uint64_t meta = 0; void* ptr = nullptr; };
+    struct SparsePool {
+        uint8_t hdr[0x40]{};
+        std::vector<Slot16> slots;
+        void init(uint32_t cap, int32_t max_id) {
+            std::memset(hdr, 0, sizeof(hdr));
+            slots.assign(cap, Slot16{});
+            Slot16* sp = cap ? slots.data() : nullptr;
+            std::memcpy(hdr + V462RefDbHdr::kSlotsOffset.bytes(), &sp, 8u);
+            std::memcpy(hdr + V462RefDbHdr::kCapacityOffset.bytes(), &cap, 4u);
+            std::memcpy(hdr + V462RefDbHdr::kMaxIdOffset.bytes(), &max_id, 4u);
+        }
+        void put(uint32_t idx, void* obj) { slots[idx].ptr = obj; }
+    };
+
+    std::vector<uint8_t> self_c(0x3000u, 0u), ally_c(0x3000u, 0u), null_c(0x3000u, 0u);
+    std::vector<uint8_t> fleet(0x1400u, 0u), ally_ctype(0x100u, 0u);
+
+    constexpr uint32_t kSelfHandle     = 0x02000015u; // slot 21, gen 0x02
+    constexpr uint32_t kStaleGenHandle = 0x07000015u; // same low-24 slot 21, differing high-8 gen 0x07
+    constexpr uint32_t kAllyHandle     = 0x0400002Au; // slot 42, gen 0x04
+
+    // Neighbor poison at +0x1c (and +0x24) surrounding CCountry.handle (+0x20)
+    *reinterpret_cast<uint32_t*>(self_c.data() + 0x1cu)                     = 0xDEADBEEFu;
+    *reinterpret_cast<uint32_t*>(self_c.data() + kFixtureCountryHandleOff)  = kSelfHandle;
+    *reinterpret_cast<uint32_t*>(self_c.data() + 0x24u)                     = 0xCAFEBABEu;
+
+    *reinterpret_cast<uint32_t*>(ally_c.data() + 0x1cu)                     = 0xFEEDFACEu;
+    *reinterpret_cast<uint32_t*>(ally_c.data() + kFixtureCountryHandleOff)  = kAllyHandle;
+    *reinterpret_cast<uint32_t*>(ally_c.data() + 0x24u)                     = 0xBAADF00Du;
+    *reinterpret_cast<const uint8_t**>(ally_c.data() + mts::s4_daily_rva::kCountryTypePtrOff) = ally_ctype.data();
+
+    *reinterpret_cast<uint32_t*>(null_c.data() + 0x1cu)                     = 0x13579BDFu;
+    *reinterpret_cast<uint32_t*>(null_c.data() + kFixtureCountryHandleOff)  = 0xFFFFFFFFu;
+
+    SparsePool c_pool{};
+    c_pool.init(64u, 42);
+    c_pool.put(21u, self_c.data());
+    c_pool.put(42u, ally_c.data());
+
+    void* vt_valid[5]{};
+    void* vt_invalid[5]{};
+    vt_valid[4]   = reinterpret_cast<void*>(&mock_p3d_fleet_valid_true);
+    vt_invalid[4] = reinterpret_cast<void*>(&mock_p3d_fleet_valid_false);
+
+    auto cfg_fleet = [&](bool valid, int32_t ships, int32_t disabled, uint32_t flags, uint32_t owner_h) {
+        std::memset(fleet.data(), 0, fleet.size());
+        *reinterpret_cast<void***>(fleet.data() + 0x18u)                                    = valid ? vt_valid : vt_invalid;
+        *reinterpret_cast<int32_t*>(fleet.data() + mts::s4_daily_rva::kFleetShipCountOff)     = ships;
+        *reinterpret_cast<int32_t*>(fleet.data() + mts::s4_daily_rva::kFleetDisabledCountOff) = disabled;
+        *reinterpret_cast<uint32_t*>(fleet.data() + mts::s4_daily_rva::kFleetFlagsOff)        = flags;
+        *reinterpret_cast<uint32_t*>(fleet.data() + mts::s4_daily_rva::kFleetOwnerHandleOff)  = owner_h;
+        *reinterpret_cast<int32_t*>(fleet.data() + mts::s4_daily_rva::kFleetStateEnumOff)     = 4;
+    };
+
+    constexpr size_t kMockPeSpan = 0x03500000u;
+    uint8_t* mock_pe = static_cast<uint8_t*>(VirtualAlloc(nullptr, kMockPeSpan, MEM_RESERVE, PAGE_NOACCESS));
+    CHECK(mock_pe != nullptr);
+    if (!mock_pe) return;
+
+    const uintptr_t page = (reinterpret_cast<uintptr_t>(mock_pe) + mts::s4_daily_rva::kNullCountryPtr) & ~uintptr_t{0xFFFu};
+    const bool ok_pg = VirtualAlloc(reinterpret_cast<void*>(page), 0x4000u, MEM_COMMIT, PAGE_READWRITE) != nullptr;
+    CHECK(ok_pg);
+    if (ok_pg) {
+        *reinterpret_cast<void**>(mock_pe + mts::s4_daily_rva::kCountryPoolPtr) = c_pool.hdr;
+        *reinterpret_cast<void**>(mock_pe + mts::s4_daily_rva::kNullCountryPtr) = null_c.data();
+
+        mts::S4CanSeeFleetTestEnv env{};
+        env.mock_exe_base     = reinterpret_cast<uintptr_t>(mock_pe);
+        env.orig_cansee_fleet = &mock_p3d_orig_cansee;
+        env.fn_rel_flags      = &mock_p3d_rel_flags;
+        env.fn_cansee_sys     = &mock_p3d_cansee_sys;
+        env.fn_get_sys_vis    = &mock_p3d_get_sys_vis;
+
+        // 1. Exact 32-bit match with +0x1c neighbor poison -> immediate self fast-path
+        g_p3d_rel_flags_val = 0u;
+        g_p3d_rel_flags_calls = g_p3d_cansee_sys_calls = 0u;
+        cfg_fleet(true, 4, 0, 0u, kSelfHandle);
+        CHECK(mts::s4_daily_test_invoke_can_see_fleet(env, self_c.data(), fleet.data(), 0u) == 1u);
+        CHECK(g_p3d_rel_flags_calls == 0u && g_p3d_cansee_sys_calls == 0u);
+
+        // 2. Same low-24 slot (0x000015) with differing high-8 generation MUST NOT match as self!
+        g_p3d_rel_flags_val = 0u;
+        g_p3d_rel_flags_calls = g_p3d_cansee_sys_calls = 0u;
+        cfg_fleet(true, 4, 0, 0u, kStaleGenHandle);
+        CHECK(mts::s4_daily_test_invoke_can_see_fleet(env, self_c.data(), fleet.data(), 0u) == 0u);
+        CHECK(g_p3d_rel_flags_calls == 1u && g_p3d_cansee_sys_calls == 1u);
+
+        // 3. Invalid / disabled / hidden-flag fleet early-exits (even when owner == self)
+        cfg_fleet(false, 4, 0, 0u, kSelfHandle);
+        CHECK(mts::s4_daily_test_invoke_can_see_fleet(env, self_c.data(), fleet.data(), 0u) == 0u);
+        cfg_fleet(true, 4, 4, 0u, kSelfHandle);
+        CHECK(mts::s4_daily_test_invoke_can_see_fleet(env, self_c.data(), fleet.data(), 0u) == 0u);
+        cfg_fleet(true, 4, 0, (1u << 5), kSelfHandle);
+        CHECK(mts::s4_daily_test_invoke_can_see_fleet(env, self_c.data(), fleet.data(), 0u) == 0u);
+
+        // 4. Ally sensor-share branch (rel_flags bit 3 && country_type+0x80 bit 9)
+        *reinterpret_cast<uint32_t*>(ally_ctype.data() + 0x80u) = (1u << 9);
+        g_p3d_rel_flags_val = (1u << 3);
+        g_p3d_rel_flags_calls = g_p3d_cansee_sys_calls = 0u;
+        cfg_fleet(true, 4, 0, 0u, kAllyHandle);
+        CHECK(mts::s4_daily_test_invoke_can_see_fleet(env, self_c.data(), fleet.data(), 0u) == 1u);
+        CHECK(g_p3d_rel_flags_calls == 1u && g_p3d_cansee_sys_calls == 0u);
+
+        *reinterpret_cast<uint32_t*>(ally_ctype.data() + 0x80u) = 0u;
+        CHECK(mts::s4_daily_test_invoke_can_see_fleet(env, self_c.data(), fleet.data(), 0u) == 0u);
+    }
+    VirtualFree(mock_pe, 0, MEM_RELEASE);
+}
+
 } // namespace
 
 int main() {
@@ -601,6 +734,7 @@ int main() {
     test_s4d1_worker_pool();
     test_pe64_signatures();
     test_phase2d_sparse_pools_and_hoisted_sector_bfs();
+    test_phase3d_country_can_see_fleet();
 
     std::printf("\n=== test_s4_daily Summary: %d PASS, %d FAIL ===\n", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;

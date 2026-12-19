@@ -210,7 +210,6 @@ inline constexpr size_t   kMegaHandleOff           = 0x0008u;
 inline constexpr size_t   kMegaOwnerCountryOff     = 0x01d0u;
 
 inline constexpr size_t   kCountryValidIfaceOff    = 0x0018u;
-inline constexpr size_t   kCountryHandleOff        = 0x0020u;
 inline constexpr size_t   kCountryBpCacheDataOff   = 0x01d0u;
 inline constexpr size_t   kCountryBpCacheCntOff    = 0x01dcu;
 inline constexpr size_t   kCountryAccessDataOff    = 0x0200u;

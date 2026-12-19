@@ -26,6 +26,8 @@
 
 namespace {
 
+constexpr size_t kFixtureCountryHandleOff = 0x20u;
+
 int g_pass = 0;
 int g_fail = 0;
 
@@ -973,6 +975,280 @@ void test6_phase2d_sparse_pool_scan_and_sentinel_resolvers() {
     }
 }
 
+uint32_t g_p3d_orig_dist_calls   = 0u;
+uint32_t g_p3d_orig_to_sys_calls = 0u;
+uint8_t  g_p3d_shares_border_ret = 0u;
+
+int32_t __fastcall mock_p3d_orig_border_dist(void*, const void*) {
+    ++g_p3d_orig_dist_calls;
+    return 7771;
+}
+
+int32_t __fastcall mock_p3d_orig_border_dist_to_sys(void*, const void*) {
+    ++g_p3d_orig_to_sys_calls;
+    return 7772;
+}
+
+uint8_t __fastcall mock_p3d_shares_border(void*, const void*) {
+    return g_p3d_shares_border_ret;
+}
+
+void test7_phase3d_country_const_view_border_detours() {
+    std::printf("[Test 7] Phase 3D CountryConstView CCountry.handle (+0x20) in S7M6 border detours...\n");
+    using Hdr = ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseHeaderLayout;
+    namespace rva = mts::s7m::border_rva;
+
+    struct Slot16 { uint64_t meta = 0; const void* ptr = nullptr; };
+    struct SparsePool {
+        uint8_t hdr[0x40]{};
+        std::vector<Slot16> slots;
+        void init(uint32_t cap, int32_t max_id) {
+            std::memset(hdr, 0, sizeof(hdr));
+            slots.assign(cap, Slot16{});
+            Slot16* sp = cap ? slots.data() : nullptr;
+            std::memcpy(hdr + Hdr::kSlotsOffset.bytes(), &sp, 8u);
+            std::memcpy(hdr + Hdr::kCapacityOffset.bytes(), &cap, 4u);
+            std::memcpy(hdr + Hdr::kMaxIdOffset.bytes(), &max_id, 4u);
+        }
+        void put(uint32_t idx, const void* obj) { slots[idx].ptr = obj; }
+    };
+
+    constexpr size_t kMockPeSpan = 0x03500000u;
+    uint8_t* mock_pe = static_cast<uint8_t*>(VirtualAlloc(nullptr, kMockPeSpan, MEM_RESERVE, PAGE_NOACCESS));
+    uint8_t* hi_vt_page = nullptr;
+    for (uintptr_t hint : { 0x00000BEE00000000ULL, 0x0000099900000000ULL, 0x0000135700000000ULL, 0x0000246800000000ULL }) {
+        hi_vt_page = static_cast<uint8_t*>(
+            VirtualAlloc(reinterpret_cast<void*>(hint), 0x1000u, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+        if (hi_vt_page) break;
+    }
+    if (!hi_vt_page) {
+        hi_vt_page = static_cast<uint8_t*>(VirtualAlloc(nullptr, 0x1000u, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+    }
+    uint8_t* lo_vt_page = nullptr;
+    for (uintptr_t hint : { 0x0000000500000000ULL, 0x0000000900000000ULL, 0x0000001500000000ULL }) {
+        lo_vt_page = static_cast<uint8_t*>(
+            VirtualAlloc(reinterpret_cast<void*>(hint), 0x1000u, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+        if (lo_vt_page) break;
+    }
+    if (!lo_vt_page) {
+        lo_vt_page = static_cast<uint8_t*>(VirtualAlloc(nullptr, 0x1000u, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+    }
+
+    check_cond(mock_pe != nullptr && hi_vt_page != nullptr && lo_vt_page != nullptr,
+               "Phase 3D allocated mock PE and neighbor-poison vtable pages");
+    if (mock_pe && hi_vt_page && lo_vt_page) {
+        auto commit_rva = [&](uint32_t target_rva) -> bool {
+            const uintptr_t page = (reinterpret_cast<uintptr_t>(mock_pe) + target_rva) & ~uintptr_t{0xFFFu};
+            return VirtualAlloc(reinterpret_cast<void*>(page), 0x2000u, MEM_COMMIT, PAGE_READWRITE) != nullptr;
+        };
+        const bool ok_pe = commit_rva(rva::kGalObjPoolPtr) &&
+                           commit_rva(rva::kNullGalObjPtr) &&
+                           commit_rva(rva::kGameStatePtr) &&
+                           commit_rva(rva::kBypassPoolPtr) &&
+                           commit_rva(rva::kNullBypassPtr) &&
+                           commit_rva(rva::kGlobalDistMatrix) &&
+                           commit_rva(rva::kGlobalHopMatrix) &&
+                           commit_rva(rva::kHyperlaneBaseCostPtr) &&
+                           commit_rva(rva::kHyperlaneBaseSpeedPtr);
+        check_cond(ok_pe, "Phase 3D committed mock global RVA pages");
+        if (ok_pe) {
+            const uintptr_t base_addr = reinterpret_cast<uintptr_t>(mock_pe);
+            auto* vt_hi_true  = reinterpret_cast<uintptr_t*>(hi_vt_page + 0x0900u);
+            auto* vt_hi_false = reinterpret_cast<uintptr_t*>(hi_vt_page + 0x0A00u);
+            auto* vt_lo_true  = reinterpret_cast<uintptr_t*>(lo_vt_page + 0x0010u);
+            vt_hi_true[0]  = 0u; vt_hi_true[1]  = base_addr + rva::kFnRetTrue;
+            vt_hi_false[0] = 0u; vt_hi_false[1] = base_addr + rva::kFnRetFalse;
+            vt_lo_true[0]  = 0u; vt_lo_true[1]  = base_addr + rva::kFnRetTrue;
+
+            // 6-star chain 0 - 1 - 2 - 3 - 4 - 5 (raw weight 400k each, base_cost=100k, base_speed=100k)
+            const std::vector<std::tuple<int32_t, int32_t, int64_t>> chain_edges = {
+                { 0, 1, 400000LL }, { 1, 2, 400000LL }, { 2, 3, 400000LL }, { 3, 4, 400000LL }, { 4, 5, 400000LL }
+            };
+            const auto ref_base = make_test_base_graph(6, chain_edges, 100000LL, 100000LL);
+            const RefTriMatrix ref_mat = build_ref_triangular_matrix(ref_base);
+
+            uint8_t* dm = mock_pe + rva::kGlobalDistMatrix;
+            uint8_t* hm = mock_pe + rva::kGlobalHopMatrix;
+            *reinterpret_cast<const int64_t**>(dm + rva::kTriMatValuesDataOff)  = ref_mat.dists.data();
+            *reinterpret_cast<int32_t*>(dm + rva::kTriMatValuesSizeOff)         = static_cast<int32_t>(ref_mat.dists.size());
+            *reinterpret_cast<const uint32_t**>(dm + rva::kTriMatRowOffDataOff) = ref_mat.row_offsets.data();
+            *reinterpret_cast<int32_t*>(dm + rva::kTriMatRowOffSizeOff)         = static_cast<int32_t>(ref_mat.row_offsets.size());
+            *reinterpret_cast<const uint16_t**>(hm + rva::kTriMatValuesDataOff) = ref_mat.hops.data();
+            *reinterpret_cast<int32_t*>(hm + rva::kTriMatValuesSizeOff)         = static_cast<int32_t>(ref_mat.hops.size());
+            *reinterpret_cast<const uint32_t**>(hm + rva::kTriMatRowOffDataOff) = ref_mat.row_offsets.data();
+            *reinterpret_cast<int32_t*>(hm + rva::kTriMatRowOffSizeOff)         = static_cast<int32_t>(ref_mat.row_offsets.size());
+            *reinterpret_cast<int64_t*>(mock_pe + rva::kHyperlaneBaseCostPtr)   = 100000LL;
+            *reinterpret_cast<int64_t*>(mock_pe + rva::kHyperlaneBaseSpeedPtr)  = 100000LL;
+
+            struct HyperEdge32 {
+                uint8_t  pad0[8]{};
+                uint32_t target = 0;
+                uint32_t pad1   = 0;
+                int64_t  weight = 0;
+                uint64_t pad2   = 0;
+            };
+            std::vector<HyperEdge32> sys_edges[6];
+            std::vector<uint32_t>    sys_bps[6];
+            sys_bps[0] = { 0x02000000u };
+            sys_bps[3] = { 0x02000001u, 0x02000002u };
+            sys_bps[5] = { 0x02000003u };
+
+            std::vector<uint8_t> null_gal(0x700u, 0u), sys_buf[6];
+            *reinterpret_cast<uint32_t*>(null_gal.data() + rva::kGalObjHandleOff) = 0xFFFFFFFFu;
+            SparsePool gal_pool{};
+            gal_pool.init(16u, 5);
+            for (int32_t u = 0; u < 6; ++u) {
+                if (u > 0)     sys_edges[u].push_back(HyperEdge32{ {}, 0x01000000u | static_cast<uint32_t>(u - 1), 0u, 400000LL, 0u });
+                if (u + 1 < 6) sys_edges[u].push_back(HyperEdge32{ {}, 0x01000000u | static_cast<uint32_t>(u + 1), 0u, 400000LL, 0u });
+                sys_buf[u].assign(0x700u, 0u);
+                *reinterpret_cast<const uintptr_t**>(sys_buf[u].data())                         = vt_hi_true;
+                *reinterpret_cast<uint32_t*>(sys_buf[u].data() + rva::kGalObjHandleOff)         = 0x01000000u | static_cast<uint32_t>(u);
+                *reinterpret_cast<const HyperEdge32**>(sys_buf[u].data() + rva::kGalObjHyperDataOff) = sys_edges[u].data();
+                *reinterpret_cast<int32_t*>(sys_buf[u].data() + rva::kGalObjHyperCntOff)        = static_cast<int32_t>(sys_edges[u].size());
+                *reinterpret_cast<const uint32_t**>(sys_buf[u].data() + rva::kGalObjBpDataOff)  = sys_bps[u].empty() ? nullptr : sys_bps[u].data();
+                *reinterpret_cast<int32_t*>(sys_buf[u].data() + rva::kGalObjBpCntOff)           = static_cast<int32_t>(sys_bps[u].size());
+                gal_pool.put(static_cast<uint32_t>(u), sys_buf[u].data());
+            }
+
+            // Usable bypass 0<->3 (windup=1, winddown=1 -> travel cost 300k; always=0) + always_active bypass 3<->5 (always=1)
+            std::vector<uint8_t> bp_type_usable(0x680u, 0u), bp_type_always(0x680u, 0u);
+            *reinterpret_cast<int32_t*>(bp_type_usable.data() + rva::kBpTypeWindupOff)   = 1;
+            *reinterpret_cast<int32_t*>(bp_type_usable.data() + rva::kBpTypeWinddownOff) = 1;
+            *reinterpret_cast<uint8_t*>(bp_type_usable.data() + rva::kBpTypeAlwaysFlagOff) = 0u;
+            *reinterpret_cast<int32_t*>(bp_type_always.data() + rva::kBpTypeWindupOff)   = 1;
+            *reinterpret_cast<int32_t*>(bp_type_always.data() + rva::kBpTypeWinddownOff) = 1;
+            *reinterpret_cast<uint8_t*>(bp_type_always.data() + rva::kBpTypeAlwaysFlagOff) = 1u;
+
+            const uint32_t conn_to_1 = 0x02000001u, conn_to_0 = 0x02000000u;
+            const uint32_t conn_to_3 = 0x02000003u, conn_to_2 = 0x02000002u;
+            auto make_bp = [&](std::vector<uint8_t>& b, uint32_t bph, uint32_t sysh, const uint32_t* conn, const uint8_t* tp) {
+                b.assign(0x90u, 0u);
+                *reinterpret_cast<uint32_t*>(b.data() + rva::kBypassHandleOff)      = bph;
+                *reinterpret_cast<const uint32_t**>(b.data() + rva::kBypassConnDataOff) = conn;
+                *reinterpret_cast<int32_t*>(b.data() + rva::kBypassConnCntOff)      = 1;
+                *reinterpret_cast<const uint8_t**>(b.data() + rva::kBypassTypePtrOff) = tp;
+                *reinterpret_cast<uint32_t*>(b.data() + rva::kBypassSystemOff)      = sysh;
+            };
+            std::vector<uint8_t> null_bp(0x90u, 0u), bp0, bp1, bp2, bp3;
+            *reinterpret_cast<uint32_t*>(null_bp.data() + rva::kBypassHandleOff) = 0xFFFFFFFFu;
+            make_bp(bp0, 0x02000000u, 0x01000000u, &conn_to_1, bp_type_usable.data());
+            make_bp(bp1, 0x02000001u, 0x01000003u, &conn_to_0, bp_type_usable.data());
+            make_bp(bp2, 0x02000002u, 0x01000003u, &conn_to_3, bp_type_always.data());
+            make_bp(bp3, 0x02000003u, 0x01000005u, &conn_to_2, bp_type_always.data());
+
+            SparsePool bp_pool{};
+            bp_pool.init(16u, 3);
+            bp_pool.put(0u, bp0.data()); bp_pool.put(1u, bp1.data());
+            bp_pool.put(2u, bp2.data()); bp_pool.put(3u, bp3.data());
+
+            const uint32_t all_bp_handles[4] = { 0x02000000u, 0x02000001u, 0x02000002u, 0x02000003u };
+            std::vector<uint8_t> gs(0x600u, 0u);
+            *reinterpret_cast<int32_t*>(gs.data() + rva::kGameStateDateTicksOff)      = 420;
+            *reinterpret_cast<const uint32_t**>(gs.data() + rva::kGameStateAllBpDataOff) = all_bp_handles;
+            *reinterpret_cast<int32_t*>(gs.data() + rva::kGameStateAllBpCntOff)       = 4;
+
+            *reinterpret_cast<const void**>(mock_pe + rva::kGalObjPoolPtr) = gal_pool.hdr;
+            *reinterpret_cast<const void**>(mock_pe + rva::kNullGalObjPtr) = null_gal.data();
+            *reinterpret_cast<const void**>(mock_pe + rva::kBypassPoolPtr) = bp_pool.hdr;
+            *reinterpret_cast<const void**>(mock_pe + rva::kNullBypassPtr) = null_bp.data();
+            *reinterpret_cast<const void**>(mock_pe + rva::kGameStatePtr)  = gs.data();
+
+            const uint32_t owned_sys0[1]  = { 0x01000000u };
+            const uint32_t owned_sys5[1]  = { 0x01000005u };
+            const uint32_t usable_pair[2] = { 0x02000000u, 0x02000001u };
+
+            auto make_country = [&](std::vector<uint8_t>& c,
+                                    uint32_t handle,
+                                    const uintptr_t* iface_vt,
+                                    uint32_t right_poison,
+                                    const uint32_t* owned, int32_t owned_cnt,
+                                    const uint32_t* ub, int32_t ub_cnt) -> uint8_t* {
+                c.assign(0x3A00u, 0xCCu);
+                *reinterpret_cast<const uintptr_t**>(c.data() + rva::kCountryIfaceOff)         = iface_vt;
+                *reinterpret_cast<uint32_t*>(c.data() + kFixtureCountryHandleOff)              = handle;
+                *reinterpret_cast<uint32_t*>(c.data() + kFixtureCountryHandleOff + 4u)         = right_poison;
+                *reinterpret_cast<const uint8_t**>(c.data() + rva::kCountryBordersOff + rva::kBordersCountryPtrOff) = c.data();
+                *reinterpret_cast<const uint32_t**>(c.data() + rva::kCountryBordersSysDataOff) = owned;
+                *reinterpret_cast<int32_t*>(c.data() + rva::kCountryBordersSysCntOff)          = owned_cnt;
+                *reinterpret_cast<const uint32_t**>(c.data() + rva::kCountryUsableBpDataOff)   = ub;
+                *reinterpret_cast<int32_t*>(c.data() + rva::kCountryUsableBpCntOff)            = ub_cnt;
+                return c.data() + rva::kCountryBordersOff;
+            };
+
+            std::vector<uint8_t> c_b, c2047_static, c2047_vtfalse, c2047_g01, c2047_gFE, c2048;
+            make_country(c_b, 0x01000002u, vt_hi_true, 0xDEADBEEFu, owned_sys5, 1, nullptr, 0);
+            uint8_t* b2047_static  = make_country(c2047_static,  0x010007FFu, vt_hi_true,  0xDEADBEEFu, owned_sys0, 1, nullptr, 0);
+            uint8_t* b2047_vtfalse = make_country(c2047_vtfalse, 0x010007FFu, vt_hi_false, 0xDEADBEEFu, owned_sys0, 1, usable_pair, 2);
+            uint8_t* b2047_g01     = make_country(c2047_g01,     0x010007FFu, vt_hi_true,  0xDEADBEEFu, owned_sys0, 1, usable_pair, 2);
+            uint8_t* b2047_gFE     = make_country(c2047_gFE,     0xFE0007FFu, vt_hi_true,  0xDEADBEEFu, owned_sys0, 1, usable_pair, 2);
+            uint8_t* b2048         = make_country(c2048,         0x01000800u, vt_lo_true,  0x01000007u, owned_sys0, 1, usable_pair, 2);
+
+            const uint32_t poison_1c_2047 = *reinterpret_cast<const uint32_t*>(c2047_g01.data() + 0x1Cu) & 0x00FFFFFFu;
+            const uint32_t poison_1c_2048 = *reinterpret_cast<const uint32_t*>(c2048.data() + 0x1Cu) & 0x00FFFFFFu;
+            check_cond(poison_1c_2047 != 2047u && poison_1c_2048 < rva::kMaxCountrySlots,
+                       "Phase 3D neighbor poison at +0x1c differs from slot 2047 and stays in-bounds (<2048) on OOB fixture");
+
+            mts::s7m::S7BorderTestEnv env{};
+            env.exe_base                = base_addr;
+            env.orig_border_dist        = &mock_p3d_orig_border_dist;
+            env.orig_border_dist_to_sys = &mock_p3d_orig_border_dist_to_sys;
+            env.fn_shares_border        = &mock_p3d_shares_border;
+            mts::s7m::s7m_border_test_configure_env(&env);
+            g_p3d_orig_dist_calls   = 0u;
+            g_p3d_orig_to_sys_calls = 0u;
+            g_p3d_shares_border_ret = 0u;
+
+            // 1. Static no-bypass rules + vtable-gated bypass rule at max in-bounds slot 2047
+            const int32_t d_static  = mts::s7m::s7m_border_test_invoke_get_border_distance(b2047_static, c_b.data());
+            const int32_t h_static  = mts::s7m::s7m_border_test_invoke_get_border_distance_to_sys(b2047_static, sys_buf[5].data());
+            const int32_t d_vtfalse = mts::s7m::s7m_border_test_invoke_get_border_distance(b2047_vtfalse, c_b.data());
+            const int32_t h_vtfalse = mts::s7m::s7m_border_test_invoke_get_border_distance_to_sys(b2047_vtfalse, sys_buf[5].data());
+            check_cond(d_static == 20 && h_static == 5 && d_vtfalse == 20 && h_vtfalse == 5 &&
+                       g_p3d_orig_dist_calls == 0u && g_p3d_orig_to_sys_calls == 0u,
+                       "slot 2047 fast path preserves static distance (20) / hops (5) and vt[1]==false bypass gate");
+
+            // 2. Active-bypass rules + high-byte differing handles (0x010007FF vs 0xFE0007FF) sharing slot 2047
+            const auto st_before_bp = mts::s7m::get_s7m_border_stats();
+            const int32_t d_bp_g01 = mts::s7m::s7m_border_test_invoke_get_border_distance(b2047_g01, c_b.data());
+            const int32_t h_bp_g01 = mts::s7m::s7m_border_test_invoke_get_border_distance_to_sys(b2047_g01, sys_buf[5].data());
+            const auto st_after_g01 = mts::s7m::get_s7m_border_stats();
+            const int32_t d_bp_gFE = mts::s7m::s7m_border_test_invoke_get_border_distance(b2047_gFE, c_b.data());
+            const int32_t h_bp_gFE = mts::s7m::s7m_border_test_invoke_get_border_distance_to_sys(b2047_gFE, sys_buf[5].data());
+            const auto st_after_gFE = mts::s7m::get_s7m_border_stats();
+            check_cond(d_bp_g01 == 15 && h_bp_g01 == 2 && d_bp_gFE == 15 && h_bp_gFE == 2 &&
+                       st_after_g01.weighted_table_builds == st_before_bp.weighted_table_builds + 1u &&
+                       st_after_g01.hops_table_builds == st_before_bp.hops_table_builds + 1u &&
+                       st_after_gFE.weighted_table_builds == st_after_g01.weighted_table_builds &&
+                       st_after_gFE.hops_table_builds == st_after_g01.hops_table_builds,
+                       "high-byte differing handles 0x010007FF & 0xFE0007FF map to same slot 2047 and preserve usable vs always-active bypass rules");
+
+            // 3. Slot 2048 (kMaxCountrySlots) and 0xFFFFFFFF sentinel fall back to orig despite in-bounds +0x1c/+0x24 poison
+            const int32_t d_2048 = mts::s7m::s7m_border_test_invoke_get_border_distance(b2048, c_b.data());
+            const int32_t h_2048 = mts::s7m::s7m_border_test_invoke_get_border_distance_to_sys(b2048, sys_buf[5].data());
+            *reinterpret_cast<uint32_t*>(c2048.data() + kFixtureCountryHandleOff) = 0xFFFFFFFFu;
+            const int32_t d_ff = mts::s7m::s7m_border_test_invoke_get_border_distance(b2048, c_b.data());
+            const int32_t h_ff = mts::s7m::s7m_border_test_invoke_get_border_distance_to_sys(b2048, sys_buf[5].data());
+            check_cond(d_2048 == 7771 && h_2048 == 7772 && d_ff == 7771 && h_ff == 7772 &&
+                       g_p3d_orig_dist_calls == 2u && g_p3d_orig_to_sys_calls == 2u,
+                       "slot 2048 (0x01000800) and sentinel 0xFFFFFFFF fall back to orig in both border detours");
+
+            // 4. Early-return order preserved before country_a fetch / CountryConstView handle read
+            std::vector<uint8_t> empty_borders(0x40u, 0u); // country_a ptr at +0x00 is nullptr, cnt_a at +0x34 is 0
+            g_p3d_shares_border_ret = 1u;
+            const int32_t d_shares = mts::s7m::s7m_border_test_invoke_get_border_distance(empty_borders.data(), c_b.data());
+            g_p3d_shares_border_ret = 0u;
+            const int32_t h_empty  = mts::s7m::s7m_border_test_invoke_get_border_distance_to_sys(empty_borders.data(), sys_buf[5].data());
+            check_cond(d_shares == 0 && h_empty == 0 && g_p3d_orig_dist_calls == 2u && g_p3d_orig_to_sys_calls == 2u,
+                       "early-return order (SharesBorder!=0 and cnt_a==0) executes before country_a handle read");
+
+            mts::s7m::s7m_border_test_configure_env(nullptr);
+        }
+    }
+    if (lo_vt_page) VirtualFree(lo_vt_page, 0, MEM_RELEASE);
+    if (hi_vt_page) VirtualFree(hi_vt_page, 0, MEM_RELEASE);
+    if (mock_pe)    VirtualFree(mock_pe, 0, MEM_RELEASE);
+}
+
 } // namespace
 
 int main() {
@@ -982,6 +1258,7 @@ int main() {
     test4_cache_keying_and_negative_sentinel();
     test5_concurrent_16_threads_and_perf();
     test6_phase2d_sparse_pool_scan_and_sentinel_resolvers();
+    test7_phase3d_country_const_view_border_detours();
 
     std::printf("test_s7m_border: %d passed, %d failed\n", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;

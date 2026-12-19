@@ -19,6 +19,7 @@
 #include <utility>
 #include <vector>
 
+#include "mts_sdk/country_view.h"
 #include "mts_sdk/ref_database_view.h"
 #include "win64_v462_9281/layouts.g.h"
 
@@ -689,6 +690,7 @@ using V462CountryRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
     V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CCountryLayout>;
 using V462CosmicStormRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
     V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CCosmicStormLayout>;
+using V462CountryConstView = ::mts::sdk::CountryConstView<::mts::sdk::gen::win64_v462_9281::CCountryLayout>;
 
 __forceinline void* resolve_galobj_pool_obj(
     const uint8_t*                                  pool,
@@ -2340,8 +2342,7 @@ inline void mark_cloak_shadow_dirty(void* cloak_det) noexcept {
     if (!cloak_det || !g_s5.cloak_shadows) return;
     void* owner = *reinterpret_cast<void* const*>(cloak_det);
     if (!owner) return;
-    const uint32_t ch = *reinterpret_cast<const uint32_t*>(
-        static_cast<const uint8_t*>(owner) + s5_daily_rva::kCountryHandleOff);
+    const uint32_t ch = V462CountryConstView::from_raw(owner).handle().raw();
     const uint32_t idx = ch & 0x00FFFFFFu;
     if (idx < kMaxCloakCountries) {
         g_s5.cloak_shadows[idx].dirty.store(true, std::memory_order_release);
@@ -2375,8 +2376,7 @@ void __fastcall detour_pass1_wrapper(void* ctx, uint32_t edx_val, uint32_t count
                     void* c = resolve_country_pool_obj(
                         cpool, nullc, ::mts::sdk::PdxRef<::mts::sdk::CCountry>::from_raw(ch_arr[i]));
                     if (!c || c == nullc) continue;
-                    const uint32_t ch = *reinterpret_cast<const uint32_t*>(
-                        static_cast<const uint8_t*>(c) + s5_daily_rva::kCountryHandleOff);
+                    const uint32_t ch = V462CountryConstView::from_raw(c).handle().raw();
                     const uint32_t idx = ch & 0x00FFFFFFu;
                     if (idx < kMaxCloakCountries) {
                         sync_cloak_own_sparse(g_s5.cloak_shadows[idx], c);
@@ -2438,8 +2438,7 @@ void __fastcall detour_cloak_detect_update(void* cloak_det) {
         return;
     }
 
-    const uint32_t my_h   = *reinterpret_cast<const uint32_t*>(
-        static_cast<const uint8_t*>(owner) + s5_daily_rva::kCountryHandleOff);
+    const uint32_t my_h   = V462CountryConstView::from_raw(owner).handle().raw();
     const uint32_t my_idx = my_h & 0x00FFFFFFu;
     if (my_idx >= kMaxCloakCountries) {
         ++st->cloak_upd_fallbacks;
@@ -2491,8 +2490,7 @@ void __fastcall detour_cloak_detect_update(void* cloak_det) {
     for (int32_t i = 0; i < allies.size; ++i) {
         void* ally = allies.data[i];
         if (!ally || ally == owner) continue;
-        const uint32_t ah   = *reinterpret_cast<const uint32_t*>(
-            static_cast<const uint8_t*>(ally) + s5_daily_rva::kCountryHandleOff);
+        const uint32_t ah   = V462CountryConstView::from_raw(ally).handle().raw();
         const uint32_t aidx = ah & 0x00FFFFFFu;
         if (aidx >= kMaxCloakCountries) {
             cleanup_allies();
@@ -2729,9 +2727,7 @@ void build_pass2_snapshot() {
             const uint32_t fowner_h = *reinterpret_cast<const uint32_t*>(fb + s5_daily_rva::kFleetOwnerHandleOff);
             void* fowner = resolve_country_pool_obj(
                 cpool, nullc, ::mts::sdk::PdxRef<::mts::sdk::CCountry>::from_raw(fowner_h));
-            const uint32_t real_owner_h = fowner
-                ? *reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(fowner) + s5_daily_rva::kCountryHandleOff)
-                : 0xFFFFFFFFu;
+            const uint32_t real_owner_h = fowner ? V462CountryConstView::from_raw(fowner).handle().raw() : 0xFFFFFFFFu;
             const uint32_t oidx = real_owner_h & 0x00FFFFFFu;
 
             const int32_t  fstate = *reinterpret_cast<const int32_t*>(fb + s5_daily_rva::kFleetStateEnumOff);
@@ -2938,7 +2934,7 @@ void __fastcall detour_update_visible_fleets(void* country) {
     };
 
     // (2a) Own fleets — unconditionally visible
-    const uint32_t my_h   = *reinterpret_cast<const uint32_t*>(cb + s5_daily_rva::kCountryHandleOff);
+    const uint32_t my_h   = V462CountryConstView::from_raw(cb).handle().raw();
     const uint32_t my_idx = my_h & 0x00FFFFFFu;
     if (my_idx <= static_cast<uint32_t>(snap.max_country_id)) {
         const uint32_t b = snap.owner_head[my_idx];
@@ -2960,7 +2956,7 @@ void __fastcall detour_update_visible_fleets(void* country) {
                 cpool, nullc, ::mts::sdk::PdxRef<::mts::sdk::CCountry>::from_raw(ch_arr[ci]));
             if (!other || other == country) continue;
             const auto* ob = static_cast<const uint8_t*>(other);
-            const uint32_t oh   = *reinterpret_cast<const uint32_t*>(ob + s5_daily_rva::kCountryHandleOff);
+            const uint32_t oh   = V462CountryConstView::from_raw(ob).handle().raw();
             const uint32_t oidx = oh & 0x00FFFFFFu;
             if (oidx > static_cast<uint32_t>(snap.max_country_id)) continue;
             const uint32_t b = snap.owner_head[oidx];
@@ -4345,6 +4341,64 @@ void s5_daily_test_invoke_pass2_snapshot(uintptr_t mock_exe_base, int32_t* out_m
     if (out_max_sys)     *out_max_sys     = g_s5.pass2_snap.max_sys_id;
     if (out_max_country) *out_max_country = g_s5.pass2_snap.max_country_id;
     g_s5.exe_base = saved_base;
+}
+
+void s5_daily_test_configure_sensor_env(const S5DailySensorTestEnv* env) {
+    delete[] g_s5.cloak_shadows;
+    g_s5.cloak_shadows = nullptr;
+    g_s5.pass1_cloak_synced.store(false, std::memory_order_release);
+    g_s5.pass2_snap.active.store(false, std::memory_order_release);
+
+    if (!env) {
+        g_s5.exe_base           = 0;
+        g_s5.verify_enabled     = false;
+        g_s5.orig_pass1_wrap    = nullptr;
+        g_s5.orig_cloak_det_upd = nullptr;
+        g_s5.orig_cloak_init_own= nullptr;
+        g_s5.orig_pass2_dispatch= nullptr;
+        g_s5.orig_upd_vis_fleets= nullptr;
+        g_s5.fn_get_allies      = nullptr;
+        g_s5.fn_crt_free        = nullptr;
+        g_s5.fn_cloak_eff_ins   = nullptr;
+        g_s5.fn_sys_blocks      = nullptr;
+        g_s5.fn_rel_flags       = nullptr;
+        return;
+    }
+
+    g_s5.cloak_shadows      = new CloakCountryShadow[kMaxCloakCountries];
+    g_s5.exe_base           = env->exe_base;
+    g_s5.verify_enabled     = false;
+    g_s5.has_avx2           = s5_daily_cpu_supports_avx2();
+    g_s5.orig_pass1_wrap    = env->orig_pass1_wrap;
+    g_s5.orig_cloak_det_upd = env->orig_cloak_det_upd;
+    g_s5.orig_cloak_init_own= env->orig_cloak_init_own;
+    g_s5.orig_pass2_dispatch= env->orig_pass2_dispatch;
+    g_s5.orig_upd_vis_fleets= env->orig_upd_vis_fleets;
+    g_s5.fn_get_allies      = env->fn_get_allies;
+    g_s5.fn_crt_free        = env->fn_crt_free;
+    g_s5.fn_cloak_eff_ins   = env->fn_cloak_eff_ins;
+    g_s5.fn_sys_blocks      = env->fn_sys_blocks;
+    g_s5.fn_rel_flags       = env->fn_rel_flags;
+}
+
+void s5_daily_test_invoke_pass1_wrapper(void* ctx, uint32_t edx_val, uint32_t count, uint32_t r9_val) {
+    detour_pass1_wrapper(ctx, edx_val, count, r9_val);
+}
+
+void s5_daily_test_invoke_cloak_init_own(void* cloak_det) {
+    detour_cloak_init_own(cloak_det);
+}
+
+void s5_daily_test_invoke_cloak_detect_update(void* cloak_det) {
+    detour_cloak_detect_update(cloak_det);
+}
+
+void s5_daily_test_invoke_pass2_dispatch(void* range_ctx, void* ctx_ptr, void* task_pool, void* r9) {
+    detour_pass2_dispatch(range_ctx, ctx_ptr, task_pool, r9);
+}
+
+void s5_daily_test_invoke_update_visible_fleets(void* country) {
+    detour_update_visible_fleets(country);
 }
 
 } // namespace mts

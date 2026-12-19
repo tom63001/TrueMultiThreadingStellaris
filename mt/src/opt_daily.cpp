@@ -17,6 +17,7 @@
 #include <new>
 #include <vector>
 
+#include "mts_sdk/country_view.h"
 #include "mts_sdk/ref_database_view.h"
 #include "win64_v462_9281/layouts.g.h"
 
@@ -473,6 +474,7 @@ using V462CosmicStormRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
     V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CCosmicStormLayout>;
 using V462FocusCardRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
     V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CCountryFocusCardLayout>;
+using V462CountryConstView = ::mts::sdk::CountryConstView<::mts::sdk::gen::win64_v462_9281::CCountryLayout>;
 
 __forceinline void* resolve_galobj_pool_obj(
     const uint8_t*                                   pool,
@@ -1587,7 +1589,7 @@ void __fastcall detour_focus_daily(void* focus_mgr) {
         }
     }
 
-    const uint32_t country_handle = *reinterpret_cast<const uint32_t*>(country + daily_rva::kCountryHandleOff);
+    const uint32_t country_handle = V462CountryConstView::from_raw(country).handle().raw();
     ts->focus_cards_evaluated += trig_count;
 
     FocusEvalJobCtx job{};

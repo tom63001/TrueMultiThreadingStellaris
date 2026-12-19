@@ -143,7 +143,6 @@ inline constexpr size_t   kGalObjOwnerHandleOff       = 0x1598u;
 inline constexpr size_t   kHyperlaneStride            = 0x20u;
 inline constexpr size_t   kHyperlaneTargetOff         = 0x08u;
 
-inline constexpr size_t   kCountryHandleOff           = 0x20u;
 inline constexpr size_t   kCountryCloakDetectOff      = 0x1768u;
 inline constexpr size_t   kCountryRevealSetOff        = 0x1f50u;
 inline constexpr size_t   kCountryIntelMgrPtrOff      = 0x2cc8u;
@@ -325,6 +324,19 @@ void* s4_daily_test_resolve_country(const uint8_t* pool, void* null_obj, uint32_
 void* s4_daily_test_resolve_fleet(const uint8_t* pool, void* null_obj, uint32_t handle) noexcept;
 void* s4_daily_test_resolve_colony(const uint8_t* pool, void* null_obj, uint32_t handle) noexcept;
 uint32_t s4_daily_test_probe_sensor_pass_cap(uintptr_t mock_exe_base, void (__fastcall* dummy_orig)(void*, uint32_t, uint32_t, uint32_t));
+
+struct S4CanSeeFleetTestEnv {
+    uintptr_t mock_exe_base = 0;
+    uint8_t   (__fastcall* orig_cansee_fleet)(void*, void*, uint8_t) = nullptr;
+    uint32_t* (__fastcall* fn_rel_flags)(void*, uint32_t*, void*)    = nullptr;
+    uint8_t   (__fastcall* fn_cansee_sys)(void*, void*, uint8_t)     = nullptr;
+    uint8_t   (__fastcall* fn_get_sys_vis)(void*, void*)             = nullptr;
+};
+uint8_t s4_daily_test_invoke_can_see_fleet(
+    const S4CanSeeFleetTestEnv& env,
+    void*                       country,
+    void*                       fleet,
+    uint8_t                     flag) noexcept;
 
 // Verify-table & stats accessors
 size_t               get_s4_daily_verify_table(const S4DailyVerifyEntry** out_entries);

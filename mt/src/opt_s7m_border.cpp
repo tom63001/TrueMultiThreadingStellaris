@@ -16,6 +16,7 @@
 #include <new>
 #include <vector>
 
+#include "mts_sdk/country_view.h"
 #include "mts_sdk/ref_database_view.h"
 #include "win64_v462_9281/layouts.g.h"
 
@@ -1012,6 +1013,7 @@ using V462GalObjRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
     V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CGalacticObjectLayout>;
 using V462BypassRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
     V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CBypassLayout>;
+using V462CountryConstView = ::mts::sdk::CountryConstView<::mts::sdk::gen::win64_v462_9281::CCountryLayout>;
 
 static inline const uint8_t* lookup_galobj_pool_entity(
     const uint8_t*                                  pool,
@@ -1790,7 +1792,7 @@ static int32_t __fastcall detour_get_border_distance(void* borders_a, const void
         return g_s7b.orig_border_dist(borders_a, country_b_v);
     }
 
-    const uint32_t cid_a = *reinterpret_cast<const uint32_t*>(country_a + border_rva::kCountryHandleOff) & 0x00FFFFFFu;
+    const uint32_t cid_a = V462CountryConstView::from_raw(country_a).handle().raw() & 0x00FFFFFFu;
     if (cid_a >= border_rva::kMaxCountrySlots) {
         if (tc) ++tc->border_dist_fallback;
         return g_s7b.orig_border_dist(borders_a, country_b_v);
@@ -1930,7 +1932,7 @@ static int32_t __fastcall detour_get_border_distance_to_sys(void* borders_a, con
         return g_s7b.orig_border_dist_to_sys(borders_a, target_sys_v);
     }
 
-    const uint32_t cid_a = *reinterpret_cast<const uint32_t*>(country_a + border_rva::kCountryHandleOff) & 0x00FFFFFFu;
+    const uint32_t cid_a = V462CountryConstView::from_raw(country_a).handle().raw() & 0x00FFFFFFu;
     if (cid_a >= border_rva::kMaxCountrySlots) {
         if (tc) ++tc->to_sys_fallback;
         return g_s7b.orig_border_dist_to_sys(borders_a, target_sys_v);
@@ -2313,6 +2315,78 @@ bool s7m_border_test_probe_global_bp_max_id(
     if (!snap || snap->unsupported) return false;
     if (out_max_id) *out_max_id = snap->bp_pool_max_id;
     return true;
+}
+
+void s7m_border_test_configure_env(const S7BorderTestEnv* env) {
+    AcquireSRWLockExclusive(&g_s7b.base_lock);
+    g_s7b.active_base.reset();
+    ReleaseSRWLockExclusive(&g_s7b.base_lock);
+
+    AcquireSRWLockExclusive(&g_s7b.bp_lock);
+    g_s7b.active_bp.reset();
+    ReleaseSRWLockExclusive(&g_s7b.bp_lock);
+
+    g_s7b.country_cache.reset();
+
+    if (g_s7b.tls_idx != TLS_OUT_OF_INDEXES) {
+        TlsFree(g_s7b.tls_idx);
+        g_s7b.tls_idx = TLS_OUT_OF_INDEXES;
+    }
+    g_s7b.fast_teb_tls = false;
+    if (g_s7b.threads) {
+        const uint32_t nt = (std::min<uint32_t>)(
+            static_cast<uint32_t>(InterlockedExchange(&g_s7b.thread_count, 0)),
+            kMaxBorderThreads);
+        for (uint32_t i = 0u; i < nt; ++i) {
+            g_s7b.threads[i].~S7mThreadCache();
+        }
+        VirtualFree(g_s7b.threads, 0, MEM_RELEASE);
+        g_s7b.threads = nullptr;
+    }
+
+    g_s7b.base_graph_builds.store(0u, std::memory_order_relaxed);
+    g_s7b.global_bp_refreshes.store(0u, std::memory_order_relaxed);
+    g_s7b.weighted_table_builds.store(0u, std::memory_order_relaxed);
+    g_s7b.hops_table_builds.store(0u, std::memory_order_relaxed);
+    g_s7b.unsupported_sentinels.store(0u, std::memory_order_relaxed);
+    g_s7b.verify_limit = 0u;
+    g_s7b.verify_checks.store(0u, std::memory_order_relaxed);
+    g_s7b.verify_mismatches.store(0u, std::memory_order_relaxed);
+    g_s7b.verify_logged.store(0u, std::memory_order_relaxed);
+
+    if (!env) {
+        g_s7b.enabled                 = false;
+        g_s7b.installed               = false;
+        g_s7b.exe_base                = 0;
+        g_s7b.orig_border_dist        = nullptr;
+        g_s7b.orig_border_dist_to_sys = nullptr;
+        g_s7b.fn_shares_border        = nullptr;
+        return;
+    }
+
+    g_s7b.enabled                 = true;
+    g_s7b.installed               = false;
+    g_s7b.exe_base                = env->exe_base;
+    g_s7b.orig_border_dist        = env->orig_border_dist;
+    g_s7b.orig_border_dist_to_sys = env->orig_border_dist_to_sys;
+    g_s7b.fn_shares_border        = env->fn_shares_border;
+
+    g_s7b.threads = static_cast<S7mThreadCache*>(
+        VirtualAlloc(nullptr, sizeof(S7mThreadCache) * kMaxBorderThreads, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+    if (g_s7b.threads) {
+        g_s7b.tls_idx = TlsAlloc();
+        if (g_s7b.tls_idx != TLS_OUT_OF_INDEXES) {
+            g_s7b.fast_teb_tls = probe_fast_teb_tls(g_s7b.tls_idx);
+        }
+    }
+}
+
+int32_t s7m_border_test_invoke_get_border_distance(void* borders_a, const void* country_b) {
+    return detour_get_border_distance(borders_a, country_b);
+}
+
+int32_t s7m_border_test_invoke_get_border_distance_to_sys(void* borders_a, const void* target_sys) {
+    return detour_get_border_distance_to_sys(borders_a, target_sys);
 }
 
 } // namespace s7m

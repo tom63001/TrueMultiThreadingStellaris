@@ -29,6 +29,7 @@ using V462RefDbHdr = ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseHeaderLayo
 
 constexpr size_t kFixturePlanetPopGroupsDataOff = 0x20u;
 constexpr size_t kFixturePlanetPopGroupsCntOff  = 0x2cu;
+constexpr size_t kFixtureCountryHandleOff       = 0x20u;
 
 std::atomic<int> g_pass{0};
 std::atomic<int> g_fail{0};
@@ -161,7 +162,7 @@ struct MockCountry {
         std::memset(raw, 0, sizeof(raw));
         *reinterpret_cast<void***>(raw + s8d_rva::kCountryIface18Off) =
             can_use_bypasses ? g_vtable_valid : g_vtable_invalid;
-        *reinterpret_cast<uint32_t*>(raw + s8d_rva::kCountryHandleOff) = handle;
+        *reinterpret_cast<uint32_t*>(raw + kFixtureCountryHandleOff) = handle;
         // CCountryBorders starts at +0x3360, with +0x00 pointing back to CCountry*
         *reinterpret_cast<void**>(raw + 0x3360u + s8d_rva::kBordersCountryPtrOff) = raw;
     }
@@ -1422,7 +1423,7 @@ int64_t* __fastcall mock_orig_calc_starbase_usage_0x0081f770(const void* country
             const void* resolved_c = g_inner_h->null_c.raw;
             if (cidx < g_inner_h->c_pool.slots.size() && g_inner_h->c_pool.slots[cidx].ptr) {
                 const auto* cand = static_cast<const uint8_t*>(g_inner_h->c_pool.slots[cidx].ptr);
-                if (*reinterpret_cast<const uint32_t*>(cand + s8d_rva::kCountryHandleOff) == own_h) {
+                if (*reinterpret_cast<const uint32_t*>(cand + kFixtureCountryHandleOff) == own_h) {
                     resolved_c = cand;
                 }
             }
@@ -1977,6 +1978,157 @@ void test_phase3c_unique_species_colony_view_edge_cases() {
     configure_s8d_test_env(nullptr);
 }
 
+static std::atomic<uint32_t> g_p3d_orig_hops_calls{0u};
+static int32_t __fastcall p3d_stub_orig_border_hops(void*, void*, void*, uint8_t) {
+    g_p3d_orig_hops_calls.fetch_add(1u, std::memory_order_relaxed);
+    return 42424;
+}
+
+void test_phase3d_country_view_hops_and_starbase_usage() {
+    std::printf("--- Test 11: Phase 3D CountryConstView Hops Slot Mask/OOB & Starbase Stale-Gen Rejection ---\n");
+
+    // 1. S8D1e detour_get_border_distance_in_hops: +0x1c neighbor poison, low-24 slot masking (2047) & OOB fallback (2048)
+    MockEntityPool gal_pool{}, bp_pool{};
+    MockGalObj     null_gal{}, s0{}, s1{}, s2{};
+    MockBypass     null_bp{};
+    null_gal.init(0xFFFFFFFFu, false, 0, 0);
+    null_bp.init(0xFFFFFFFFu, false, 0xFFFFFFFFu);
+    s0.init(0x01000000u, true, 0,      0);
+    s1.init(0x01000001u, true, 100000, 0);
+    s2.init(0x01000002u, true, 200000, 0);
+
+    MockHyperlane h01{}, h10{}, h12{}, h21{};
+    h01.set_target(0x01000001u); h10.set_target(0x01000000u);
+    h12.set_target(0x01000002u); h21.set_target(0x01000001u);
+    s0.hyperlanes = { h01 };
+    s1.hyperlanes = { h10, h12 };
+    s2.hyperlanes = { h21 };
+    s0.sync_arrays(); s1.sync_arrays(); s2.sync_arrays();
+
+    gal_pool.init(8u, 2);
+    gal_pool.bind(0u, s0.raw);
+    gal_pool.bind(1u, s1.raw);
+    gal_pool.bind(2u, s2.raw);
+    bp_pool.init(4u, -1);
+
+    uint32_t hop_ro[2]   = { 0u, 2u };
+    uint16_t hop_vals[3] = { 1u, 2u, 1u }; // (0,1)=1, (0,2)=2, (1,2)=1
+    uint8_t  hop_mat[0x40]{};
+    *reinterpret_cast<uint16_t**>(hop_mat + s8d_rva::kTriMatValuesDataOff) = hop_vals;
+    *reinterpret_cast<int32_t*>(hop_mat + s8d_rva::kTriMatValuesSizeOff)   = 3;
+    *reinterpret_cast<uint32_t**>(hop_mat + s8d_rva::kTriMatRowOffDataOff) = hop_ro;
+    *reinterpret_cast<int32_t*>(hop_mat + s8d_rva::kTriMatRowOffSizeOff)   = 2;
+
+    uint32_t sys_arr[3] = { 0x01000000u, 0x01000001u, 0x01000002u };
+    uint8_t  gs[0x600]{};
+    *reinterpret_cast<int32_t*>(gs + s8d_rva::kGameStateDateTicksOff) = 1230;
+    *reinterpret_cast<uint32_t**>(gs + s8d_rva::kGameStateSysDataOff) = sys_arr;
+    *reinterpret_cast<int32_t*>(gs + s8d_rva::kGameStateSysCntOff)    = 3;
+
+    // Two distinct countries mapping to max valid slot 2047 (with OOB 2048 poison at +0x1c/+0x24),
+    // plus an OOB slot-2048 country (with in-bounds slot 5 poison at +0x1c/+0x24).
+    MockCountry c_2047_a{}, c_2047_b{}, c_2048_oob{};
+    c_2047_a.init(0x020007FFu, false);
+    c_2047_b.init(0x890007FFu, false);
+    c_2048_oob.init(0x03000800u, false);
+    *reinterpret_cast<uint32_t*>(c_2047_a.raw + 0x1cu)   = 0x7F000800u;
+    *reinterpret_cast<uint32_t*>(c_2047_a.raw + 0x24u)   = 0x7F000800u;
+    *reinterpret_cast<uint32_t*>(c_2047_b.raw + 0x1cu)   = 0x7F000800u;
+    *reinterpret_cast<uint32_t*>(c_2047_b.raw + 0x24u)   = 0x7F000800u;
+    *reinterpret_cast<uint32_t*>(c_2048_oob.raw + 0x1cu) = 0x01000005u;
+    *reinterpret_cast<uint32_t*>(c_2048_oob.raw + 0x24u) = 0x01000005u;
+    c_2047_a.border_list1   = { 0x01000000u };
+    c_2047_b.border_list1   = { 0x01000000u };
+    c_2048_oob.border_list1 = { 0x01000000u };
+    c_2047_a.sync_arrays(); c_2047_b.sync_arrays(); c_2048_oob.sync_arrays();
+
+    S8DTestEnv env{};
+    env.game_state_ptr        = gs;
+    env.gal_obj_pool_ptr      = gal_pool.raw;
+    env.null_gal_obj_ptr      = null_gal.raw;
+    env.bypass_pool_ptr       = bp_pool.raw;
+    env.null_bypass_ptr       = null_bp.raw;
+    env.global_hop_matrix_ptr = hop_mat;
+    env.orig_get_border_hops  = &p3d_stub_orig_border_hops;
+    configure_s8d_test_env(&env, 1u);
+    reset_s8d_storm_vis_stats_for_test();
+    g_p3d_orig_hops_calls.store(0u, std::memory_order_relaxed);
+
+    const int32_t h_a   = test_invoke_get_border_distance_in_hops(c_2047_a.borders_ptr(), s2.raw, nullptr, 0u);
+    const int32_t h_b   = test_invoke_get_border_distance_in_hops(c_2047_b.borders_ptr(), s2.raw, nullptr, 0u);
+    const int32_t h_oob = test_invoke_get_border_distance_in_hops(c_2048_oob.borders_ptr(), s2.raw, nullptr, 0u);
+    const S8DStormVisStats st_hops = get_s8d_storm_vis_stats();
+
+    check(h_a == 2 && h_b == 2 && st_hops.border_hops_table_builds == 1u &&
+              g_p3d_orig_hops_calls.load(std::memory_order_relaxed) == 1u &&
+              h_oob == 42424 && st_hops.border_hops_fallbacks == 1u,
+          "Phase 3D S8D1e: +0x1c poison ignored, low-24 slot 2047 shared across gens, slot 2048 falls back to orig");
+
+    // 2. S8D2e detour_country_calc_starbase_usage: +0x1c neighbor poison, stale-generation handle & slot reuse rejection
+    MockEntityPool   c_pool{}, st_pool{}, mg_pool{};
+    MockCountry      null_c{}, c_slot7_gen2{}, c_slot7_gen83{};
+    MockStation      null_st{}, st_gen2{}, st_gen83{};
+    MockMega         null_mg{};
+    MockStationClass cls_150k{}, cls_250k{};
+    null_c.init(0xFFFFFFFFu, false);
+    null_st.init(0xFFFFFFFFu, 0xFFFFFFFFu, nullptr);
+    null_mg.init(0xFFFFFFFFu, nullptr, nullptr);
+    cls_150k.init(150000LL);
+    cls_250k.init(250000LL);
+
+    constexpr uint32_t kGen2Slot7  = 0x02000007u;
+    constexpr uint32_t kGen83Slot7 = 0x83000007u;
+    c_slot7_gen2.init(kGen2Slot7, false);
+    c_slot7_gen83.init(kGen83Slot7, false);
+    // Neighbor poison at +0x1c/+0x24 carries the opposite generation's full 32-bit handle!
+    *reinterpret_cast<uint32_t*>(c_slot7_gen2.raw + 0x1cu)  = kGen83Slot7;
+    *reinterpret_cast<uint32_t*>(c_slot7_gen2.raw + 0x24u)  = kGen83Slot7;
+    *reinterpret_cast<uint32_t*>(c_slot7_gen83.raw + 0x1cu) = kGen2Slot7;
+    *reinterpret_cast<uint32_t*>(c_slot7_gen83.raw + 0x24u) = kGen2Slot7;
+
+    st_gen2.init(0x07000001u,  kGen2Slot7,  &cls_150k);
+    st_gen83.init(0x07000002u, kGen83Slot7, &cls_250k);
+    st_pool.init(8u, 2);
+    st_pool.bind(1u, st_gen2.raw);
+    st_pool.bind(2u, st_gen83.raw);
+    mg_pool.init(4u, -1);
+
+    s0.stations = { 0x07000001u, 0x07000002u };
+    s0.sync_arrays();
+    c_slot7_gen2.border_all_sys  = { 0x01000000u };
+    c_slot7_gen83.border_all_sys = { 0x01000000u };
+    c_slot7_gen2.sync_arrays();
+    c_slot7_gen83.sync_arrays();
+
+    c_pool.init(16u, 7);
+    c_pool.bind(7u, c_slot7_gen2.raw);
+
+    env.country_pool_ptr  = c_pool.raw;
+    env.null_country_ptr  = null_c.raw;
+    env.station_pool_ptr  = st_pool.raw;
+    env.null_station_ptr  = null_st.raw;
+    env.mega_pool_ptr     = mg_pool.raw;
+    env.null_mega_ptr     = &null_mg;
+    env.fn_mega_get_owner = &mock_mega_get_owner;
+    configure_s8d_test_env(&env, 1u);
+
+    int64_t u_live_gen2 = -1LL;
+    test_invoke_country_calc_starbase_usage(c_slot7_gen2.raw, &u_live_gen2);
+    check(u_live_gen2 == 150000LL,
+          "Phase 3D S8D2e: live gen-2 slot-7 country counts exact 32-bit match (150k) and rejects gen-0x83 station");
+
+    // Reuse slot 7 for c_slot7_gen83: stale c_slot7_gen2 object must count 0, new occupant counts only gen-0x83 (250k)!
+    c_pool.bind(7u, c_slot7_gen83.raw);
+    int64_t u_evicted_gen2 = -1LL;
+    int64_t u_reused_gen83 = -1LL;
+    test_invoke_country_calc_starbase_usage(c_slot7_gen2.raw,  &u_evicted_gen2);
+    test_invoke_country_calc_starbase_usage(c_slot7_gen83.raw, &u_reused_gen83);
+    check(u_evicted_gen2 == 0LL && u_reused_gen83 == 250000LL,
+          "Phase 3D S8D2e: CCountry slot-7 reuse rejects stale gen-2 handle for both evicted and new country");
+
+    configure_s8d_test_env(nullptr);
+}
+
 } // namespace
 
 int main() {
@@ -1993,6 +2145,7 @@ int main() {
     test_country_pass6_inner_functions_and_json();
     test_phase2d_sparse_base_graph_and_true_starbase_recycling();
     test_phase3c_unique_species_colony_view_edge_cases();
+    test_phase3d_country_view_hops_and_starbase_usage();
 
     const int passed = g_pass.load();
     const int failed = g_fail.load();

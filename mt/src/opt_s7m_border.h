@@ -81,7 +81,6 @@ inline constexpr size_t   kBordersSysDataOff         = 0x28u;       // uint32_t*
 inline constexpr size_t   kBordersSysCntOff          = 0x34u;       // int32_t   at [borders+0x34]
 
 inline constexpr size_t   kCountryIfaceOff           = 0x18u;       // bypass interface subobject
-inline constexpr size_t   kCountryHandleOff          = 0x20u;       // uint32_t
 inline constexpr size_t   kCountryBordersOff         = 0x3360u;
 inline constexpr size_t   kCountryBordersSysDataOff  = 0x3388u;     // uint32_t*
 inline constexpr size_t   kCountryBordersSysCntOff   = 0x3394u;     // int32_t
@@ -438,6 +437,21 @@ std::shared_ptr<const S7BorderBaseGraph> s7m_border_test_extract_base_graph(
     uintptr_t exe_base, uint64_t epoch, int32_t row_offsets_size, int64_t base_cost, int64_t base_speed);
 bool s7m_border_test_probe_global_bp_max_id(
     uintptr_t exe_base, const S7BorderBaseGraph& base, int32_t cur_ticks, int32_t* out_max_id);
+
+struct S7BorderTestEnv {
+    using GetBorderDistFn      = int32_t(__fastcall*)(void* borders_a, const void* country_b);
+    using GetBorderDistToSysFn = int32_t(__fastcall*)(void* borders_a, const void* target_sys);
+    using SharesBorderFn       = uint8_t(__fastcall*)(void* borders_a, const void* country_b);
+
+    uintptr_t            exe_base                = 0;
+    GetBorderDistFn      orig_border_dist        = nullptr;
+    GetBorderDistToSysFn orig_border_dist_to_sys = nullptr;
+    SharesBorderFn       fn_shares_border        = nullptr;
+};
+
+void    s7m_border_test_configure_env(const S7BorderTestEnv* env);
+int32_t s7m_border_test_invoke_get_border_distance(void* borders_a, const void* country_b);
+int32_t s7m_border_test_invoke_get_border_distance_to_sys(void* borders_a, const void* target_sys);
 
 // ============================================================================
 // Stage 7A Slice 4 Module Entry Points (namespace mts::s7m)

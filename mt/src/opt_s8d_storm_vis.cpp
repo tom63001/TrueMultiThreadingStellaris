@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "mts_sdk/colony_view.h"
+#include "mts_sdk/country_view.h"
 #include "mts_sdk/ref_database_view.h"
 #include "win64_v462_9281/layouts.g.h"
 
@@ -565,7 +566,8 @@ using V462StarbaseRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
     V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CStarbaseLayout>;
 using V462MegastructureRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
     V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CMegastructureLayout>;
-using V462ColonyConstView = ::mts::sdk::ColonyConstView<::mts::sdk::gen::win64_v462_9281::CColonyLayout>;
+using V462ColonyConstView  = ::mts::sdk::ColonyConstView<::mts::sdk::gen::win64_v462_9281::CColonyLayout>;
+using V462CountryConstView = ::mts::sdk::CountryConstView<::mts::sdk::gen::win64_v462_9281::CCountryLayout>;
 
 inline uint8_t* resolve_galobj_pool_entity(
     const uint8_t*                                  pool,
@@ -1319,7 +1321,7 @@ int32_t __fastcall detour_get_border_distance_in_hops(void* borders, void* targe
         return fast_ans;
     }
 
-    const uint32_t cid = *reinterpret_cast<const uint32_t*>(country + s8d_rva::kCountryHandleOff) & 0x00FFFFFFu;
+    const uint32_t cid = V462CountryConstView::from_raw(country).handle().raw() & 0x00FFFFFFu;
     if (cid >= s8d_rva::kMaxCountrySlots) {
         ++st->border_hops_fallbacks;
         return g_s8d.orig_get_border_hops ? g_s8d.orig_get_border_hops(borders, target_sys, r8, mode_flag) : INT32_MAX;
@@ -2156,7 +2158,7 @@ int64_t* __fastcall detour_country_calc_starbase_usage(const void* country, int6
             : out_val;
     }
 
-    const uint32_t country_h = *reinterpret_cast<const uint32_t*>(cb + s8d_rva::kCountryHandleOff);
+    const uint32_t country_h = V462CountryConstView::from_raw(cb).handle().raw();
     const bool country_is_live_pooled =
         (country != null_c) &&
         (resolve_country_pool_entity(

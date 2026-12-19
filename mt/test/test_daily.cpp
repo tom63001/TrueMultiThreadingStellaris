@@ -5,6 +5,7 @@
 #include "hook.h"
 #include "mt_module.h"
 #include "opt_daily.h"
+#include "mts_sdk/country_view.h"
 #include "mts_sdk/ref_database_view.h"
 #include "win64_v462_9281/layouts.g.h"
 
@@ -26,6 +27,8 @@
 #include <windows.h>
 
 namespace {
+
+constexpr size_t kFixtureCountryHandleOff = 0x20u;
 
 int g_pass = 0;
 int g_fail = 0;
@@ -1995,7 +1998,7 @@ void run_phase2c_d5_focus_pe_tls_test(
 
     std::vector<uint8_t> focus_country(0x40u, 0u);
     constexpr uint32_t kFocusCountryH = 0x07000005u;
-    *reinterpret_cast<uint32_t*>(focus_country.data() + mts::daily_rva::kCountryHandleOff) = kFocusCountryH;
+    *reinterpret_cast<uint32_t*>(focus_country.data() + kFixtureCountryHandleOff) = kFocusCountryH;
 
     uint32_t active_handles[2] = { kCompletedCardH, kActiveCardH };
     std::vector<uint8_t> focus_mgr(0x60u, 0u);
@@ -2447,7 +2450,7 @@ void test_phase2c_ref_database_view_and_daily_pools() {
         *reinterpret_cast<uint32_t*>(null_fleet.data() + mts::daily_rva::kFleetHandleOff) = 0xFFFFFFFFu;
 
         std::vector<uint8_t> null_country(0x3700u, 0u);
-        *reinterpret_cast<uint32_t*>(null_country.data() + mts::daily_rva::kCountryHandleOff) = 0xFFFFFFFFu;
+        *reinterpret_cast<uint32_t*>(null_country.data() + kFixtureCountryHandleOff) = 0xFFFFFFFFu;
 
         std::vector<uint8_t> null_sb(0x400u, 0u);
         *reinterpret_cast<uint32_t*>(null_sb.data() + 0x20u) = 0xFFFFFFFFu; // sb_type at +0x338 is nullptr
@@ -2459,9 +2462,9 @@ void test_phase2c_ref_database_view_and_daily_pools() {
         std::vector<uint8_t> self_country(0x3700u, 0u);
         std::vector<uint8_t> hostile_country(0x3700u, 0u);
         std::vector<uint8_t> rel3_country(0x3700u, 0u);
-        *reinterpret_cast<uint32_t*>(self_country.data()    + mts::daily_rva::kCountryHandleOff) = kSelfCountryH;
-        *reinterpret_cast<uint32_t*>(hostile_country.data() + mts::daily_rva::kCountryHandleOff) = kHostileCountryH;
-        *reinterpret_cast<uint32_t*>(rel3_country.data()    + mts::daily_rva::kCountryHandleOff) = kRel3CountryH;
+        *reinterpret_cast<uint32_t*>(self_country.data()    + kFixtureCountryHandleOff) = kSelfCountryH;
+        *reinterpret_cast<uint32_t*>(hostile_country.data() + kFixtureCountryHandleOff) = kHostileCountryH;
+        *reinterpret_cast<uint32_t*>(rel3_country.data()    + kFixtureCountryHandleOff) = kRel3CountryH;
         *reinterpret_cast<int32_t*>(self_country.data()     + mts::daily_rva::kCountrySensorCountOff) = 1;
         g_p2c_d4_hostile_country = hostile_country.data();
         g_p2c_d4_rel3_country    = rel3_country.data();
@@ -2705,6 +2708,268 @@ void test_phase2d_hoisted_sparse_bfs_and_slots_view() {
           "Phase 2D-1b D1: empty pool (max_id==-1, cap==0) returns 0xFFFF without touching nullptr slots");
 }
 
+struct MockP3dTriggerObj {
+    void* const* vtbl;
+    uint32_t     tag;
+};
+
+enum P3dD5EventTag : uint32_t {
+    kP3dEvTrig0        = 10u,
+    kP3dEvTrig1        = 11u,
+    kP3dEvTrig2        = 12u,
+    kP3dEvScopeVecDtor = 20u,
+    kP3dEvOrigFocus    = 30u,
+};
+
+uint32_t g_p3d_events[16]      = {};
+uint32_t g_p3d_event_count     = 0u;
+uint32_t g_p3d_scope_handles[8]= {};
+uint32_t g_p3d_cache_dims[8]   = {};
+uint32_t g_p3d_trig_call_count = 0u;
+uint8_t  g_p3d_trig_ret        = 0u;
+
+void p3d_push_event(uint32_t ev) noexcept {
+    if (g_p3d_event_count < 16u) {
+        g_p3d_events[g_p3d_event_count] = ev;
+    }
+    ++g_p3d_event_count;
+}
+
+void __fastcall mock_p3d_d5_orig_focus(void* /*focus_mgr*/) {
+    p3d_push_event(kP3dEvOrigFocus);
+}
+
+void __fastcall mock_p3d_d5_scope_vec_dtor(void* /*vec*/) {
+    p3d_push_event(kP3dEvScopeVecDtor);
+}
+
+uint8_t __fastcall mock_p3d_d5_trigger_eval(void* trigger_raw, void* scope_raw) {
+    const auto* trig = static_cast<const MockP3dTriggerObj*>(trigger_raw);
+    p3d_push_event(trig ? trig->tag : 0u);
+    const uint32_t idx = g_p3d_trig_call_count++;
+    if (idx < 8u) {
+        g_p3d_scope_handles[idx] = scope_raw
+            ? *reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(scope_raw) + 0x10u)
+            : 0u;
+        if (g_p2c_d5_tls_block_ptr) {
+            const auto* cache = *reinterpret_cast<const MockP2cNativeOpinionCache* const*>(
+                g_p2c_d5_tls_block_ptr + mts::daily_rva::kPeTlsOpinionCachePtrOff);
+            g_p3d_cache_dims[idx] = (cache != nullptr) ? cache->dim : 0u;
+        }
+    }
+    return g_p3d_trig_ret;
+}
+
+void* const kMockP3dD5TriggerVtbl[4] = {
+    nullptr, nullptr, nullptr, reinterpret_cast<void*>(&mock_p3d_d5_trigger_eval)
+};
+
+void test_phase3d_country_const_view_and_d5_focus_handle() {
+    std::printf("[Test 11] Phase 3D CountryConstView<CCountryLayout> & D5 detour_focus_daily CCountry.handle...\n");
+
+    using CountryLayout = ::mts::sdk::gen::win64_v462_9281::CCountryLayout;
+    using CountryView   = ::mts::sdk::CountryConstView<CountryLayout>;
+    using CountryRef    = ::mts::sdk::PdxRef<::mts::sdk::CCountry>;
+
+    static_assert(CountryLayout::kHandleCanRead && !CountryLayout::kHandleCanWrite);
+    static_assert(CountryLayout::kHandleOffset.bytes() == 0x20u && CountryLayout::kHandleSize == 4u);
+    static_assert(std::is_same_v<CountryLayout::HandleValueType, uint32_t>);
+    static_assert(std::is_same_v<decltype(std::declval<const CountryView&>().handle()), CountryRef>);
+    static_assert(std::is_trivially_copyable_v<CountryView> && sizeof(CountryView) == sizeof(const void*));
+
+    constexpr CountryView kDefaultNull{};
+    static_assert(kDefaultNull.is_null() && !static_cast<bool>(kDefaultNull));
+    const CountryView raw_null = CountryView::from_raw(nullptr);
+    CHECK(kDefaultNull.is_null() && !static_cast<bool>(kDefaultNull) &&
+          raw_null.is_null() && !static_cast<bool>(raw_null),
+          "Phase 3D CountryConstView: default and from_raw(nullptr) yield null view");
+
+    alignas(16) uint8_t raw_country[0x40];
+    std::memset(raw_country, 0xAA, sizeof(raw_country));
+    *reinterpret_cast<uint32_t*>(raw_country + 0x1cu) = 0xDEADBEEFu;
+    *reinterpret_cast<uint32_t*>(raw_country + 0x24u) = 0xCAFEBABEu;
+
+    const uint32_t kRoundTripHandles[] = { 0x00000000u, 0x02000005u, 0x80000005u, 0xFFFFFFFFu };
+    bool round_trip_ok = true;
+    for (uint32_t h : kRoundTripHandles) {
+        std::memcpy(raw_country + kFixtureCountryHandleOff, &h, sizeof(h));
+        const CountryView cv = CountryView::from_raw(raw_country);
+        if (cv.is_null() || !static_cast<bool>(cv) ||
+            cv.handle() != CountryRef::from_raw(h) || cv.handle().raw() != h ||
+            *reinterpret_cast<const uint32_t*>(raw_country + 0x1cu) != 0xDEADBEEFu ||
+            *reinterpret_cast<const uint32_t*>(raw_country + 0x24u) != 0xCAFEBABEu)
+        {
+            round_trip_ok = false;
+        }
+    }
+    CHECK(round_trip_ok,
+          "Phase 3D CountryConstView: verbatim 32-bit round-trip (0, 0x02000005, 0x80000005, 0xFFFFFFFF) isolated from +0x1c/+0x24 poison");
+
+    constexpr size_t kMockPeSpan = 0x03500000u;
+    ScopedVirtualAlloc mock_pe_alloc(
+        VirtualAlloc(nullptr, kMockPeSpan, MEM_RESERVE, PAGE_NOACCESS));
+    uint8_t* const mock_pe = mock_pe_alloc.get();
+    CHECK(mock_pe != nullptr, "Phase 3D D5: reserved sparse mock PE image");
+    if (!mock_pe) return;
+
+    auto commit_rva = [&](uint32_t rva) -> bool {
+        const uintptr_t page = (reinterpret_cast<uintptr_t>(mock_pe) + rva) & ~uintptr_t{0xFFFu};
+        return VirtualAlloc(reinterpret_cast<void*>(page), 0x2000u, MEM_COMMIT, PAGE_READWRITE) != nullptr;
+    };
+    const uint32_t kD5Rvas[] = {
+        mts::daily_rva::kFocusCardPoolPtr,
+        mts::daily_rva::kNullFocusCardPtr,
+        mts::daily_rva::kCountryPoolPtr,
+        mts::daily_rva::kScriptProfilerFlag,
+        mts::daily_rva::kGlobalOpinionCachePtr,
+        mts::daily_rva::kPeTlsIndex,
+    };
+    for (uint32_t rva : kD5Rvas) {
+        if (!commit_rva(rva)) {
+            CHECK(false, "Phase 3D D5: failed to commit mock PE RVA page");
+            return;
+        }
+    }
+
+    ScopedMockExePeTls tls_guard(mock_pe, mts::daily_rva::kPeTlsIndex, MockPeTlsInstallMode::kNormal);
+    CHECK(tls_guard.installed(), "Phase 3D D5: installed mock PE TLS slot");
+    if (!tls_guard.installed()) return;
+
+    ScopedDailyPhase2cReset reset_guard;
+    g_p2c_d5_tls_block_ptr = tls_guard.tls_block_data();
+
+    MockP3dTriggerObj trig_objs[3] = {
+        { kMockP3dD5TriggerVtbl, kP3dEvTrig0 },
+        { kMockP3dD5TriggerVtbl, kP3dEvTrig1 },
+        { kMockP3dD5TriggerVtbl, kP3dEvTrig2 },
+    };
+    std::vector<uint8_t> card_types[3];
+    std::vector<uint8_t> active_cards[3];
+    constexpr uint32_t kCardHandles[3] = { 0x01000001u, 0x02000002u, 0x03000003u };
+    for (int i = 0; i < 3; ++i) {
+        card_types[i].assign(0x200u, 0u);
+        *reinterpret_cast<void**>(card_types[i].data() + mts::daily_rva::kFocusCardTypeTriggerOff) = &trig_objs[i];
+        active_cards[i].assign(0x40u, 0u);
+        *reinterpret_cast<uint32_t*>(active_cards[i].data() + mts::daily_rva::kFocusCardHandleOff)    = kCardHandles[i];
+        *reinterpret_cast<uint8_t**>(active_cards[i].data() + mts::daily_rva::kFocusCardTypePtrOff)   = card_types[i].data();
+        *reinterpret_cast<uint8_t*>(active_cards[i].data()  + mts::daily_rva::kFocusCardCompletedOff) = 0u;
+    }
+
+    constexpr uint32_t kDoneCardH = 0x04000004u;
+    std::vector<uint8_t> done_card(0x40u, 0u);
+    *reinterpret_cast<uint32_t*>(done_card.data() + mts::daily_rva::kFocusCardHandleOff)    = kDoneCardH;
+    *reinterpret_cast<uint8_t*>(done_card.data()  + mts::daily_rva::kFocusCardCompletedOff) = 1u;
+
+    std::vector<uint8_t> null_card(0x40u, 0u);
+    *reinterpret_cast<uint32_t*>(null_card.data() + mts::daily_rva::kFocusCardHandleOff) = 0xFFFFFFFFu;
+
+    std::vector<MockPoolSlot> card_slots(8u, MockPoolSlot{0u, nullptr});
+    card_slots[1].ptr = active_cards[0].data();
+    card_slots[2].ptr = active_cards[1].data();
+    card_slots[3].ptr = active_cards[2].data();
+    card_slots[4].ptr = done_card.data();
+    MockEntityPool card_pool{};
+    card_pool.init(card_slots.data(), 8u, 4);
+
+    MockEntityPool country_pool{};
+    country_pool.init(nullptr, 0u, 7); // max_id=7 -> country_dim=8
+
+    *reinterpret_cast<void**>(mock_pe + mts::daily_rva::kFocusCardPoolPtr)      = card_pool.bytes;
+    *reinterpret_cast<void**>(mock_pe + mts::daily_rva::kNullFocusCardPtr)      = null_card.data();
+    *reinterpret_cast<void**>(mock_pe + mts::daily_rva::kCountryPoolPtr)        = country_pool.bytes;
+    *reinterpret_cast<uint8_t*>(mock_pe + mts::daily_rva::kScriptProfilerFlag)  = 0u;
+    *reinterpret_cast<void**>(mock_pe + mts::daily_rva::kGlobalOpinionCachePtr) = nullptr;
+
+    mts::DailyD5TestCallbacks d5_cb{};
+    d5_cb.orig_focus_daily    = &mock_p3d_d5_orig_focus;
+    d5_cb.fn_scope_vec_dtor   = &mock_p3d_d5_scope_vec_dtor;
+    d5_cb.fn_scope_empty_data = &mock_p2c_d5_scope_empty_data;
+    d5_cb.fn_scope_map_clear  = &mock_p2c_d5_scope_map_clear;
+    d5_cb.fn_crt_free         = &mock_p2c_d5_crt_free;
+    mts::configure_opt_daily_d5_for_test(reinterpret_cast<uintptr_t>(mock_pe), d5_cb, 1u);
+
+    auto reset_trace = [](uint8_t trig_ret = 0u) noexcept {
+        std::memset(g_p3d_events, 0, sizeof(g_p3d_events));
+        std::memset(g_p3d_scope_handles, 0, sizeof(g_p3d_scope_handles));
+        std::memset(g_p3d_cache_dims, 0, sizeof(g_p3d_cache_dims));
+        g_p3d_event_count     = 0u;
+        g_p3d_trig_call_count = 0u;
+        g_p3d_trig_ret        = trig_ret;
+    };
+
+    std::vector<uint8_t> focus_mgr(0x60u, 0u);
+    *reinterpret_cast<int32_t*>(focus_mgr.data() + mts::daily_rva::kFocusMgrDismissCountOff) = 0;
+
+    // 1) Early-return when no triggers (only completed card) MUST NOT read [country + 0x20] (proven via PAGE_NOACCESS country ptr)
+    ScopedVirtualAlloc noaccess_country(
+        VirtualAlloc(nullptr, 0x1000u, MEM_RESERVE, PAGE_NOACCESS));
+    CHECK(noaccess_country.get() != nullptr, "Phase 3D D5: allocated PAGE_NOACCESS page for no-trigger early-return check");
+    if (noaccess_country.get()) {
+        uint32_t only_done[1] = { kDoneCardH };
+        *reinterpret_cast<uint8_t**>(focus_mgr.data()  + mts::daily_rva::kFocusMgrCountryPtrOff)  = noaccess_country.get();
+        *reinterpret_cast<uint32_t**>(focus_mgr.data() + mts::daily_rva::kFocusMgrActiveDataOff)  = only_done;
+        *reinterpret_cast<int32_t*>(focus_mgr.data()   + mts::daily_rva::kFocusMgrActiveCountOff) = 1;
+        reset_trace(0u);
+        mts::invoke_opt_daily_focus_daily_for_test(focus_mgr.data());
+        CHECK(g_p3d_event_count == 1u && g_p3d_events[0] == kP3dEvOrigFocus && g_p3d_trig_call_count == 0u,
+              "Phase 3D D5: no-trigger early-return falls back to orig_focus_daily before reading CCountry.handle");
+    }
+
+    // 2) Single card + neighbor poison at +0x1c/+0x24 + high-byte differing 32-bit handles on same slot 5
+    std::vector<uint8_t> focus_country(0x40u, 0xCCu);
+    *reinterpret_cast<uint32_t*>(focus_country.data() + 0x1cu) = 0xDEADBEEFu;
+    *reinterpret_cast<uint32_t*>(focus_country.data() + 0x24u) = 0xCAFEBABEu;
+    *reinterpret_cast<uint8_t**>(focus_mgr.data() + mts::daily_rva::kFocusMgrCountryPtrOff) = focus_country.data();
+
+    uint32_t single_card[1] = { kCardHandles[0] };
+    *reinterpret_cast<uint32_t**>(focus_mgr.data() + mts::daily_rva::kFocusMgrActiveDataOff)  = single_card;
+    *reinterpret_cast<int32_t*>(focus_mgr.data()   + mts::daily_rva::kFocusMgrActiveCountOff) = 1;
+
+    for (uint32_t ch : { 0x02000005u, 0x80000005u }) {
+        *reinterpret_cast<uint32_t*>(focus_country.data() + kFixtureCountryHandleOff) = ch;
+        reset_trace(0u);
+        mts::invoke_opt_daily_focus_daily_for_test(focus_mgr.data());
+        CHECK(g_p3d_trig_call_count == 1u &&
+              g_p3d_scope_handles[0] == ch &&
+              g_p3d_cache_dims[0] == 8u &&
+              g_p3d_event_count == 2u &&
+              g_p3d_events[0] == kP3dEvTrig0 &&
+              g_p3d_events[1] == kP3dEvScopeVecDtor,
+              "Phase 3D D5 single-card: forwards exact full 32-bit CCountry.handle (high-byte preserved, +0x1c poison ignored) & call order");
+    }
+
+    // 3) Multi-card (3 active + 1 completed skipped) with MSB-set handle 0x80000005u + fallback order when trigger returns true
+    uint32_t multi_cards[4] = { kCardHandles[0], kDoneCardH, kCardHandles[1], kCardHandles[2] };
+    *reinterpret_cast<uint32_t**>(focus_mgr.data() + mts::daily_rva::kFocusMgrActiveDataOff)  = multi_cards;
+    *reinterpret_cast<int32_t*>(focus_mgr.data()   + mts::daily_rva::kFocusMgrActiveCountOff) = 4;
+    *reinterpret_cast<uint32_t*>(focus_country.data() + kFixtureCountryHandleOff)             = 0x80000005u;
+
+    reset_trace(0u);
+    mts::invoke_opt_daily_focus_daily_for_test(focus_mgr.data());
+    CHECK(g_p3d_trig_call_count == 3u &&
+          g_p3d_scope_handles[0] == 0x80000005u &&
+          g_p3d_scope_handles[1] == 0x80000005u &&
+          g_p3d_scope_handles[2] == 0x80000005u &&
+          g_p3d_cache_dims[0] == 8u && g_p3d_cache_dims[1] == 8u && g_p3d_cache_dims[2] == 8u &&
+          g_p3d_event_count == 4u &&
+          g_p3d_events[0] == kP3dEvTrig0 &&
+          g_p3d_events[1] == kP3dEvTrig1 &&
+          g_p3d_events[2] == kP3dEvTrig2 &&
+          g_p3d_events[3] == kP3dEvScopeVecDtor,
+          "Phase 3D D5 multi-card: forwards 0x80000005 across all active triggers after country_dim=8 in exact call order");
+
+    reset_trace(1u);
+    mts::invoke_opt_daily_focus_daily_for_test(focus_mgr.data());
+    CHECK(g_p3d_trig_call_count == 3u &&
+          g_p3d_event_count == 5u &&
+          g_p3d_events[0] == kP3dEvTrig0 &&
+          g_p3d_events[1] == kP3dEvTrig1 &&
+          g_p3d_events[2] == kP3dEvTrig2 &&
+          g_p3d_events[3] == kP3dEvScopeVecDtor &&
+          g_p3d_events[4] == kP3dEvOrigFocus,
+          "Phase 3D D5 multi-card finished: preserves trigger -> scope_vec_dtor -> orig_focus_daily call order");
+}
+
 } // namespace
 
 int main() {
@@ -2719,6 +2984,7 @@ int main() {
     test_phase2b_pdx_ref_and_d2_queue();
     test_phase2c_ref_database_view_and_daily_pools();
     test_phase2d_hoisted_sparse_bfs_and_slots_view();
+    test_phase3d_country_const_view_and_d5_focus_handle();
 
     std::printf("\n=== Summary: %d PASS, %d FAIL ===\n", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;

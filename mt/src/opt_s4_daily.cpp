@@ -17,6 +17,7 @@
 #include <new>
 #include <vector>
 
+#include "mts_sdk/country_view.h"
 #include "mts_sdk/ref_database_view.h"
 #include "win64_v462_9281/layouts.g.h"
 
@@ -460,6 +461,7 @@ inline uint32_t count_bits64(uint64_t v) noexcept {
 
 using V462RefDbHeaderLayout = ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseHeaderLayout;
 using V462RefDbSlotLayout   = ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseSlotLayout;
+using V462CountryConstView  = ::mts::sdk::CountryConstView<::mts::sdk::gen::win64_v462_9281::CCountryLayout>;
 
 using V462GalObjRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
     V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CGalacticObjectLayout>;
@@ -1059,7 +1061,7 @@ uint8_t __fastcall detour_country_can_see_fleet(void* country, void* fleet, uint
 
         if (disabled < ship_cnt && (((fflags >> 5) & 1u) == 0u)) {
             const uint32_t fowner_h = *reinterpret_cast<const uint32_t*>(fb + s4_daily_rva::kFleetOwnerHandleOff);
-            const uint32_t my_h     = *reinterpret_cast<const uint32_t*>(cb + s4_daily_rva::kCountryHandleOff);
+            const uint32_t my_h     = V462CountryConstView::from_raw(cb).handle().raw();
             if (fowner_h == my_h) {
                 fast_res = 1u;
             } else {
@@ -2663,6 +2665,37 @@ uint32_t s4_daily_test_probe_sensor_pass_cap(
     g_s4d.orig_sensor_wrap  = saved_orig;
     g_s4d.exe_base          = saved_base;
     return observed_cap;
+}
+
+uint8_t s4_daily_test_invoke_can_see_fleet(
+    const S4CanSeeFleetTestEnv& env,
+    void*                       country,
+    void*                       fleet,
+    uint8_t                     flag) noexcept
+{
+    const uintptr_t saved_base       = g_s4d.exe_base;
+    const bool      saved_verify     = g_s4d.verify_enabled;
+    const auto      saved_orig       = g_s4d.orig_cansee_fleet;
+    const auto      saved_rel_flags  = g_s4d.fn_rel_flags;
+    const auto      saved_cansee_sys = g_s4d.fn_cansee_sys;
+    const auto      saved_sys_vis    = g_s4d.fn_get_sys_vis;
+
+    g_s4d.exe_base          = env.mock_exe_base;
+    g_s4d.verify_enabled    = false;
+    g_s4d.orig_cansee_fleet = env.orig_cansee_fleet;
+    g_s4d.fn_rel_flags      = env.fn_rel_flags;
+    g_s4d.fn_cansee_sys     = env.fn_cansee_sys;
+    g_s4d.fn_get_sys_vis    = env.fn_get_sys_vis;
+
+    const uint8_t res = detour_country_can_see_fleet(country, fleet, flag);
+
+    g_s4d.fn_get_sys_vis    = saved_sys_vis;
+    g_s4d.fn_cansee_sys     = saved_cansee_sys;
+    g_s4d.fn_rel_flags      = saved_rel_flags;
+    g_s4d.orig_cansee_fleet = saved_orig;
+    g_s4d.verify_enabled    = saved_verify;
+    g_s4d.exe_base          = saved_base;
+    return res;
 }
 
 } // namespace mts

@@ -197,7 +197,6 @@ inline constexpr size_t   kGalObjFleetsCountOff       = 0x1274u;
 inline constexpr size_t   kGalObjStarbaseHandleOff    = 0x12f8u;
 inline constexpr size_t   kGalObjOwnerHandleOff       = 0x1598u;
 
-inline constexpr size_t   kCountryHandleOff           = 0x20u;
 inline constexpr size_t   kCountryVisDataOff          = 0x60u;
 inline constexpr size_t   kCountryVisLenOff           = 0x6cu;
 inline constexpr size_t   kCountryRestrictDataOff     = 0xe0u;
@@ -370,6 +369,27 @@ void* s5_daily_test_resolve_fleet(const uint8_t* pool, void* null_obj, uint32_t 
 void* s5_daily_test_resolve_country(const uint8_t* pool, void* null_obj, uint32_t handle) noexcept;
 void* s5_daily_test_resolve_cosmic_storm(const uint8_t* pool, void* null_obj, uint32_t handle) noexcept;
 void  s5_daily_test_invoke_pass2_snapshot(uintptr_t mock_exe_base, int32_t* out_max_sys, int32_t* out_max_country);
+
+struct S5DailySensorTestEnv {
+    uintptr_t exe_base = 0;
+    void      (__fastcall* orig_pass1_wrap)(void* ctx, uint32_t edx_val, uint32_t count, uint32_t r9_val) = nullptr;
+    void      (__fastcall* orig_cloak_det_upd)(void* cloak_det)                                           = nullptr;
+    void      (__fastcall* orig_cloak_init_own)(void* cloak_det)                                          = nullptr;
+    void      (__fastcall* orig_pass2_dispatch)(void* range_ctx, void* ctx_ptr, void* task_pool, void* r9)= nullptr;
+    void      (__fastcall* orig_upd_vis_fleets)(void* country)                                            = nullptr;
+    void      (__fastcall* fn_get_allies)(void* country, void* out_allies_arr)                            = nullptr;
+    void      (__fastcall* fn_crt_free)(void* ptr)                                                        = nullptr;
+    void*     (__fastcall* fn_cloak_eff_ins)(void* eff_map, void* out_pair, uint32_t hash, const uint32_t* key, const int32_t* val) = nullptr;
+    uint8_t   (__fastcall* fn_sys_blocks)(void* rule_mgr, void* sys)                                      = nullptr;
+    uint32_t* (__fastcall* fn_rel_flags)(void* country_a, uint32_t* out_flags, void* country_b)           = nullptr;
+};
+
+void  s5_daily_test_configure_sensor_env(const S5DailySensorTestEnv* env);
+void  s5_daily_test_invoke_pass1_wrapper(void* ctx, uint32_t edx_val, uint32_t count, uint32_t r9_val);
+void  s5_daily_test_invoke_cloak_init_own(void* cloak_det);
+void  s5_daily_test_invoke_cloak_detect_update(void* cloak_det);
+void  s5_daily_test_invoke_pass2_dispatch(void* range_ctx, void* ctx_ptr, void* task_pool, void* r9);
+void  s5_daily_test_invoke_update_visible_fleets(void* country);
 
 // Verify-table & stats accessors
 size_t               get_s5_daily_verify_table(const S5DailyVerifyEntry** out_entries);

@@ -16,6 +16,7 @@
 #include <cstring>
 #include <vector>
 
+#include "mts_sdk/country_view.h"
 #include "mts_sdk/ref_database_view.h"
 #include "win64_v462_9281/layouts.g.h"
 
@@ -539,6 +540,7 @@ using V462MegastructureRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
     V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CMegastructureLayout>;
 using V462CosmicStormRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
     V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CCosmicStormLayout>;
+using V462CountryConstView = ::mts::sdk::CountryConstView<::mts::sdk::gen::win64_v462_9281::CCountryLayout>;
 
 __forceinline const uint8_t* resolve_galobj_pool_obj(
     const uint8_t*                                  pool,
@@ -1059,7 +1061,7 @@ inline void build_cross_phase_stamps(
     *out_bp_sig1 = bh;
 
     // Country & tech & exploration fingerprint
-    const uint32_t country_h    = *reinterpret_cast<const uint32_t*>(country_b + s4_ai_rva::kCountryHandleOff);
+    const uint32_t country_h    = V462CountryConstView::from_raw(country_b).handle().raw();
     const uint8_t* ctype        = *reinterpret_cast<const uint8_t* const*>(country_b + s4_ai_rva::kCountryTypePtrOff);
     const uint32_t ctype_flags  = ctype ? *reinterpret_cast<const uint32_t*>(ctype + s4_ai_rva::kCountryTypeFlagsOff) : 0u;
     const void* const* usable_ptr = *reinterpret_cast<const void* const* const*>(country_b + s4_ai_rva::kCountryUsableBpPtrOff);
@@ -1170,7 +1172,7 @@ inline void build_cross_phase_stamps(
     }
 
     if (ctrl_valid && ctrl != country_b) {
-        const uint32_t ctrl_h   = *reinterpret_cast<const uint32_t*>(ctrl + s4_ai_rva::kCountryHandleOff);
+        const uint32_t ctrl_h   = V462CountryConstView::from_raw(ctrl).handle().raw();
         const uint32_t ctrl_idx = ctrl_h & 0x00FFFFFFu;
         const int32_t hos_cnt = *reinterpret_cast<const int32_t*>(country_b + s4_ai_rva::kCountryHostileCntOff);
         if (static_cast<int32_t>(ctrl_idx) < hos_cnt) {
