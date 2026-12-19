@@ -22,6 +22,11 @@ namespace {
 
 using V462RefDbHdr = ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseHeaderLayout;
 
+// Independent raw Win64 v4.6.2 (9281) CColony fixture byte offsets
+// (decoupled from both CColonyLayout and opt_s7m_species_ethic.h constants).
+constexpr size_t kFixtureColonyPopGroupsDataOff  = 0x20u;
+constexpr size_t kFixtureColonyPopGroupsCountOff = 0x2cu;
+
 std::atomic<int> g_pass{0};
 std::atomic<int> g_fail{0};
 
@@ -123,9 +128,9 @@ struct MockColony {
     }
 
     void sync_array() {
-        *reinterpret_cast<uint32_t**>(raw + mts::s7m::rva::kColonyPopGroupsDataOff) =
+        *reinterpret_cast<uint32_t**>(raw + kFixtureColonyPopGroupsDataOff) =
             pg_handles.empty() ? nullptr : pg_handles.data();
-        *reinterpret_cast<int32_t*>(raw + mts::s7m::rva::kColonyPopGroupsCountOff) =
+        *reinterpret_cast<int32_t*>(raw + kFixtureColonyPopGroupsCountOff) =
             static_cast<int32_t>(pg_handles.size());
     }
 };
@@ -198,8 +203,8 @@ int32_t __fastcall ref_get_unique_base_species(
     std::vector<uint8_t*> seen_base;
     for (int32_t ci = 0; ci < ncol; ++ci) {
         uint8_t* col = ref_resolve(g_ref_world->planet_pool, g_ref_world->null_planet.raw, cols[ci]);
-        const uint32_t* pgs = *reinterpret_cast<const uint32_t* const*>(col + mts::s7m::rva::kColonyPopGroupsDataOff);
-        const int32_t   npg = *reinterpret_cast<const int32_t*>(col + mts::s7m::rva::kColonyPopGroupsCountOff);
+        const uint32_t* pgs = *reinterpret_cast<const uint32_t* const*>(col + kFixtureColonyPopGroupsDataOff);
+        const int32_t   npg = *reinterpret_cast<const int32_t*>(col + kFixtureColonyPopGroupsCountOff);
         for (int32_t pi = 0; pi < npg; ++pi) {
             uint8_t* pg = ref_resolve(g_ref_world->pg_pool, g_ref_world->null_pg.raw, pgs[pi]);
             const uint32_t sph = *reinterpret_cast<const uint32_t*>(pg + mts::s7m::rva::kPopGroupSpeciesHandleOff);
@@ -221,8 +226,8 @@ int32_t __fastcall ref_get_unique_base_species(
 void* __fastcall ref_colony_find_pop_group(const void* colony_ptr, const void* key_ptr) {
     const auto* col = static_cast<const uint8_t*>(colony_ptr);
     const auto* req = static_cast<const uint8_t*>(key_ptr);
-    const uint32_t* pgs = *reinterpret_cast<const uint32_t* const*>(col + mts::s7m::rva::kColonyPopGroupsDataOff);
-    const int32_t   npg = *reinterpret_cast<const int32_t*>(col + mts::s7m::rva::kColonyPopGroupsCountOff);
+    const uint32_t* pgs = *reinterpret_cast<const uint32_t* const*>(col + kFixtureColonyPopGroupsDataOff);
+    const int32_t   npg = *reinterpret_cast<const int32_t*>(col + kFixtureColonyPopGroupsCountOff);
     const uint32_t req_sp  = *reinterpret_cast<const uint32_t*>(req + mts::s7m::rva::kPopGroupReqSpeciesOff);
     const uint64_t req_cat = *reinterpret_cast<const uint64_t*>(req + mts::s7m::rva::kPopGroupReqCategoryOff);
     for (int32_t i = 0; i < npg; ++i) {
@@ -1471,6 +1476,129 @@ void test_phase2d_sparse_species_colony_popgroup_pools() {
     g_ref_world = nullptr;
 }
 
+// ============================================================================
+// Test 8: Phase 3B ColonyConstView Access Trace & Null/Bounds Contract
+// ============================================================================
+struct P3bColonyAccess {
+    char     op;
+    uint32_t offset;
+    bool operator==(const P3bColonyAccess& o) const noexcept { return op == o.op && offset == o.offset; }
+};
+DWORD                        g_p3b_tid = 0;
+uintptr_t                    g_p3b_page = 0, g_p3b_base = 0;
+bool                         g_p3b_active = false, g_p3b_rearm = false;
+std::vector<P3bColonyAccess> g_p3b_trace;
+
+LONG CALLBACK p3b_colony_guard_veh(PEXCEPTION_POINTERS ep) {
+    if (!g_p3b_active || GetCurrentThreadId() != g_p3b_tid) return EXCEPTION_CONTINUE_SEARCH;
+    const DWORD code = ep->ExceptionRecord->ExceptionCode;
+    if (code == STATUS_GUARD_PAGE_VIOLATION) {
+        const ULONG_PTR is_write = ep->ExceptionRecord->ExceptionInformation[0];
+        const uintptr_t addr     = static_cast<uintptr_t>(ep->ExceptionRecord->ExceptionInformation[1]);
+        if ((addr & ~static_cast<uintptr_t>(0xFFFu)) != g_p3b_page) return EXCEPTION_CONTINUE_SEARCH;
+        if (addr >= g_p3b_base + kFixtureColonyPopGroupsDataOff &&
+            addr <  g_p3b_base + kFixtureColonyPopGroupsCountOff + sizeof(int32_t)) {
+            g_p3b_trace.push_back({ is_write ? 'W' : 'R', static_cast<uint32_t>(addr - g_p3b_base) });
+        }
+        g_p3b_rearm = true;
+        ep->ContextRecord->EFlags |= 0x100u;
+        return EXCEPTION_CONTINUE_EXECUTION;
+    }
+    if (code == STATUS_SINGLE_STEP && g_p3b_rearm) {
+        g_p3b_rearm = false;
+        DWORD old_p = 0;
+        VirtualProtect(reinterpret_cast<void*>(g_p3b_page), 0x1000u, PAGE_READWRITE | PAGE_GUARD, &old_p);
+        return EXCEPTION_CONTINUE_EXECUTION;
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+void test_phase3b_colony_const_view_contract() {
+    auto* col_buf = static_cast<uint8_t*>(VirtualAlloc(nullptr, 0x2000u, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+    PVOID veh = AddVectoredExceptionHandler(1, &p3b_colony_guard_veh);
+    check(col_buf != nullptr && veh != nullptr, "Phase 3B: allocated guarded CColony page & VEH");
+    if (!col_buf || !veh) {
+        if (veh) RemoveVectoredExceptionHandler(veh);
+        if (col_buf) VirtualFree(col_buf, 0, MEM_RELEASE);
+        return;
+    }
+
+    RefWorld world;
+    world.planet_pool.init(4u, 3); world.pg_pool.init(4u, 3); world.sp_pool.init(4u, 3);
+    world.null_planet.init(0xFFFFFFFFu);
+    world.null_pg.init(0xFFFFFFFFu, 0xFFFFFFFFu, 0xDEAD0000ULL);
+    world.null_sp.init(0xFFFFFFFFu, false, 0xFFFFFFFFu);
+
+    constexpr uint32_t kColH = 0x01000001u, kPgH = 0x02000001u, kSpH = 0x03000001u;
+    constexpr uint64_t kCat  = 0x7777ULL;
+    MockSpecies  sp; sp.init(kSpH, true);
+    MockPopGroup pg; pg.init(kPgH, kSpH, kCat);
+    world.sp_pool.bind(1u, sp.raw); world.pg_pool.bind(1u, pg.raw); world.planet_pool.bind(1u, col_buf);
+
+    std::memset(col_buf, 0, 0x1240u);
+    *reinterpret_cast<void***>(col_buf + mts::s7m::rva::kEntityVtableSubObjOff) = g_vtable_valid;
+    *reinterpret_cast<uint32_t*>(col_buf + mts::s7m::rva::kEntityHandleOff)     = kColH;
+    const uint32_t cap_poison = 0xDEADBEEFu;
+    std::memcpy(col_buf + 0x28u, &cap_poison, sizeof(cap_poison));
+
+    uint32_t pg_arr[1] = { kPgH };
+    MockCountry country; country.init();
+    country.colony_handles = { kColH }; country.sync_array();
+    MockPopGroupKeyReq req(kSpH, kCat);
+
+    mts::s7m::S7MTestEnv env{};
+    env.planet_pool_ptr = world.planet_pool.raw; env.null_planet_ptr    = world.null_planet.raw;
+    env.pop_group_pool_ptr = world.pg_pool.raw;  env.null_pop_group_ptr = world.null_pg.raw;
+    env.species_pool_ptr = world.sp_pool.raw;    env.null_species_ptr   = world.null_sp.raw;
+    mts::s7m::configure_s7m_test_env(&env);
+
+    g_p3b_tid = GetCurrentThreadId();
+    g_p3b_base = reinterpret_cast<uintptr_t>(col_buf);
+    g_p3b_page = g_p3b_base & ~static_cast<uintptr_t>(0xFFFu);
+
+    auto run_traced = [&](const uint32_t* data, int32_t cnt, auto&& fn) {
+        std::memcpy(col_buf + kFixtureColonyPopGroupsDataOff,  &data, sizeof(data));
+        std::memcpy(col_buf + kFixtureColonyPopGroupsCountOff, &cnt,  sizeof(cnt));
+        g_p3b_trace.clear(); g_p3b_rearm = false; g_p3b_active = true;
+        DWORD old_p = 0;
+        VirtualProtect(reinterpret_cast<void*>(g_p3b_page), 0x1000u, PAGE_READWRITE | PAGE_GUARD, &old_p);
+        fn();
+        g_p3b_active = false;
+        VirtualProtect(reinterpret_cast<void*>(g_p3b_page), 0x1000u, PAGE_READWRITE, &old_p);
+    };
+
+    // S7M1 emits [R:+0x20, R:+0x2c] across all cases. In S7M2a, because the guard checks
+    // `pg_count <= 0 || pg_handles == nullptr` and ColonyConstView reads are non-volatile,
+    // MSVC /O2 legally sinks the +0x20 load past `pg_count <= 0`: [R:+0x2c, R:+0x20] for
+    // cnt > 0 and [R:+0x2c] for cnt <= 0 (always zero +0x28 access and zero writes).
+    const std::vector<P3bColonyAccess> exp_data_cnt = { { 'R', 0x20u }, { 'R', 0x2cu } };
+    const std::vector<P3bColonyAccess> exp_cnt_data = { { 'R', 0x2cu }, { 'R', 0x20u } };
+    const std::vector<P3bColonyAccess> exp_cnt_only = { { 'R', 0x2cu } };
+    struct Case { const uint32_t* data; int32_t cnt; bool hit; };
+    const Case cases[] = {
+        { pg_arr, 1, true }, { nullptr, 1, false }, { pg_arr, 0, false },
+        { nullptr, 0, false }, { pg_arr, -1, false }, { nullptr, -1, false },
+    };
+    bool s7m1_ok = true, s7m2a_ok = true;
+    for (const Case& tc : cases) {
+        void* out_sp[2] = {}; int32_t ucnt = -1;
+        run_traced(tc.data, tc.cnt, [&] { ucnt = mts::s7m::test_invoke_get_unique_base_species(country.raw, 2, out_sp); });
+        s7m1_ok &= (ucnt == (tc.hit ? 1 : 0)) && (!tc.hit || out_sp[0] == sp.raw) && (g_p3b_trace == exp_data_cnt);
+
+        void* found = nullptr;
+        run_traced(tc.data, tc.cnt, [&] { found = mts::s7m::test_invoke_colony_find_pop_group(col_buf, req.raw); });
+        const auto& exp2 = (tc.cnt > 0) ? exp_cnt_data : exp_cnt_only;
+        s7m2a_ok &= (found == (tc.hit ? static_cast<void*>(pg.raw) : static_cast<void*>(world.null_pg.raw))) &&
+                    (g_p3b_trace == exp2);
+    }
+    check(s7m1_ok,  "Phase 3B: S7M1 reads +0x20 before +0x2c (zero +0x28/writes) and guards null/<=0");
+    check(s7m2a_ok, "Phase 3B: S7M2a reads only +0x20/+0x2c (zero +0x28/writes) and guards null/<=0");
+
+    mts::s7m::configure_s7m_test_env(nullptr);
+    RemoveVectoredExceptionHandler(veh);
+    VirtualFree(col_buf, 0, MEM_RELEASE);
+}
+
 } // namespace
 
 int main() {
@@ -1482,6 +1610,7 @@ int main() {
     test_s7m2bc_ethic_and_modnode();
     test_multithreaded_stress_and_lifecycle();
     test_phase2d_sparse_species_colony_popgroup_pools();
+    test_phase3b_colony_const_view_contract();
 
     const int passed = g_pass.load();
     const int failed = g_fail.load();

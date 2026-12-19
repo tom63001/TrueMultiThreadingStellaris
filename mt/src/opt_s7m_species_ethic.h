@@ -95,8 +95,6 @@ inline constexpr size_t   kEntityVtableSubObjOff       = 0x08u; // [entity + 8] 
 inline constexpr size_t   kCountryColoniesDataOff      = 0x2b80u;
 inline constexpr size_t   kCountryColoniesCountOff     = 0x2b8cu;
 
-inline constexpr size_t   kColonyPopGroupsDataOff      = 0x20u;
-inline constexpr size_t   kColonyPopGroupsCountOff     = 0x2cu;
 inline constexpr size_t   kColonyFlagsOff              = 0x1210u;
 
 inline constexpr size_t   kPopGroupSpeciesHandleOff    = 0x198u;

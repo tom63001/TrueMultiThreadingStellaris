@@ -810,11 +810,21 @@
         },
         "opt_s7m_species_ethic": {
           "required_fields": [
-            "handle"
+            "handle",
+            "pop_groups_data",
+            "pop_groups_count"
           ],
           "functions": {
             "resolve_colony_pool_entity": [
               "handle"
+            ],
+            "compute_unique_base_species_fast": [
+              "pop_groups_data",
+              "pop_groups_count"
+            ],
+            "find_pop_group_fast": [
+              "pop_groups_data",
+              "pop_groups_count"
             ]
           }
         },
@@ -840,7 +850,7 @@
         }
       },
       "candidate_consumers": [],
-      "exclusions_note": "opt_s4_daily, opt_s7m_species_ethic, and opt_s8d_storm_vis reference pool 0x0335a388 / sentinel 0x03359b88 under the historical alias kPlanetPoolPtr / kNullPlanetPtr. Phase 3A adds only pop_groups_data (+0x20, pointer64, read) and pop_groups_count (+0x2c, int32, read) for opt_s7m_colony; it does not infer a full CPdxArrayHeader at +0x18, capacity at +0x28, or write access. opt_s7m_species_ethic keeps its own pop_groups constants until Phase 3B."
+      "exclusions_note": "opt_s4_daily, opt_s7m_species_ethic, and opt_s8d_storm_vis reference pool 0x0335a388 / sentinel 0x03359b88 under the historical alias kPlanetPoolPtr / kNullPlanetPtr. Phase 3A/3B exposes only pop_groups_data (+0x20, pointer64, read) and pop_groups_count (+0x2c, int32, read) for opt_s7m_colony and opt_s7m_species_ethic; it does not infer a full CPdxArrayHeader at +0x18, capacity at +0x28, or write access."
     },
     {
       "semantic_id": "stellaris.CPopGroup",

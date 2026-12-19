@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 
+#include "mts_sdk/colony_view.h"
 #include "mts_sdk/ref_database_view.h"
 #include "win64_v462_9281/layouts.g.h"
 
@@ -165,6 +166,7 @@ using V462PopGroupRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
     V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CPopGroupLayout>;
 using V462SpeciesRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
     V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CSpeciesLayout>;
+using V462ColonyConstView = ::mts::sdk::ColonyConstView<::mts::sdk::gen::win64_v462_9281::CColonyLayout>;
 
 inline uint8_t* resolve_colony_pool_entity(
     const uint8_t*                           pool,
@@ -317,8 +319,9 @@ int32_t compute_unique_base_species_fast(
             planet_pool, null_planet, ::mts::sdk::PdxRef<::mts::sdk::CColony>::from_raw(col_h));
         if (!col) continue;
 
-        const uint32_t* pg_data = *reinterpret_cast<const uint32_t* const*>(col + rva::kColonyPopGroupsDataOff);
-        const int32_t   pg_cnt  = *reinterpret_cast<const int32_t*>(col + rva::kColonyPopGroupsCountOff);
+        const auto      col_view = V462ColonyConstView::from_raw(col);
+        const uint32_t* pg_data  = col_view.pop_groups_data();
+        const int32_t   pg_cnt   = col_view.pop_groups_count();
         if (pg_cnt <= 0 || pg_data == nullptr) continue;
 
         for (int32_t pi = 0; pi < pg_cnt; ++pi) {
@@ -478,8 +481,9 @@ void* find_pop_group_fast(const void* colony_ptr, const void* key_req_ptr) noexc
     const auto* colony  = static_cast<const uint8_t*>(colony_ptr);
     const auto* key_req = static_cast<const uint8_t*>(key_req_ptr);
 
-    const uint32_t* pg_handles = *reinterpret_cast<const uint32_t* const*>(colony + rva::kColonyPopGroupsDataOff);
-    const int32_t   pg_count   = *reinterpret_cast<const int32_t*>(colony + rva::kColonyPopGroupsCountOff);
+    const auto      col_view   = V462ColonyConstView::from_raw(colony);
+    const uint32_t* pg_handles = col_view.pop_groups_data();
+    const int32_t   pg_count   = col_view.pop_groups_count();
     if (pg_count <= 0 || pg_handles == nullptr) {
         return null_pg;
     }
