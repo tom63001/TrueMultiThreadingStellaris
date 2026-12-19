@@ -207,8 +207,6 @@ inline constexpr size_t   kCountryTempUsableBpCntOff = 0x399cu;
 // CPlanet / CPopGroup / CSpecies
 inline constexpr size_t   kEntityHandle10Off         = 0x10u;
 inline constexpr size_t   kEntitySubObj08Off         = 0x08u;
-inline constexpr size_t   kPlanetPopGroupsDataOff    = 0x20u;
-inline constexpr size_t   kPlanetPopGroupsCntOff     = 0x2cu;
 inline constexpr size_t   kPopGroupSpeciesHandleOff  = 0x198u;
 inline constexpr size_t   kPopGroupPopAmountOff      = 0x3d0u;
 

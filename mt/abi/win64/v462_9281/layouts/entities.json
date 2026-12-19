@@ -840,23 +840,29 @@
         },
         "opt_s8d_storm_vis": {
           "required_fields": [
-            "handle"
+            "handle",
+            "pop_groups_count",
+            "pop_groups_data"
           ],
           "functions": {
             "resolve_colony_pool_entity": [
               "handle"
+            ],
+            "detour_country_get_unique_species": [
+              "pop_groups_count",
+              "pop_groups_data"
             ]
           }
         }
       },
       "candidate_consumers": [],
-      "exclusions_note": "opt_s4_daily, opt_s7m_species_ethic, and opt_s8d_storm_vis reference pool 0x0335a388 / sentinel 0x03359b88 under the historical alias kPlanetPoolPtr / kNullPlanetPtr. Phase 3A/3B exposes only pop_groups_data (+0x20, pointer64, read) and pop_groups_count (+0x2c, int32, read) for opt_s7m_colony and opt_s7m_species_ethic; it does not infer a full CPdxArrayHeader at +0x18, capacity at +0x28, or write access."
+      "exclusions_note": "opt_s4_daily, opt_s7m_species_ethic, and opt_s8d_storm_vis reference pool 0x0335a388 / sentinel 0x03359b88 under the historical alias kPlanetPoolPtr / kNullPlanetPtr. Phase 3A/3B/3C exposes only pop_groups_data (+0x20, pointer64, read) and pop_groups_count (+0x2c, int32, read) for opt_s7m_colony, opt_s7m_species_ethic, and opt_s8d_storm_vis; it does not infer a full CPdxArrayHeader at +0x18, capacity at +0x28, or write access."
     },
     {
       "semantic_id": "stellaris.CPopGroup",
       "cpp_name": "CPopGroup",
       "status": "verified",
-      "min_readable_size": 20,
+      "min_readable_size": 428,
       "alignment": 8,
       "fields": [
         {
@@ -865,12 +871,19 @@
           "offset": 16,
           "type": "uint32",
           "access": "read"
+        },
+        {
+          "name": "colony_handle",
+          "semantic_id": "stellaris.CPopGroup.colony_handle",
+          "offset": 424,
+          "type": "uint32",
+          "access": "read"
         }
       ],
       "provenance": {
         "method": "static_disassembly_and_unit_parity",
         "verified_against_target": "win64_v462_9281",
-        "summary": "Verified 32-bit TPdxReferenceObject<CPopGroup> self-handle at +0x10 (16) across CColony::UpdateMigration, colony pop-group update/modifier loops, and TPdxRefDatabase<CPopGroup, 8u>::DestroyObject against kPopGroupPoolPtr (0x0335a1d0) and kNullPopGroupPtr (0x03358888)."
+        "summary": "Verified 32-bit TPdxReferenceObject<CPopGroup> self-handle at +0x10 (16) and read-only owning CColony 32-bit handle colony_handle at +0x1a8 (424) across GetPopGroupOwnerCountry (0x0073cfa0), CPopGroup::DailyUpdateSerial (0x0073cb50), CColony::UpdateMigration, colony pop-group update/modifier loops, and TPdxRefDatabase<CPopGroup, 8u>::DestroyObject against kPopGroupPoolPtr (0x0335a1d0), kNullPopGroupPtr (0x03358888), kColonyPoolPtr (0x0335a388), and kNullColonyPtr (0x03359b88)."
       },
       "evidence": [
         {
@@ -887,21 +900,42 @@
           "rva": "0x0033e7a6",
           "symbol": "TPdxRefDatabase<CPopGroup, 8u>::DestroyObject (kPopGroupPoolPtr 0x0335a1d0)",
           "detail": "0x0033e7de cmp dword ptr [r14+0x10],edx; 0x0033e811 mov ebx,dword ptr [r14+0x10]; 0x0033e818 or ebx,0xffffff (preserves high-8-bit generation tag across 0x870-byte memset)"
+        },
+        {
+          "rva": "0x0073cfb0",
+          "symbol": "GetPopGroupOwnerCountry colony_handle lookup (kColonyPoolPtr 0x0335a388)",
+          "detail": "0x0073cfb0 mov r8d,dword ptr [rcx+0x1a8]; 0x0073cfd7 cmp dword ptr [rcx+0x10],r8d; 0x0073cfe4 mov rcx,[rcx+0x10f8] -> 0x00deb860 -> CPlanet*"
+        },
+        {
+          "rva": "0x0073cb7d",
+          "symbol": "CPopGroup::DailyUpdateSerial colony_handle lookup (kColonyPoolPtr 0x0335a388)",
+          "detail": "0x0073cb7d mov r8d,dword ptr [rcx+0x1a8]; 0x0073cba4 cmp dword ptr [rcx+0x10],r8d; 0x0073cbb1 add rcx,8; call [rax+8] (IsValid). Corroborated at 0x0073c1b5, 0x0073cf45, 0x0073e63a, 0x00740744."
         }
       ],
       "consumers": [
         "opt_s7m_colony",
         "opt_s7m_species_ethic",
+        "opt_s8c_pop_daily",
         "opt_s8d_storm_vis"
       ],
       "consumer_contracts": {
         "opt_s7m_colony": {
           "required_fields": [
-            "handle"
+            "handle",
+            "colony_handle"
           ],
           "functions": {
             "resolve_pop_group_pool_entity": [
               "handle"
+            ],
+            "extract_pop_group_ethic_key": [
+              "colony_handle"
+            ],
+            "eval_pop_ethic_weights_fast_internal": [
+              "colony_handle"
+            ],
+            "detour_calc_pop_ethic_weights": [
+              "colony_handle"
             ]
           }
         },
@@ -912,6 +946,22 @@
           "functions": {
             "resolve_pop_group_pool_entity": [
               "handle"
+            ]
+          }
+        },
+        "opt_s8c_pop_daily": {
+          "required_fields": [
+            "colony_handle"
+          ],
+          "functions": {
+            "hk_pop_group_daily_serial": [
+              "colony_handle"
+            ],
+            "eval_prepass2_slaver_bit": [
+              "colony_handle"
+            ],
+            "hk_pop_group_daily_prepass2": [
+              "colony_handle"
             ]
           }
         },
@@ -928,8 +978,7 @@
       },
       "candidate_consumers": [
         "opt_s7m_army",
-        "opt_s8a_popmod_lazy",
-        "opt_s8c_pop_daily"
+        "opt_s8a_popmod_lazy"
       ]
     },
     {

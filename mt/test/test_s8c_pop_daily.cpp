@@ -20,6 +20,7 @@
 namespace {
 
 using V462RefDbHdr = ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseHeaderLayout;
+constexpr size_t kFixturePgColonyHandleOff = 0x1a8u;
 
 int g_pass = 0;
 int g_fail = 0;
@@ -479,7 +480,7 @@ void* __fastcall mock_planet_get_coord(uint64_t coord_val) {
 
 uint8_t* ref_get_pg_owner_country(const uint8_t* pg) {
     g_calls_get_owner_country.fetch_add(1u, std::memory_order_relaxed);
-    const uint32_t col_h = *reinterpret_cast<const uint32_t*>(pg + rva::kPgColonyHandleOff);
+    const uint32_t col_h = *reinterpret_cast<const uint32_t*>(pg + kFixturePgColonyHandleOff);
     const uint8_t* col   = ref_resolve<rva::kColonyHandleOff>(g_world.colony_pool.raw, g_world.null_colony, col_h);
     const uint64_t coord = *reinterpret_cast<const uint64_t*>(col + rva::kColonyCoordOff);
     void* planet = mock_planet_get_coord(coord);
@@ -674,7 +675,7 @@ void __fastcall ref_orig_daily_serial(void* pop_group, void* scratch) {
         return;
     }
 
-    const uint32_t col_h = *reinterpret_cast<const uint32_t*>(pg + rva::kPgColonyHandleOff);
+    const uint32_t col_h = *reinterpret_cast<const uint32_t*>(pg + kFixturePgColonyHandleOff);
     uint8_t* col = ref_resolve<rva::kColonyHandleOff>(g_world.colony_pool.raw, g_world.null_colony, col_h);
     if (!ref_call_is_valid(col + rva::kColonyVtableSubObjOff)) {
         return;
@@ -869,7 +870,7 @@ void __fastcall ref_orig_daily_prepass2(void* pop_group, void* scratch) {
         mark_dirty();
     }
 
-    const uint32_t col_h = *reinterpret_cast<const uint32_t*>(pg + rva::kPgColonyHandleOff);
+    const uint32_t col_h = *reinterpret_cast<const uint32_t*>(pg + kFixturePgColonyHandleOff);
     const uint8_t* col   = ref_resolve<rva::kColonyHandleOff>(g_world.colony_pool.raw, g_world.null_colony, col_h);
     const uint32_t sp_h  = *reinterpret_cast<const uint32_t*>(pg + rva::kPgSpeciesHandleOff);
     int32_t slave_cnt = 0;
@@ -966,7 +967,7 @@ struct SyntheticPopPair {
         *reinterpret_cast<int32_t*>(pg + rva::kPgModNodeIdOff)       = 17;
         *reinterpret_cast<uint32_t*>(pg + rva::kPgSpeciesHandleOff)  = sp_h;
         *reinterpret_cast<const uint8_t**>(pg + rva::kPgCategoryPtrOff) = cat_ptr;
-        *reinterpret_cast<uint32_t*>(pg + rva::kPgColonyHandleOff)   = col_h;
+        *reinterpret_cast<uint32_t*>(pg + kFixturePgColonyHandleOff)   = col_h;
         *reinterpret_cast<uint32_t*>(pg + rva::kPgHash390LoadFactorOff) = 0x3f666666u;
         *reinterpret_cast<int64_t*>(pg + rva::kPgCachedStat0Off)     = 50000LL;
         *reinterpret_cast<int64_t*>(pg + rva::kPgCachedStat1Off)     = 100000LL;
@@ -1676,6 +1677,180 @@ void test_phase2d_sparse_pop_faction_colony_country_pools() {
     mts::s8::shutdown_s8c_pop_daily(false);
 }
 
+// Probe state for Phase 3C PopGroupConstView & verify-only re-read test
+struct PgGuardProbeState {
+    uintptr_t addr_1a8  = 0;
+    uint32_t  reads_1a8 = 0;
+    bool      rearm     = false;
+    uint8_t*  mutate_pg = nullptr;
+    uint32_t  mutate_h  = 0;
+    uint32_t  slv_calls = 0;
+    int32_t   last_scnt = -1;
+};
+PgGuardProbeState g_p3c_probe{};
+
+LONG CALLBACK p3c_pg_guard_veh(EXCEPTION_POINTERS* ep) {
+    const DWORD code = ep->ExceptionRecord->ExceptionCode;
+    if (code == STATUS_GUARD_PAGE_VIOLATION) {
+        const ULONG_PTR op   = ep->ExceptionRecord->ExceptionInformation[0];
+        const uintptr_t addr = ep->ExceptionRecord->ExceptionInformation[1];
+        if (op == 0 && addr >= g_p3c_probe.addr_1a8 && addr < g_p3c_probe.addr_1a8 + 4u) {
+            ++g_p3c_probe.reads_1a8;
+        }
+        g_p3c_probe.rearm = true;
+        ep->ContextRecord->EFlags |= 0x100u;
+        return EXCEPTION_CONTINUE_EXECUTION;
+    }
+    if (code == STATUS_SINGLE_STEP && g_p3c_probe.rearm) {
+        g_p3c_probe.rearm = false;
+        ep->ContextRecord->EFlags &= ~0x100u;
+        DWORD old_p = 0;
+        VirtualProtect(reinterpret_cast<void*>(g_p3c_probe.addr_1a8 & ~static_cast<uintptr_t>(0xFFFu)),
+                       4096u, PAGE_READWRITE | PAGE_GUARD, &old_p);
+        return EXCEPTION_CONTINUE_EXECUTION;
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+void __fastcall p3c_probe_enq_dirty(void*, int32_t, uint32_t) {
+    if (g_p3c_probe.mutate_pg) {
+        *reinterpret_cast<uint32_t*>(g_p3c_probe.mutate_pg + kFixturePgColonyHandleOff) = g_p3c_probe.mutate_h;
+        g_p3c_probe.mutate_pg = nullptr;
+    }
+}
+
+uint8_t __fastcall p3c_probe_slaver(void*, int32_t cur_slave_cnt) {
+    ++g_p3c_probe.slv_calls;
+    g_p3c_probe.last_scnt = cur_slave_cnt;
+    return 0u;
+}
+
+void test_phase3c_pop_group_const_view_and_verify_reread() {
+    g_world.init_base();
+    constexpr uint32_t kColonyA = 0x0300001Du; // slot 29, gen 3
+    constexpr uint32_t kColonyB = 0x0400001Du; // slot 29 reused, gen 4
+    constexpr uint32_t kColonyC = 0x02000021u; // slot 33, gen 2
+    constexpr uint32_t kCountry = 0x0100000Bu; // slot 11
+    constexpr uint32_t kSpecies = 0x01000005u;
+
+    g_world.planets.assign(2, MockPlanet{});
+    g_world.planets[0].owner_h = kCountry;
+    uint8_t country[0x3700]{};
+    int32_t mod_ids[1]  = { rva::kModCountryPopEnslavedMultId };
+    int64_t mod_vals[1] = { 1000LL };
+    *reinterpret_cast<uintptr_t**>(country + rva::kCountryVtableSubObjOff) = g_vt_valid_subobj;
+    *reinterpret_cast<uint32_t*>(country + rva::kCountryHandleOff)         = kCountry;
+    *reinterpret_cast<int32_t**>(country + rva::kCountryModIdsDataOff)     = mod_ids;
+    *reinterpret_cast<int32_t**>(country + rva::kCountryModifierOff + 0x10u) = mod_ids;
+    *reinterpret_cast<int64_t**>(country + rva::kCountryModifierOff + 0x38u) = mod_vals;
+    *reinterpret_cast<int32_t*>(country + rva::kCountryModIdsCountOff)     = 1;
+    *reinterpret_cast<int32_t*>(country + rva::kCountryModifierOff + 0x1cu) = 1;
+    g_world.country_pool.bind(kCountry, country);
+
+    ColonySlaveEntry12 slv_b[1] = { { 0u, 13, kSpecies } };
+    ColonySlaveEntry12 slv_c[1] = { { 0u, 7,  kSpecies } };
+    uint8_t col_a[0x1278]{}, col_b[0x1278]{}, col_c[0x1278]{};
+    auto init_col = [&](uint8_t* c, uint32_t h, ColonySlaveEntry12* e, int32_t n) {
+        *reinterpret_cast<uintptr_t**>(c + rva::kColonyVtableSubObjOff) = g_vt_valid_subobj;
+        *reinterpret_cast<uint32_t*>(c + rva::kColonyHandleOff)         = h;
+        *reinterpret_cast<uint64_t*>(c + rva::kColonyCoordOff)          = 1ULL;
+        *reinterpret_cast<ColonySlaveEntry12**>(c + rva::kColonySlaveSpeciesDataOff) = e;
+        *reinterpret_cast<int32_t*>(c + rva::kColonySlaveSpeciesCountOff) = n;
+    };
+    init_col(col_a, kColonyA, nullptr, 0);
+    init_col(col_b, kColonyB, slv_b, 1);
+    init_col(col_c, kColonyC, slv_c, 1);
+    g_world.colony_pool.bind(kColonyA, col_a);
+    g_world.colony_pool.bind(kColonyC, col_c);
+
+    uint8_t worker_cat[0xa00]{}, ruler_cat[0xa00]{};
+    *reinterpret_cast<int32_t*>(worker_cat + rva::kPopCategoryRankOff) = 0;
+    *reinterpret_cast<int32_t*>(ruler_cat  + rva::kPopCategoryRankOff) = 5;
+
+    auto env = make_test_env(0u);
+    env.fn_modmgr_enqueue_dirty = &p3c_probe_enq_dirty;
+    env.fn_calc_slaver_guilds   = &p3c_probe_slaver;
+    mts::s8::configure_s8c_pop_daily_test_env(&env);
+    mts::s8::reset_s8c_pop_daily_state_for_test();
+
+    // 1. Invalid handle, high-byte mismatch & slot reuse in serial + eval_prepass2_slaver_bit
+    SyntheticPopPair p{};
+    p.init_defaults(0x01000600u, 0xFFFFFFFFu, kSpecies, worker_cat);
+    g_p3c_probe = {};
+    mts::s8::test_invoke_pop_group_daily_serial(p.pg, p.sc);
+    mts::s8::test_invoke_pop_group_daily_prepass2(p.pg, p.sc);
+    auto st = mts::s8::get_s8c_pop_daily_stats();
+    check(st.serial_invalid_colony_skips == 1u && st.prepass2_cached_noslaver_skips == 1u &&
+          g_p3c_probe.slv_calls == 0u,
+          "Phase 3C: invalid 0xFFFFFFFF colony handle early-skips in serial and prepass2");
+
+    *reinterpret_cast<uint32_t*>(p.pg + kFixturePgColonyHandleOff) = 0x0500001Du; // wrong high byte for col_a
+    mts::s8::test_invoke_pop_group_daily_serial(p.pg, p.sc);
+    mts::s8::test_invoke_pop_group_daily_prepass2(p.pg, p.sc);
+    st = mts::s8::get_s8c_pop_daily_stats();
+    check(st.serial_invalid_colony_skips == 2u && st.prepass2_cached_noslaver_skips == 2u &&
+          g_p3c_probe.slv_calls == 0u,
+          "Phase 3C: high-byte mismatch rejected in serial and prepass2");
+
+    g_world.colony_pool.bind(kColonyB, col_b); // reuse slot 29: gen 3 -> gen 4
+    *reinterpret_cast<uint32_t*>(p.pg + kFixturePgColonyHandleOff) = kColonyA;
+    mts::s8::test_invoke_pop_group_daily_serial(p.pg, p.sc);
+    mts::s8::test_invoke_pop_group_daily_prepass2(p.pg, p.sc);
+    st = mts::s8::get_s8c_pop_daily_stats();
+    check(st.serial_invalid_colony_skips == 3u && st.prepass2_cached_noslaver_skips == 3u &&
+          g_p3c_probe.slv_calls == 0u,
+          "Phase 3C: stale gen-3 handle skipped after slot-29 reuse by gen-4");
+
+    *reinterpret_cast<uint32_t*>(p.pg + kFixturePgColonyHandleOff) = kColonyB;
+    mts::s8::test_invoke_pop_group_daily_prepass2(p.pg, p.sc);
+    st = mts::s8::get_s8c_pop_daily_stats();
+    check(st.prepass2_active_slaver_evals == 1u && g_p3c_probe.slv_calls == 1u && g_p3c_probe.last_scnt == 13,
+          "Phase 3C: reused gen-4 handle resolves to col_b and observes slave_cnt=13");
+
+    // 2. Verify-only branch re-read proof with PAGE_GUARD on dedicated 4KB page
+    auto* guard_pg = static_cast<uint8_t*>(VirtualAlloc(nullptr, 4096u, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+    check(guard_pg != nullptr, "Phase 3C: allocated guard page for PopGroup");
+    if (guard_pg) {
+        SyntheticPopPair gp{};
+        gp.init_defaults(0x01000601u, kColonyC, kSpecies, ruler_cat);
+        *reinterpret_cast<uint16_t*>(gp.sc + rva::kScratchDirtyMaskOff) = 0x0004u; // !quiet_scalars_only
+        std::memcpy(guard_pg, gp.pg, sizeof(gp.pg));
+
+        mts::s8::reset_s8c_pop_daily_state_for_test();
+        g_p3c_probe = {};
+        g_p3c_probe.addr_1a8 = reinterpret_cast<uintptr_t>(guard_pg + kFixturePgColonyHandleOff);
+        PVOID veh = AddVectoredExceptionHandler(1u, &p3c_pg_guard_veh);
+        DWORD old_p = 0;
+        VirtualProtect(guard_pg, 4096u, PAGE_READWRITE | PAGE_GUARD, &old_p);
+        mts::s8::test_invoke_pop_group_daily_prepass2(guard_pg, gp.sc);
+        VirtualProtect(guard_pg, 4096u, PAGE_READWRITE, &old_p);
+        const uint32_t reads_no_verify = g_p3c_probe.reads_1a8;
+        st = mts::s8::get_s8c_pop_daily_stats();
+        check(reads_no_verify == 0u && g_p3c_probe.slv_calls == 0u &&
+              st.verify_checks == 0u && st.prepass2_rank_slaver_skips == 1u,
+              "Phase 3C: verify_mode=false on slaver_fast_skipped does NOT read pg+0x1a8");
+
+        env.verify_limit = 10u;
+        mts::s8::configure_s8c_pop_daily_test_env(&env);
+        g_p3c_probe = {};
+        g_p3c_probe.addr_1a8  = reinterpret_cast<uintptr_t>(guard_pg + kFixturePgColonyHandleOff);
+        g_p3c_probe.mutate_pg = guard_pg;
+        g_p3c_probe.mutate_h  = kColonyB; // mutated in fn_modmgr_enqueue_dirty before verify branch
+        VirtualProtect(guard_pg, 4096u, PAGE_READWRITE | PAGE_GUARD, &old_p);
+        mts::s8::test_invoke_pop_group_daily_prepass2(guard_pg, gp.sc);
+        VirtualProtect(guard_pg, 4096u, PAGE_READWRITE, &old_p);
+        st = mts::s8::get_s8c_pop_daily_stats();
+        check(g_p3c_probe.reads_1a8 == 1u && g_p3c_probe.slv_calls == 1u &&
+              g_p3c_probe.last_scnt == 13 && st.verify_checks == 1u && st.verify_mismatches == 0u,
+              "Phase 3C: verify_mode=true re-reads live mutated pg+0x1a8 (col_b, slave_cnt=13)");
+
+        if (veh) RemoveVectoredExceptionHandler(veh);
+        VirtualFree(guard_pg, 0u, MEM_RELEASE);
+    }
+
+    mts::s8::shutdown_s8c_pop_daily(false);
+}
+
 } // namespace
 
 int main() {
@@ -1685,6 +1860,7 @@ int main() {
     test_s8c2_daily_prepass2_paths();
     test_shadow_verifier_multithread_and_json();
     test_phase2d_sparse_pop_faction_colony_country_pools();
+    test_phase3c_pop_group_const_view_and_verify_reread();
 
     std::printf("=== Results: %d passed, %d failed ===\n", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;

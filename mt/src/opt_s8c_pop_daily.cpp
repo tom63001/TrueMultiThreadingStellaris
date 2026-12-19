@@ -16,6 +16,7 @@
 #include <limits>
 #include <vector>
 
+#include "mts_sdk/pop_group_view.h"
 #include "mts_sdk/ref_database_view.h"
 #include "win64_v462_9281/layouts.g.h"
 
@@ -381,6 +382,8 @@ using V462ColonyRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
     V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CColonyLayout>;
 using V462CountryRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
     V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CCountryLayout>;
+using V462PopGroupConstView = ::mts::sdk::PopGroupConstView<
+    ::mts::sdk::gen::win64_v462_9281::CPopGroupLayout>;
 
 inline uint8_t* resolve_pop_faction_pool_entity(
     const uint8_t*                               pool,
@@ -787,9 +790,9 @@ void __fastcall hk_pop_group_daily_serial(void* pop_group, void* scratch) {
     auto* sc = static_cast<uint8_t*>(scratch);
 
     // 1. Resolve colony in CColonyPool & check (colony + 8)->vt[1]() (0x73cb71..0x73cbc2)
-    const uint32_t col_h  = *reinterpret_cast<const uint32_t*>(pg + pop_daily_rva::kPgColonyHandleOff);
-    uint8_t*       colony = resolve_colony_pool_entity(
-        get_colony_pool(), get_null_colony(), ::mts::sdk::PdxRef<::mts::sdk::CColony>::from_raw(col_h));
+    const auto col_ref = V462PopGroupConstView::from_raw(pg).colony_handle();
+    uint8_t*   colony  = resolve_colony_pool_entity(
+        get_colony_pool(), get_null_colony(), col_ref);
 
     if (!call_vt_is_valid(colony ? (colony + pop_daily_rva::kColonyVtableSubObjOff) : nullptr)) {
         ++ts->serial_invalid_colony_skips;
@@ -1054,9 +1057,10 @@ uint8_t eval_prepass2_slaver_bit(uint8_t* pg, S8cThreadSlot* ts, bool* out_fast_
     }
 
     // 2. Resolve colony once (needed by both fast country check and active fallback)
-    const uint32_t col_h  = *reinterpret_cast<const uint32_t*>(pg + pop_daily_rva::kPgColonyHandleOff);
-    const uint8_t* colony = resolve_colony_pool_entity(
-        get_colony_pool(), get_null_colony(), ::mts::sdk::PdxRef<::mts::sdk::CColony>::from_raw(col_h));
+    const auto     col_ref = V462PopGroupConstView::from_raw(pg).colony_handle();
+    const uint32_t col_h   = col_ref.raw();
+    const uint8_t* colony  = resolve_colony_pool_entity(
+        get_colony_pool(), get_null_colony(), col_ref);
 
     const uint8_t* gs = get_game_state();
     const uint32_t date_ticks = gs ? *reinterpret_cast<const uint32_t*>(gs + pop_daily_rva::kGameStateDateTicksOff) : 0u;
@@ -1251,9 +1255,9 @@ void __fastcall hk_pop_group_daily_prepass2(void* pop_group, void* scratch) {
                 g_s8c.test_mode ? g_s8c.test_env.fn_calc_slaver_guilds : g_s8c.fn_calc_slaver_guilds;
             if (fn_slaver) {
                 g_s8c.verify_checks.fetch_add(1u, std::memory_order_relaxed);
-                const uint32_t col_h  = *reinterpret_cast<const uint32_t*>(pg + pop_daily_rva::kPgColonyHandleOff);
-                const uint8_t* colony = resolve_colony_pool_entity(
-                    get_colony_pool(), get_null_colony(), ::mts::sdk::PdxRef<::mts::sdk::CColony>::from_raw(col_h));
+                const auto     col_ref = V462PopGroupConstView::from_raw(pg).colony_handle();
+                const uint8_t* colony  = resolve_colony_pool_entity(
+                    get_colony_pool(), get_null_colony(), col_ref);
                 const uint32_t sp_h      = *reinterpret_cast<const uint32_t*>(pg + pop_daily_rva::kPgSpeciesHandleOff);
                 const int32_t  slave_cnt = lookup_colony_species_slave_count(colony, sp_h);
                 const uint8_t  ref_bit   = (fn_slaver(pg, slave_cnt) != 0u) ? 1u : 0u;

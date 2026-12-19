@@ -312,7 +312,7 @@ static_assert((CPopFactionLayout::kHandleSize <= CPopFactionLayout::kMinReadable
 static_assert((CPopFactionLayout::kHandleOffset.bytes() % CPopFactionLayout::kHandleSize) == 0u, "CPopFactionLayout.handle natural alignment violation");
 
 struct CPopGroupLayout {
-    static constexpr std::size_t kMinReadableSize   = 20u;
+    static constexpr std::size_t kMinReadableSize   = 428u;
     static constexpr bool        kHasKnownExactSize = false;
     static constexpr std::size_t kAlignment         = 8u;
 
@@ -321,6 +321,12 @@ struct CPopGroupLayout {
     static constexpr std::size_t kHandleSize = 4u;
     static constexpr bool kHandleCanRead  = true;
     static constexpr bool kHandleCanWrite = false;
+
+    static constexpr ::mts::sdk::ByteOffset kColonyHandleOffset{424u};
+    using ColonyHandleValueType = std::uint32_t;
+    static constexpr std::size_t kColonyHandleSize = 4u;
+    static constexpr bool kColonyHandleCanRead  = true;
+    static constexpr bool kColonyHandleCanWrite = false;
 };
 
 static_assert(CPopGroupLayout::kMinReadableSize > 0u, "CPopGroupLayout min_readable_size must be positive");
@@ -328,6 +334,10 @@ static_assert((CPopGroupLayout::kAlignment != 0u) && ((CPopGroupLayout::kAlignme
 static_assert(sizeof(CPopGroupLayout::HandleValueType) == CPopGroupLayout::kHandleSize, "CPopGroupLayout.handle width mismatch");
 static_assert((CPopGroupLayout::kHandleSize <= CPopGroupLayout::kMinReadableSize) && (CPopGroupLayout::kHandleOffset.bytes() <= CPopGroupLayout::kMinReadableSize - CPopGroupLayout::kHandleSize), "CPopGroupLayout.handle exceeds min_readable_size");
 static_assert((CPopGroupLayout::kHandleOffset.bytes() % CPopGroupLayout::kHandleSize) == 0u, "CPopGroupLayout.handle natural alignment violation");
+static_assert(sizeof(CPopGroupLayout::ColonyHandleValueType) == CPopGroupLayout::kColonyHandleSize, "CPopGroupLayout.colony_handle width mismatch");
+static_assert((CPopGroupLayout::kColonyHandleSize <= CPopGroupLayout::kMinReadableSize) && (CPopGroupLayout::kColonyHandleOffset.bytes() <= CPopGroupLayout::kMinReadableSize - CPopGroupLayout::kColonyHandleSize), "CPopGroupLayout.colony_handle exceeds min_readable_size");
+static_assert((CPopGroupLayout::kColonyHandleOffset.bytes() % CPopGroupLayout::kColonyHandleSize) == 0u, "CPopGroupLayout.colony_handle natural alignment violation");
+static_assert((CPopGroupLayout::kHandleOffset.bytes() + CPopGroupLayout::kHandleSize <= CPopGroupLayout::kColonyHandleOffset.bytes()) || (CPopGroupLayout::kColonyHandleOffset.bytes() + CPopGroupLayout::kColonyHandleSize <= CPopGroupLayout::kHandleOffset.bytes()), "CPopGroupLayout.handle overlaps CPopGroupLayout.colony_handle");
 
 struct CShipLayout {
     static constexpr std::size_t kMinReadableSize   = 28u;

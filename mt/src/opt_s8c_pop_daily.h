@@ -145,7 +145,6 @@ inline constexpr size_t   kPgModNodeDirtyOff            = 0x120u; // uint8_t
 inline constexpr size_t   kPgFlagsOff                   = 0x188u; // uint16_t
 inline constexpr size_t   kPgSpeciesHandleOff           = 0x198u; // uint32_t
 inline constexpr size_t   kPgCategoryPtrOff             = 0x1a0u; // const uint8_t* (+0x9b8 int32_t rank)
-inline constexpr size_t   kPgColonyHandleOff            = 0x1a8u; // uint32_t
 inline constexpr size_t   kPgJobTable1f0Off             = 0x1f0u; // CPopProportionTable<uint32_t>
 inline constexpr size_t   kPgJob1f0AmtsDataOff          = 0x200u; // int32_t*
 inline constexpr size_t   kPgJob1f0AmtsSizeOff          = 0x20cu; // int32_t

@@ -27,6 +27,9 @@ namespace {
 
 using V462RefDbHdr = ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseHeaderLayout;
 
+constexpr size_t kFixturePlanetPopGroupsDataOff = 0x20u;
+constexpr size_t kFixturePlanetPopGroupsCntOff  = 0x2cu;
+
 std::atomic<int> g_pass{0};
 std::atomic<int> g_fail{0};
 
@@ -234,9 +237,9 @@ struct MockPlanet {
     }
 
     void sync() {
-        *reinterpret_cast<uint32_t**>(raw + s8d_rva::kPlanetPopGroupsDataOff) =
+        *reinterpret_cast<uint32_t**>(raw + kFixturePlanetPopGroupsDataOff) =
             pop_groups.empty() ? nullptr : pop_groups.data();
-        *reinterpret_cast<int32_t*>(raw + s8d_rva::kPlanetPopGroupsCntOff) =
+        *reinterpret_cast<int32_t*>(raw + kFixturePlanetPopGroupsCntOff) =
             static_cast<int32_t>(pop_groups.size());
     }
 };
@@ -1294,8 +1297,8 @@ int32_t __fastcall mock_orig_get_unique_species_0x007cbde0(
     for (int32_t ci = 0; ci < col_cnt; ++ci) {
         const uint32_t pidx = col_arr[ci] & 0x00FFFFFFu;
         const auto* pl = static_cast<const uint8_t*>(g_inner_h->pl_pool.slots[pidx].ptr);
-        const int32_t pg_cnt   = *reinterpret_cast<const int32_t*>(pl + s8d_rva::kPlanetPopGroupsCntOff);
-        const uint32_t* pg_arr = *reinterpret_cast<const uint32_t* const*>(pl + s8d_rva::kPlanetPopGroupsDataOff);
+        const int32_t pg_cnt   = *reinterpret_cast<const int32_t*>(pl + kFixturePlanetPopGroupsCntOff);
+        const uint32_t* pg_arr = *reinterpret_cast<const uint32_t* const*>(pl + kFixturePlanetPopGroupsDataOff);
         for (int32_t pi = 0; pi < pg_cnt; ++pi) {
             const uint32_t pgidx = pg_arr[pi] & 0x00FFFFFFu;
             const auto* pg = static_cast<const uint8_t*>(g_inner_h->pg_pool.slots[pgidx].ptr);
@@ -1819,6 +1822,161 @@ void test_phase2d_sparse_base_graph_and_true_starbase_recycling() {
     configure_s8d_test_env(nullptr);
 }
 
+struct S8dColonyAccessEvent {
+    char     op;
+    uint32_t off;
+};
+
+static DWORD                             g_p3c_trace_tid    = 0;
+static uintptr_t                         g_p3c_col_page     = 0;
+static bool                              g_p3c_trace_active = false;
+static bool                              g_p3c_rearm_guard  = false;
+static std::vector<S8dColonyAccessEvent> g_p3c_col_trace;
+
+static LONG CALLBACK p3c_colony_guard_veh(PEXCEPTION_POINTERS ep) {
+    if (!g_p3c_trace_active || GetCurrentThreadId() != g_p3c_trace_tid) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    const DWORD code = ep->ExceptionRecord->ExceptionCode;
+    if (code == STATUS_GUARD_PAGE_VIOLATION) {
+        const ULONG_PTR is_write = ep->ExceptionRecord->ExceptionInformation[0];
+        const uintptr_t addr     = static_cast<uintptr_t>(ep->ExceptionRecord->ExceptionInformation[1]);
+        if ((addr & ~static_cast<uintptr_t>(0xFFFu)) != g_p3c_col_page) {
+            return EXCEPTION_CONTINUE_SEARCH;
+        }
+        if (addr >= g_p3c_col_page + 0x20u && addr < g_p3c_col_page + 0x30u) {
+            g_p3c_col_trace.push_back(
+                { is_write ? 'W' : 'R', static_cast<uint32_t>(addr - g_p3c_col_page) });
+        }
+        g_p3c_rearm_guard = true;
+        ep->ContextRecord->EFlags |= 0x100u;
+        return EXCEPTION_CONTINUE_EXECUTION;
+    }
+    if (code == STATUS_SINGLE_STEP && g_p3c_rearm_guard) {
+        g_p3c_rearm_guard = false;
+        DWORD old_prot = 0;
+        VirtualProtect(reinterpret_cast<void*>(g_p3c_col_page), 0x1000u,
+                       PAGE_READWRITE | PAGE_GUARD, &old_prot);
+        return EXCEPTION_CONTINUE_EXECUTION;
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+void test_phase3c_unique_species_colony_view_edge_cases() {
+    std::printf("--- Test 10: Phase 3C ColonyConstView Edge Cases & PAGE_GUARD Load Trace ---\n");
+
+    MockEntityPool pl_pool{}, pg_pool{}, sp_pool{};
+    MockPlanet     null_pl{}, pl_neg{}, pl_zero{}, pl_null_arr{};
+    MockPopGroup   null_pg{}, pg_sparse{};
+    MockSpecies    null_sp{}, sp_sparse{};
+
+    null_pl.init(0xFFFFFFFFu);
+    null_pg.init(0xFFFFFFFFu, 0xFFFFFFFFu, 0);
+    null_sp.init(0xFFFFFFFFu, false, 0u);
+
+    const uint32_t sp_h = (0x04u << 24) | 91u;
+    const uint32_t pg_h = (0x06u << 24) | 47u;
+    const uint32_t pl_h_neg      = (0x05u << 24) | 3u;
+    const uint32_t pl_h_zero     = (0x05u << 24) | 9u;
+    const uint32_t pl_h_null_arr = (0x05u << 24) | 15u;
+    const uint32_t pl_h_guarded  = (0x05u << 24) | 27u;
+
+    sp_sparse.init(sp_h, true, 1u);
+    pg_sparse.init(pg_h, sp_h, 777);
+    pl_neg.init(pl_h_neg);
+    *reinterpret_cast<uint32_t**>(pl_neg.raw + kFixturePlanetPopGroupsDataOff) = nullptr;
+    *reinterpret_cast<int32_t*>(pl_neg.raw + kFixturePlanetPopGroupsCntOff)    = -1;
+
+    pl_zero.init(pl_h_zero);
+    *reinterpret_cast<uint32_t**>(pl_zero.raw + kFixturePlanetPopGroupsDataOff) = nullptr;
+    *reinterpret_cast<int32_t*>(pl_zero.raw + kFixturePlanetPopGroupsCntOff)    = 0;
+
+    pl_null_arr.init(pl_h_null_arr);
+    *reinterpret_cast<uint32_t**>(pl_null_arr.raw + kFixturePlanetPopGroupsDataOff) = nullptr;
+    *reinterpret_cast<int32_t*>(pl_null_arr.raw + kFixturePlanetPopGroupsCntOff)    = 1;
+
+    auto* guarded_pl = static_cast<uint8_t*>(
+        VirtualAlloc(nullptr, 0x1000u, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+    check(guarded_pl != nullptr, "Phase 3C: VirtualAlloc guarded colony page");
+    if (!guarded_pl) return;
+
+    uint32_t guarded_pgs[1] = { pg_h };
+    *reinterpret_cast<void***>(guarded_pl + s8d_rva::kEntitySubObj08Off)       = g_vtable_valid;
+    *reinterpret_cast<uint32_t*>(guarded_pl + s8d_rva::kEntityHandle10Off)     = pl_h_guarded;
+    *reinterpret_cast<uint32_t**>(guarded_pl + kFixturePlanetPopGroupsDataOff) = guarded_pgs;
+    *reinterpret_cast<int32_t*>(guarded_pl + kFixturePlanetPopGroupsCntOff)    = 1;
+
+    sp_pool.init(128u, 91);
+    sp_pool.bind(91u, sp_sparse.raw);
+    pg_pool.init(64u, 47);
+    pg_pool.bind(47u, pg_sparse.raw);
+    pl_pool.init(32u, 27);
+    pl_pool.bind(3u, pl_neg.raw);
+    pl_pool.bind(9u, pl_zero.raw);
+    pl_pool.bind(15u, pl_null_arr.raw);
+    pl_pool.bind(27u, guarded_pl);
+
+    MockCountry emp{};
+    emp.init((0x01u << 24) | 1u, true);
+    emp.colonies = {
+        (0x05u << 24) | 1u,  // nullptr slot hole
+        (0x09u << 24) | 27u, // stale generation handle
+        (0x05u << 24) | 99u, // out-of-range slot
+        pl_h_neg,
+        pl_h_zero,
+        pl_h_null_arr,
+        pl_h_guarded,
+    };
+    emp.sync_arrays();
+
+    S8DTestEnv env{};
+    env.planet_pool_ptr    = pl_pool.raw;
+    env.null_planet_ptr    = null_pl.raw;
+    env.pop_group_pool_ptr = pg_pool.raw;
+    env.null_pop_group_ptr = null_pg.raw;
+    env.species_pool_ptr   = sp_pool.raw;
+    env.null_species_ptr   = null_sp.raw;
+    configure_s8d_test_env(&env, 1u);
+
+    PVOID veh = AddVectoredExceptionHandler(1, &p3c_colony_guard_veh);
+    check(veh != nullptr, "Phase 3C: registered PAGE_GUARD VEH tracer");
+
+    g_p3c_col_trace.clear();
+    g_p3c_trace_tid    = GetCurrentThreadId();
+    g_p3c_col_page     = reinterpret_cast<uintptr_t>(guarded_pl);
+    g_p3c_rearm_guard  = false;
+    g_p3c_trace_active = (veh != nullptr);
+
+    DWORD old_prot = 0;
+    const bool armed = veh && VirtualProtect(guarded_pl, 0x1000u, PAGE_READWRITE | PAGE_GUARD, &old_prot);
+    void*   sp_out[4]{};
+    int32_t cnt_out[4]{};
+    const int32_t u = test_invoke_country_get_unique_species(emp.raw, 4, sp_out, cnt_out);
+    if (armed) {
+        VirtualProtect(guarded_pl, 0x1000u, PAGE_READWRITE, &old_prot);
+    }
+    g_p3c_trace_active = false;
+    if (veh) RemoveVectoredExceptionHandler(veh);
+    VirtualFree(guarded_pl, 0, MEM_RELEASE);
+
+    check(u == 1 && sp_out[0] == sp_sparse.raw && cnt_out[0] == 777,
+          "Phase 3C: negative/zero/null-data/sparse colony handles yield exact species & pop count");
+
+    bool any_write = false;
+    bool any_28    = false;
+    for (const auto& ev : g_p3c_col_trace) {
+        if (ev.op == 'W') any_write = true;
+        if (ev.off >= 0x28u && ev.off < 0x2cu) any_28 = true;
+    }
+    check(armed && g_p3c_col_trace.size() == 2u &&
+              g_p3c_col_trace[0].op == 'R' && g_p3c_col_trace[0].off == 0x2cu &&
+              g_p3c_col_trace[1].op == 'R' && g_p3c_col_trace[1].off == 0x20u &&
+              !any_write && !any_28,
+          "Phase 3C: PAGE_GUARD trace proves R+0x2c before R+0x20, zero +0x28, zero writes");
+
+    configure_s8d_test_env(nullptr);
+}
+
 } // namespace
 
 int main() {
@@ -1834,6 +1992,7 @@ int main() {
     test_pass5_and_pass6_dispatch_and_topology();
     test_country_pass6_inner_functions_and_json();
     test_phase2d_sparse_base_graph_and_true_starbase_recycling();
+    test_phase3c_unique_species_colony_view_edge_cases();
 
     const int passed = g_pass.load();
     const int failed = g_fail.load();

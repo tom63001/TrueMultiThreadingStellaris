@@ -5,6 +5,7 @@
 #include "hook.h"
 #include "opt_s7m_colony.h"
 #include "mts_sdk/colony_view.h"
+#include "mts_sdk/pop_group_view.h"
 #include "mts_sdk/ref_database_view.h"
 #include "win64_v462_9281/layouts.g.h"
 
@@ -26,6 +27,7 @@ namespace {
 // (deliberately decoupled from both CColonyLayout and opt_s7m_colony.h constants).
 constexpr size_t kFixtureColonyPopGroupsDataOff  = 0x20u;
 constexpr size_t kFixtureColonyPopGroupsCountOff = 0x2cu;
+constexpr size_t kFixturePopGroupColonyHandleOff = 0x1a8u;
 
 int g_pass = 0;
 int g_fail = 0;
@@ -635,7 +637,7 @@ int64_t* __fastcall mock_pdx_i64_push_back(void* raw_arr, const int64_t* val_p) 
 void* __fastcall mock_get_pg_owner_country(void* pg_raw) {
     using namespace mts::s7m;
     const auto* pg = static_cast<const uint8_t*>(pg_raw);
-    const uint32_t col_h = *reinterpret_cast<const uint32_t*>(pg + colony_rva::kPopGroupColonyHandleOff);
+    const uint32_t col_h = *reinterpret_cast<const uint32_t*>(pg + kFixturePopGroupColonyHandleOff);
     const uint32_t cslot = col_h & 0x00FFFFFFu;
     if (cslot >= g_active_world->colony_slots.size()) return g_active_world->null_country.data();
     const auto* col = static_cast<const uint8_t*>(g_active_world->colony_slots[cslot].ptr);
@@ -776,7 +778,7 @@ void __fastcall mock_orig_calc_ethic_weights(void* pg_raw, void* out_arr_raw, in
     const int32_t ethics_cnt = *reinterpret_cast<const int32_t*>(
         g_active_world->ethic_db.data() + colony_rva::kEthicDbCountOff);
     const int64_t min_thresh = 10000LL;
-    const uint32_t col_h = *reinterpret_cast<const uint32_t*>(pg + colony_rva::kPopGroupColonyHandleOff);
+    const uint32_t col_h = *reinterpret_cast<const uint32_t*>(pg + kFixturePopGroupColonyHandleOff);
     const uint32_t rand_c4 = *reinterpret_cast<const uint32_t*>(
         g_active_world->game_state.data() + colony_rva::kGameStateRandSeedC4Off);
 
@@ -890,7 +892,7 @@ uint8_t __fastcall mock_orig_pop_growth(void* colony_raw, void* scratch_raw) {
 
                 // 2) Activate previously-dormant enslaved Xeno pop group on Colony slot 44 (active colony #22)
                 for (auto& pgb : g_active_world->pop_groups) {
-                    const uint32_t pcol = *reinterpret_cast<const uint32_t*>(pgb.data() + colony_rva::kPopGroupColonyHandleOff);
+                    const uint32_t pcol = *reinterpret_cast<const uint32_t*>(pgb.data() + kFixturePopGroupColonyHandleOff);
                     const uint16_t pflg = *reinterpret_cast<const uint16_t*>(pgb.data() + colony_rva::kPopGroupFlagsOff);
                     if ((pcol & 0xFFFFu) == 44u && (pflg & 0x10u) != 0u) {
                         *reinterpret_cast<int32_t*>(pgb.data() + colony_rva::kPopGroupPopAmountOff) = 200;
@@ -1123,7 +1125,7 @@ void build_synthetic_world(SyntheticWorld& w, bool enable_mid_mutation) {
             pgb.assign(0x850, 0u);
             *reinterpret_cast<const uintptr_t**>(pgb.data() + colony_rva::kPopGroupVtableSubObjOff) = w.vt_valid;
             *reinterpret_cast<uint32_t*>(pgb.data() + colony_rva::kPopGroupHandleOff)        = pg_h;
-            *reinterpret_cast<uint32_t*>(pgb.data() + colony_rva::kPopGroupColonyHandleOff)  = col_h;
+            *reinterpret_cast<uint32_t*>(pgb.data() + kFixturePopGroupColonyHandleOff)  = col_h;
             *reinterpret_cast<uint32_t*>(pgb.data() + colony_rva::kPopGroupSpeciesHandleOff) =
                 (p == 3) ? 99u : static_cast<uint32_t>(owner_idx + 1);
             *reinterpret_cast<uintptr_t*>(pgb.data() + colony_rva::kPopGroupCategoryPtrOff)  =
@@ -1257,7 +1259,7 @@ void run_pure_vanilla_oracle(SyntheticWorld& w) {
                 if (w.enable_mid_stage2_mutation && (h & 0xFFFFu) == 10u) {
                     w.country_mod_vals[1][0] += 35000LL;
                     for (auto& pgb : w.pop_groups) {
-                        const uint32_t pcol = *reinterpret_cast<const uint32_t*>(pgb.data() + colony_rva::kPopGroupColonyHandleOff);
+                        const uint32_t pcol = *reinterpret_cast<const uint32_t*>(pgb.data() + kFixturePopGroupColonyHandleOff);
                         const uint16_t pflg = *reinterpret_cast<const uint16_t*>(pgb.data() + colony_rva::kPopGroupFlagsOff);
                         if ((pcol & 0xFFFFu) == 44u && (pflg & 0x10u) != 0u) {
                             *reinterpret_cast<int32_t*>(pgb.data() + colony_rva::kPopGroupPopAmountOff) = 200;
@@ -2126,7 +2128,7 @@ void test_phase3a_colony_pop_groups_view() {
         uint8_t* pgb = pg_storage[static_cast<size_t>(p)].data();
         *reinterpret_cast<const uintptr_t**>(pgb + colony_rva::kPopGroupVtableSubObjOff) = w.vt_valid;
         *reinterpret_cast<uint32_t*>(pgb + colony_rva::kPopGroupHandleOff)        = handle;
-        *reinterpret_cast<uint32_t*>(pgb + colony_rva::kPopGroupColonyHandleOff)  = kTracedColHandle;
+        *reinterpret_cast<uint32_t*>(pgb + kFixturePopGroupColonyHandleOff)  = kTracedColHandle;
         *reinterpret_cast<uint32_t*>(pgb + colony_rva::kPopGroupSpeciesHandleOff) = species;
         *reinterpret_cast<uintptr_t*>(pgb + colony_rva::kPopGroupCategoryPtrOff)  = 0x1100u;
         *reinterpret_cast<uint16_t*>(pgb + colony_rva::kPopGroupFlagsOff)         = 0u;
@@ -2349,6 +2351,124 @@ void test_phase3a_colony_pop_groups_view() {
     g_active_world   = nullptr;
 }
 
+// ============================================================================
+// 8. Phase 3C: PopGroupConstView Traits, Round-Trip & Ethic Handle Guards
+// ============================================================================
+static uint32_t g_p3c_ethic_fb_cnt      = 0u;
+static uint32_t g_p3c_last_pop_attr_col = 0u;
+static uint32_t g_p3c_pop_attr_calls    = 0u;
+
+static void __fastcall p3c_orig_calc_ethic_noop(void*, void*, int64_t*, uint8_t) {
+    ++g_p3c_ethic_fb_cnt;
+}
+
+static int64_t* __fastcall p3c_ethic_pop_attr_record(
+    void* ethic, int64_t* out_val, void* pg, uint32_t colony_h)
+{
+    g_p3c_last_pop_attr_col = colony_h;
+    ++g_p3c_pop_attr_calls;
+    return mock_ethic_pop_attr(ethic, out_val, pg, colony_h);
+}
+
+void test_phase3c_pop_group_const_view() {
+    using namespace mts::s7m;
+    using PopGroupLayout = ::mts::sdk::gen::win64_v462_9281::CPopGroupLayout;
+    using PopGroupView   = ::mts::sdk::PopGroupConstView<PopGroupLayout>;
+
+    static_assert(!PopGroupLayout::kColonyHandleCanWrite,
+                  "CPopGroupLayout::colony_handle must be read-only");
+    static_assert(PopGroupLayout::kColonyHandleOffset.bytes() == kFixturePopGroupColonyHandleOff,
+                  "CPopGroupLayout::kColonyHandleOffset must match Win64 v4.6.2 0x1a8");
+    static_assert(std::is_same_v<decltype(std::declval<PopGroupView>().colony_handle()),
+                                 ::mts::sdk::PdxRef<::mts::sdk::CColony>>,
+                  "PopGroupConstView::colony_handle() must return PdxRef<CColony>");
+    static_assert(std::is_trivially_copyable_v<PopGroupView>,
+                  "PopGroupConstView must be trivially copyable");
+
+    // Verbatim 32-bit raw round-trip (zero, normal gen, high-bit gen, sentinel)
+    alignas(8) uint8_t pg_buf[0x200] = {};
+    const uint32_t kSamples[] = { 0x00000000u, 0x02000005u, 0x80000005u, 0xFFFFFFFFu };
+    bool rt_ok = true;
+    for (uint32_t sample : kSamples) {
+        std::memcpy(pg_buf + kFixturePopGroupColonyHandleOff, &sample, sizeof(sample));
+        const auto ref = PopGroupView::from_raw(pg_buf).colony_handle();
+        if (ref.raw() != sample) rt_ok = false;
+    }
+    check(rt_ok, "Phase 3C: PopGroupConstView::colony_handle() round-trips all 32 raw bits verbatim");
+    check(!PopGroupView::from_raw(nullptr) && PopGroupView::from_raw(nullptr).is_null(),
+          "Phase 3C: PopGroupConstView::from_raw(nullptr) preserves null state");
+
+    // Integration: high-byte mismatch, slot reuse invalidation/keying, sentinel fallback,
+    // and verbatim high-bit colony_h forwarding through detour_calc_pop_ethic_weights.
+    SyntheticWorld w;
+    build_synthetic_world(w, false);
+    g_active_world = &w;
+    ScopedColonyPhase2cReset reset_guard;
+    S7ColonyTestEnv env = make_test_env(w, 1u, 0u);
+    env.orig_calc_ethic_weights = &p3c_orig_calc_ethic_noop;
+    env.fn_ethic_pop_attr       = &p3c_ethic_pop_attr_record;
+    configure_s7m_colony_test_env(&env);
+
+    uint8_t* const pg0  = w.pop_groups[0].data();
+    uint8_t* const col0 = w.colonies[0].data();
+    struct RawArr { void* vt; int64_t* data; int32_t cap; int32_t sz; } out{};
+    int64_t tot = 0;
+
+    auto call_pg0 = [&]() {
+        tot = 0;
+        test_invoke_calc_pop_ethic_weights(pg0, &out, &tot, 1u);
+        std::free(out.data);
+        out = {};
+    };
+
+    // 1. Live handle (0x02000000u) resolves, misses once, hits once on repeat
+    g_p3c_ethic_fb_cnt = 0u;
+    g_p3c_pop_attr_calls = 0u;
+    g_p3c_last_pop_attr_col = 0u;
+    call_pg0();
+    call_pg0();
+    auto st = get_s7m_colony_stats();
+    check(g_p3c_ethic_fb_cnt == 0u && st.ethic_cache_misses == 1u && st.ethic_cache_hits == 1u &&
+          g_p3c_pop_attr_calls > 0u && g_p3c_last_pop_attr_col == 0x02000000u,
+          "Phase 3C: live handle 0x02000000u resolves, caches, hits, and forwards verbatim colony_h");
+
+    // 2. High-byte mismatch (0x03000000u vs slot 0 holding 0x02000000u) -> fallback
+    const uint32_t kMismatch = 0x03000000u;
+    std::memcpy(pg0 + kFixturePopGroupColonyHandleOff, &kMismatch, sizeof(kMismatch));
+    call_pg0();
+    st = get_s7m_colony_stats();
+    check(g_p3c_ethic_fb_cnt == 1u && st.ethic_fallbacks == 1u && st.ethic_cache_hits == 1u,
+          "Phase 3C: high-byte mismatch triggers fallback without cache hit");
+
+    // 3. Slot reuse: bump slot 0 to 0x80000000u; stale pg handle falls back, new handle misses (distinct key!)
+    const uint32_t kReused = 0x80000000u;
+    std::memcpy(col0 + colony_rva::kColonyHandleOff, &kReused, sizeof(kReused));
+    const uint32_t kStale = 0x02000000u;
+    std::memcpy(pg0 + kFixturePopGroupColonyHandleOff, &kStale, sizeof(kStale));
+    call_pg0();
+    st = get_s7m_colony_stats();
+    const bool stale_fb_ok = (g_p3c_ethic_fb_cnt == 2u && st.ethic_fallbacks == 2u);
+
+    std::memcpy(pg0 + kFixturePopGroupColonyHandleOff, &kReused, sizeof(kReused));
+    call_pg0();
+    st = get_s7m_colony_stats();
+    check(stale_fb_ok && st.ethic_cache_misses == 2u && st.ethic_cache_hits == 1u &&
+          g_p3c_last_pop_attr_col == kReused,
+          "Phase 3C: reused slot invalidates stale handle and keys/forwards high-bit 0x80000000u verbatim");
+
+    // 4. Sentinel 0xFFFFFFFFu -> clean fallback with zero pop_attr invocation
+    const uint32_t kSentinel = 0xFFFFFFFFu;
+    const uint32_t attr_calls_before = g_p3c_pop_attr_calls;
+    std::memcpy(pg0 + kFixturePopGroupColonyHandleOff, &kSentinel, sizeof(kSentinel));
+    call_pg0();
+    st = get_s7m_colony_stats();
+    check(g_p3c_ethic_fb_cnt == 3u && st.ethic_fallbacks == 3u &&
+          g_p3c_pop_attr_calls == attr_calls_before,
+          "Phase 3C: sentinel 0xFFFFFFFFu falls back cleanly with zero eval");
+
+    g_active_world = nullptr;
+}
+
 } // namespace
 
 int main() {
@@ -2367,8 +2487,10 @@ int main() {
     test_end_to_end_2stage_occ_prng_and_verify();
     std::printf("[6/6] test_phase2c_ref_database_view_and_colony_pools...\n"); std::fflush(stdout);
     test_phase2c_ref_database_view_and_colony_pools();
-    std::printf("[7/7] test_phase3a_colony_pop_groups_view...\n"); std::fflush(stdout);
+    std::printf("[7/8] test_phase3a_colony_pop_groups_view...\n"); std::fflush(stdout);
     test_phase3a_colony_pop_groups_view();
+    std::printf("[8/8] test_phase3c_pop_group_const_view...\n"); std::fflush(stdout);
+    test_phase3c_pop_group_const_view();
 
     std::printf("=== Summary: %d passed, %d failed ===\n", g_pass, g_fail);
     std::fflush(stdout);

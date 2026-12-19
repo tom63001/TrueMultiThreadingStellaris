@@ -17,6 +17,7 @@
 #include <utility>
 #include <vector>
 
+#include "mts_sdk/colony_view.h"
 #include "mts_sdk/ref_database_view.h"
 #include "win64_v462_9281/layouts.g.h"
 
@@ -564,6 +565,7 @@ using V462StarbaseRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
     V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CStarbaseLayout>;
 using V462MegastructureRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
     V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CMegastructureLayout>;
+using V462ColonyConstView = ::mts::sdk::ColonyConstView<::mts::sdk::gen::win64_v462_9281::CColonyLayout>;
 
 inline uint8_t* resolve_galobj_pool_entity(
     const uint8_t*                                  pool,
@@ -1833,8 +1835,9 @@ int32_t __fastcall detour_country_get_unique_species(
             pl_pool, null_pl, ::mts::sdk::PdxRef<::mts::sdk::CColony>::from_raw(col_arr[ci]));
         if (!planet) continue;
 
-        const int32_t   pg_cnt = *reinterpret_cast<const int32_t*>(planet + s8d_rva::kPlanetPopGroupsCntOff);
-        const uint32_t* pg_arr = *reinterpret_cast<const uint32_t* const*>(planet + s8d_rva::kPlanetPopGroupsDataOff);
+        const auto      col_view = V462ColonyConstView::from_raw(planet);
+        const int32_t   pg_cnt   = col_view.pop_groups_count();
+        const uint32_t* pg_arr   = col_view.pop_groups_data();
         if (pg_cnt <= 0 || !pg_arr) continue;
 
         for (int32_t pi = 0; pi < pg_cnt; ++pi) {

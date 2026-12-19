@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "mts_sdk/colony_view.h"
+#include "mts_sdk/pop_group_view.h"
 #include "mts_sdk/ref_database_view.h"
 #include "win64_v462_9281/layouts.g.h"
 
@@ -651,6 +652,7 @@ inline bool should_verify_now() noexcept {
 using V462RefDbHeaderLayout = ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseHeaderLayout;
 using V462RefDbSlotLayout   = ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseSlotLayout;
 using V462ColonyConstView   = ::mts::sdk::ColonyConstView<::mts::sdk::gen::win64_v462_9281::CColonyLayout>;
+using V462PopGroupConstView = ::mts::sdk::PopGroupConstView<::mts::sdk::gen::win64_v462_9281::CPopGroupLayout>;
 
 using V462CountryRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
     V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CCountryLayout>;
@@ -711,7 +713,7 @@ inline uint64_t compute_cmodifier_hash(const int32_t* ids, const int64_t* vals, 
 
 inline S7PopGroupEthicKey extract_pop_group_ethic_key(const uint8_t* pg, uint8_t use_cached_country_attr) noexcept {
     S7PopGroupEthicKey k{};
-    k.colony_handle           = *reinterpret_cast<const uint32_t*>(pg + colony_rva::kPopGroupColonyHandleOff);
+    k.colony_handle           = V462PopGroupConstView::from_raw(pg).colony_handle().raw();
     k.species_handle          = *reinterpret_cast<const uint32_t*>(pg + colony_rva::kPopGroupSpeciesHandleOff);
     k.category_ptr            = *reinterpret_cast<const uintptr_t*>(pg + colony_rva::kPopGroupCategoryPtrOff);
     k.happiness               = *reinterpret_cast<const int64_t*>(pg + colony_rva::kPopGroupHappinessOff);
@@ -871,7 +873,7 @@ bool eval_pop_ethic_weights_fast_internal(
         return false;
     }
 
-    const uint32_t colony_h     = *reinterpret_cast<const uint32_t*>(pop_group + colony_rva::kPopGroupColonyHandleOff);
+    const uint32_t colony_h     = V462PopGroupConstView::from_raw(pop_group).colony_handle().raw();
     const int32_t  pg_mod_cnt   = *reinterpret_cast<const int32_t*>(pop_group + colony_rva::kPopGroupModIdsCountOff);
     const int32_t  ca_cnt       = *reinterpret_cast<const int32_t*>(owner_country + colony_rva::kCountryCachedAttrCountOff);
     const int64_t* ca_data      = *reinterpret_cast<const int64_t* const*>(owner_country + colony_rva::kCountryCachedAttrDataOff);
@@ -1376,9 +1378,8 @@ void __fastcall detour_calc_pop_ethic_weights(
     const uint8_t* c_pool = get_colony_pool();
     void* null_col        = get_null_colony();
 
-    const uint32_t col_h  = *reinterpret_cast<const uint32_t*>(pg + colony_rva::kPopGroupColonyHandleOff);
-    const uint8_t* colony = resolve_colony_pool_entity(
-        c_pool, null_col, ::mts::sdk::PdxRef<::mts::sdk::CColony>::from_raw(col_h));
+    const auto     col_ref = V462PopGroupConstView::from_raw(pg).colony_handle();
+    const uint8_t* colony  = resolve_colony_pool_entity(c_pool, null_col, col_ref);
     if (!colony) {
         ++st->ethic_fallbacks;
         g_s7c.orig_calc_ethic_weights(pop_group, out_weights_raw, out_total_weight, use_cached_country_attr);
@@ -1494,7 +1495,7 @@ void __fastcall detour_calc_pop_ethic_weights(
             g_s7c.verify_mismatches.fetch_add(1u, std::memory_order_relaxed);
             if (g_s7c.verify_logs.fetch_add(1u, std::memory_order_relaxed) < 20u) {
                 s7c_logf("S7M5 VERIFY MISMATCH [0x007492a0]: col_h=0x%x sp_h=0x%x fast_tot=%lld orig_tot=%lld sz=%d/%d",
-                         col_h, key.species_handle,
+                         col_ref.raw(), key.species_handle,
                          static_cast<long long>(fast_total), static_cast<long long>(*out_total_weight),
                          fast_cnt, out_arr->size);
             }

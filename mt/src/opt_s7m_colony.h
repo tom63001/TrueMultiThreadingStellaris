@@ -186,7 +186,6 @@ inline constexpr size_t   kPopGroupModNodeDirtyOff     = 0x120u; // uint8_t
 inline constexpr size_t   kPopGroupFlagsOff            = 0x188u; // uint16_t (bit 0 = TBK)
 inline constexpr size_t   kPopGroupSpeciesHandleOff    = 0x198u; // uint32_t
 inline constexpr size_t   kPopGroupCategoryPtrOff      = 0x1a0u; // void*
-inline constexpr size_t   kPopGroupColonyHandleOff     = 0x1a8u; // uint32_t
 inline constexpr size_t   kPopGroupPopAmountOff        = 0x3d0u; // int32_t
 inline constexpr size_t   kPopGroupFactionPtrOff       = 0x530u; // void*
 inline constexpr size_t   kPopGroupHappinessOff        = 0x840u; // int64_t
