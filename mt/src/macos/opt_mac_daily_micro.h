@@ -32,8 +32,8 @@ namespace mts::mac {
 //   6. D1a   (0x00c4a104): SectorHopBFS_StrictSector
 //   7. D1b   (0x00c4a858): SectorHopBFS_AllowUnassigned
 //      - Replaces 140 KB ___chkstk_darwin allocation + zeroing + binary-heap A*
-//        with O(1) self/predicate/hop-matrix early-reject + sparse-handle-safe
-//        (gal_pool->max_id + 1) generation-stamped FIFO BFS.
+//        with O(1) self/predicate/synced-hop-matrix disconnected-component reject
+//        + sparse-handle-safe (gal_pool->max_id + 1) generation-stamped FIFO BFS.
 //   8. M2a   (0x0272efa4): CFixedPoint::Sin_QuarterTurn
 //      - 157,081-entry alignas(128) quarter-turn LUT replacing 12 sequential
 //        64-bit hardware sdiv/udiv divides across Sin_QuarterTurn / Sin / Cos.
@@ -77,6 +77,7 @@ inline constexpr uintptr_t kNullGalObjPtr            = 0x035aa760u; // CGalactic
 inline constexpr uintptr_t kGalObjPoolPtr            = 0x035aa848u; // CEntityPool<CGalacticObject>*
 inline constexpr uintptr_t kStarbasePoolPtr          = 0x035ab7d0u; // CEntityPool<CStarbase>*
 inline constexpr uintptr_t kNullStarbasePtr          = 0x035ab7d8u; // CStarbase* null sentinel
+inline constexpr uintptr_t kGlobalHopCacheState      = 0x035afe98u; // uint32_t (bit 1 = initialized, bit 0 = dirty; 2u == clean)
 inline constexpr uintptr_t kGlobalHopMatrixBase      = 0x035afea0u; // g_HopMatrix
 inline constexpr uintptr_t kGlobalHopValuesPtr       = 0x035afef0u; // uint16_t* (+0x50)
 inline constexpr uintptr_t kGlobalHopRowOffPtr       = 0x035aff08u; // uint32_t* (+0x68)
@@ -210,8 +211,9 @@ inline constexpr int64_t  kMacFixedTwoPiMod   = 628319LL; // 0x9965f
 inline constexpr int64_t  kMacFixedPiFold     = 314159LL; // 0x4cb2f
 inline constexpr int64_t  kMacFixedPiWrap     = 314200LL; // 0x4cb58 (@ 0x03024900)
 inline constexpr int64_t  kMacFixedTwoPiWrap  = 628400LL; // 0x996b0 (@ 0x03024908)
-inline constexpr size_t   kMacSinLutSize      = 157081u;
-inline constexpr uint16_t kMacUnreachableHops = 0xFFFFu;
+inline constexpr size_t   kMacSinLutSize         = 157081u;
+inline constexpr uint16_t kMacUnreachableHops    = 0xFFFFu;
+inline constexpr uint32_t kMacHopCacheCleanState = 2u;
 
 struct MacDailyMicroHookSpec {
     const char* name;
@@ -225,12 +227,34 @@ size_t get_mac_daily_micro_hook_specs(const MacDailyMicroHookSpec** out_specs) n
 // Pure Core Kernels (exposed for white-box M1 Pro unit & fuzz testing)
 // ============================================================================
 
+enum class MacD1ExitBranch : uint8_t {
+    kInvalidOrOutOfRange  = 0,
+    kSelfHit              = 1,
+    kDstPredReject        = 2,
+    kHopMatrixUnreachable = 3,
+    kBfsFound             = 4,
+    kBfsExhausted         = 5,
+};
+
+constexpr const char* mac_d1_exit_branch_name(MacD1ExitBranch b) noexcept {
+    switch (b) {
+        case MacD1ExitBranch::kInvalidOrOutOfRange:  return "InvalidOrOutOfRange";
+        case MacD1ExitBranch::kSelfHit:              return "SelfHit";
+        case MacD1ExitBranch::kDstPredReject:        return "DstPredReject";
+        case MacD1ExitBranch::kHopMatrixUnreachable: return "HopMatrixUnreachable";
+        case MacD1ExitBranch::kBfsFound:             return "BfsFound";
+        case MacD1ExitBranch::kBfsExhausted:         return "BfsExhausted";
+    }
+    return "Unknown";
+}
+
 struct MacSectorBfsEnv {
     const uint8_t*  gal_pool             = nullptr;
     const void*     null_gal             = nullptr;
     const uint16_t* hop_values           = nullptr;
     const uint32_t* hop_row_offsets      = nullptr;
     int32_t         hop_row_offsets_size = 0;
+    bool            hop_matrix_synced    = false;
 };
 
 uint16_t mac_sector_hop_bfs_core(
@@ -242,11 +266,13 @@ uint16_t mac_sector_hop_bfs_core(
     uint32_t               allowed_sector_id,
     uint16_t               max_jumps,
     bool                   allow_unassigned,
-    uint64_t*              stat_self_hit    = nullptr,
-    uint64_t*              stat_pred_reject = nullptr,
-    uint64_t*              stat_lb_reject   = nullptr,
-    uint64_t*              stat_bfs_run     = nullptr,
-    uint64_t*              stat_nodes_vis   = nullptr) noexcept;
+    uint64_t*              stat_self_hit     = nullptr,
+    uint64_t*              stat_pred_reject  = nullptr,
+    uint64_t*              stat_lb_reject    = nullptr,
+    uint64_t*              stat_bfs_run      = nullptr,
+    uint64_t*              stat_nodes_vis    = nullptr,
+    MacD1ExitBranch*       out_branch        = nullptr,
+    uint16_t*              out_hop_table_val = nullptr) noexcept;
 
 // S4D3 O(1) L1D explored-system bitset/handle cache + NEON content validator
 uint32_t mac_neon_contains_u32(const uint32_t* arr, int32_t count, uint32_t target) noexcept;

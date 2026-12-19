@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -9,6 +10,7 @@
 #include <queue>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 #if defined(__APPLE__)
@@ -701,32 +703,43 @@ void test_d1_sector_hop_bfs_parity() {
 
     bool all_ok = true;
     uint64_t total_checks = 0;
-    for (bool allow_unassigned : {false, true}) {
-        for (uint16_t max_j : {uint16_t{0}, uint16_t{1}, uint16_t{3}, uint16_t{5}}) {
-            for (int i = 0; i < kActive && all_ok; ++i) {
-                for (int j = 0; j < kActive; ++j) {
-                    uint16_t err_fast = 0x1234u;
-                    uint16_t err_ref  = 0x1234u;
-                    const uint16_t r_fast = mac_sector_hop_bfs_core(
-                        env, stars[static_cast<size_t>(i)].bytes, stars[static_cast<size_t>(j)].bytes,
-                        &err_fast, 1u, 10u, max_j, allow_unassigned);
-                    const uint16_t r_ref = vanilla_sector_astar_ref(
-                        slots, kMaxId, &null_star,
-                        stars[static_cast<size_t>(i)].bytes, stars[static_cast<size_t>(j)].bytes,
-                        &err_ref, 1u, 10u, max_j, allow_unassigned);
-                    ++total_checks;
-                    if (r_fast != r_ref || err_fast != err_ref) {
-                        all_ok = false;
-                        std::fprintf(stderr, "  D1 mismatch i=%d j=%d max_j=%u allow=%d: fast=(%u,0x%x) ref=(%u,0x%x)\n",
-                                     i, j, max_j, allow_unassigned ? 1 : 0, r_fast, err_fast, r_ref, err_ref);
-                        break;
+    uint64_t unsynced_lb_rejects = 0;
+    uint64_t synced_lb_rejects   = 0;
+    for (bool synced : {false, true}) {
+        env.hop_matrix_synced = synced;
+        for (bool allow_unassigned : {false, true}) {
+            for (uint16_t max_j : {uint16_t{0}, uint16_t{1}, uint16_t{3}, uint16_t{5}}) {
+                for (int i = 0; i < kActive && all_ok; ++i) {
+                    for (int j = 0; j < kActive; ++j) {
+                        uint16_t err_fast = 0x1234u;
+                        uint16_t err_ref  = 0x1234u;
+                        uint64_t lb_rej   = 0;
+                        const uint16_t r_fast = mac_sector_hop_bfs_core(
+                            env, stars[static_cast<size_t>(i)].bytes, stars[static_cast<size_t>(j)].bytes,
+                            &err_fast, 1u, 10u, max_j, allow_unassigned,
+                            nullptr, nullptr, &lb_rej, nullptr, nullptr);
+                        const uint16_t r_ref = vanilla_sector_astar_ref(
+                            slots, kMaxId, &null_star,
+                            stars[static_cast<size_t>(i)].bytes, stars[static_cast<size_t>(j)].bytes,
+                            &err_ref, 1u, 10u, max_j, allow_unassigned);
+                        ++total_checks;
+                        if (synced) synced_lb_rejects += lb_rej;
+                        else unsynced_lb_rejects += lb_rej;
+                        if (r_fast != r_ref || err_fast != err_ref) {
+                            all_ok = false;
+                            std::fprintf(stderr,
+                                         "  D1 mismatch synced=%d i=%d j=%d max_j=%u allow=%d: fast=(%u,0x%x) ref=(%u,0x%x)\n",
+                                         synced ? 1 : 0, i, j, max_j, allow_unassigned ? 1 : 0,
+                                         r_fast, err_fast, r_ref, err_ref);
+                            break;
+                        }
                     }
                 }
             }
         }
     }
-    CHECK(all_ok && total_checks == 12800u,
-          "All 12,800 sparse-pool SectorHopBFS (Strict & AllowUnassigned) pairs match A* reference 100%");
+    CHECK(all_ok && total_checks == 25600u && unsynced_lb_rejects == 0u && synced_lb_rejects > 0u,
+          "All 25,600 sparse-pool SectorHopBFS (unsynced & synced, Strict & AllowUnassigned) pairs match A* reference 100%");
 }
 
 // ============================================================================
@@ -1496,6 +1509,558 @@ void test_phase2d_mac_sdk_sparse_pools_and_hoisted_bfs() {
 #endif
 }
 
+// ============================================================================
+// Test 8: Phase 2D Attribution D1 Weighted-Graph Counterexamples (mega_5000star_2300.sav),
+//         Hop-Matrix Sync Guards, Search-Limit Exhaustion & Mismatch Diagnostics
+// ============================================================================
+std::vector<std::string> g_d1_diag_logs;
+bool                     g_d1_force_mock_van_mismatch = false;
+
+void mock_d1_diag_log_fn(const char* fmt, ...) {
+    char buf[1024]{};
+    va_list ap;
+    va_start(ap, fmt);
+    std::vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    g_d1_diag_logs.emplace_back(buf);
+}
+
+const std::vector<MockPoolSlot>* g_d1_van_slots    = nullptr;
+int32_t                          g_d1_van_max_id   = 0;
+const MockGalObj*                g_d1_van_null_gal = nullptr;
+
+template <bool AllowUnassigned>
+uint16_t mock_d1_orig_trampoline(
+    void*           src,
+    void*           dst,
+    uint16_t*       out_err,
+    const uint32_t* p_country_id,
+    void* const*    pp_sector,
+    const uint16_t* p_max_jumps)
+{
+    if (g_d1_force_mock_van_mismatch) {
+        *out_err = 0x7777u;
+        return 99u;
+    }
+    const void* sector_obj = *pp_sector;
+    const uint32_t allowed_sec = sector_obj
+        ? *reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(sector_obj) + 0x08u)
+        : 0xFFFFFFFFu;
+    return vanilla_sector_astar_ref(
+        *g_d1_van_slots, g_d1_van_max_id, g_d1_van_null_gal,
+        src, dst, out_err, *p_country_id, allowed_sec, *p_max_jumps, AllowUnassigned);
+}
+
+bool mock_d1_only_install_detour(const char*, uintptr_t target_addr, const uint8_t[12],
+                                 void* detour_fn, void** out_orig) {
+    const uintptr_t rva = target_addr - g_mock_exe_base;
+    if (rva == 0x00c4a104u) {
+        *out_orig = reinterpret_cast<void*>(&mock_d1_orig_trampoline<false>);
+    } else if (rva == 0x00c4a858u) {
+        *out_orig = reinterpret_cast<void*>(&mock_d1_orig_trampoline<true>);
+    } else {
+        *out_orig = nullptr;
+    }
+    g_mock_hooks.push_back({rva, detour_fn});
+    return true;
+}
+
+void test_d1_weighted_hop_matrix_counterexamples_and_sync_guards() {
+    std::printf("[Test 8] Phase 2D D1 weighted-graph counterexamples (Sector 1 & 11), sync guards & diagnostics...\n");
+
+    // Sparse 5,000-slot pool (max_id = 4999, num_sys = 5000) placing the exact star IDs from
+    // mega_5000star_2300.sav at their real 24-bit pool indices:
+    //   - Sector 1 (country 1, sector 1):
+    //       5-hop in-sector BFS path: 3829 -(9)-> 3193 -(11)-> 4513 -(17)-> 1694 -(15)-> 3685 -(15)-> 3849 (len 67)
+    //       6-hop global min-length : 3829 -(9)-> 3193 -(7)-> 4183 -(9)-> 3448 -(11)-> 1694 -(15)-> 3685 -(15)-> 3849 (len 66)
+    //   - Sector 11 (country 2, sector 11):
+    //       4-hop in-sector BFS path: 183 -(21)-> 4592 -(22)-> 4250 -(18)-> 3878 -(17)-> 4091 (len 78)
+    //       6-hop global min-length : 183 -(12)-> 73 -(13)-> 2812 -(12)-> 4118 -(16)-> 3753 -(8)-> 3449[sec=99] -(6)-> 4091 (len 67)
+    //   - Disconnected island (country 1, sector 1):
+    //       4700 -(10)-> 4701 (disconnected from 3829; 4702 initially isolated, later linked mid-tick!)
+    //   - 6-hop-only in-sector chain (country 3, sector 33):
+    //       4900 -(5)-> 4901 -(5)-> 4902 -(5)-> 4903 -(5)-> 4904 -(5)-> 4905 -(5)-> 4906 (6 hops, max_jumps=4 -> unreachable)
+    constexpr int32_t kMaxId  = 4999;
+    constexpr int32_t kNumSys = kMaxId + 1;
+
+    struct StarSpec {
+        uint32_t pid;
+        uint32_t owner;
+        uint32_t sector;
+    };
+    const StarSpec specs[] = {
+        // Sector 1 counterexample (8 stars)
+        { 3829u, 1u, 1u }, { 3193u, 1u, 1u }, { 4513u, 1u, 1u }, { 1694u, 1u, 1u },
+        { 3685u, 1u, 1u }, { 3849u, 1u, 1u }, { 4183u, 1u, 1u }, { 3448u, 1u, 1u },
+        // Sector 11 counterexample (10 stars; 3449 belongs to another sector 99)
+        {  183u, 2u, 11u }, { 4592u, 2u, 11u }, { 4250u, 2u, 11u }, { 3878u, 2u, 11u },
+        { 4091u, 2u, 11u }, {   73u, 2u, 11u }, { 2812u, 2u, 11u }, { 4118u, 2u, 11u },
+        { 3753u, 2u, 11u }, { 3449u, 2u, 99u },
+        // Truly disconnected component & mid-tick live hyperlane addition target
+        { 4700u, 1u, 1u }, { 4701u, 1u, 1u }, { 4702u, 1u, 1u },
+        // 6-hop-only connected in-sector chain (exceeds max_jumps = 4 -> depth limit 5)
+        { 4900u, 3u, 33u }, { 4901u, 3u, 33u }, { 4902u, 3u, 33u }, { 4903u, 3u, 33u },
+        { 4904u, 3u, 33u }, { 4905u, 3u, 33u }, { 4906u, 3u, 33u },
+    };
+    constexpr size_t kNumActive = sizeof(specs) / sizeof(specs[0]);
+
+    std::vector<int> pid_to_local(static_cast<size_t>(kNumSys), -1);
+    for (size_t i = 0; i < kNumActive; ++i) {
+        pid_to_local[specs[i].pid] = static_cast<int>(i);
+    }
+
+    struct WeightedEdge {
+        int      to_local;
+        uint32_t to_pid;
+        int64_t  weight;
+    };
+    std::vector<std::vector<WeightedEdge>>   wadj(kNumActive);
+    std::vector<std::vector<MockHyperlane>>  hl_adj(kNumActive);
+
+    auto make_handle = [](uint32_t pid) noexcept -> uint32_t {
+        return (0x01u << 24) | pid;
+    };
+
+    auto add_weighted_undirected = [&](uint32_t pid_a, uint32_t pid_b, int64_t w) {
+        const int la = pid_to_local[pid_a];
+        const int lb = pid_to_local[pid_b];
+        wadj[static_cast<size_t>(la)].push_back({lb, pid_b, w});
+        wadj[static_cast<size_t>(lb)].push_back({la, pid_a, w});
+        hl_adj[static_cast<size_t>(la)].push_back({0, make_handle(pid_b), {}});
+        hl_adj[static_cast<size_t>(lb)].push_back({0, make_handle(pid_a), {}});
+    };
+
+    // Exact Sector 1 weighted hyperlanes from mega_5000star_2300.sav
+    add_weighted_undirected(3829u, 3193u,  9);
+    add_weighted_undirected(3193u, 4513u, 11);
+    add_weighted_undirected(4513u, 1694u, 17);
+    add_weighted_undirected(1694u, 3685u, 15);
+    add_weighted_undirected(3685u, 3849u, 15);
+    add_weighted_undirected(3193u, 4183u,  7);
+    add_weighted_undirected(4183u, 3448u,  9);
+    add_weighted_undirected(3448u, 1694u, 11);
+
+    // Exact Sector 11 weighted hyperlanes from mega_5000star_2300.sav
+    add_weighted_undirected( 183u, 4592u, 21);
+    add_weighted_undirected(4592u, 4250u, 22);
+    add_weighted_undirected(4250u, 3878u, 18);
+    add_weighted_undirected(3878u, 4091u, 17);
+    add_weighted_undirected( 183u,   73u, 12);
+    add_weighted_undirected(  73u, 2812u, 13);
+    add_weighted_undirected(2812u, 4118u, 12);
+    add_weighted_undirected(4118u, 3753u, 16);
+    add_weighted_undirected(3753u, 3449u,  8);
+    add_weighted_undirected(3449u, 4091u,  6);
+
+    // Disconnected component (4700 <-> 4701); 4702 has no hyperlanes when m_HopMatrix is built
+    add_weighted_undirected(4700u, 4701u, 10);
+
+    // 6-hop-only connected in-sector chain (4900..4906)
+    for (uint32_t p = 4900u; p < 4906u; ++p) {
+        add_weighted_undirected(p, p + 1u, 5);
+    }
+
+    std::vector<MockGalObj>   stars(kNumActive);
+    MockGalObj                null_star{};
+    null_star.init(nullptr, 0x00FFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, nullptr, 0);
+    std::vector<MockPoolSlot> slots(static_cast<size_t>(kNumSys));
+
+    auto refresh_star_ptrs = [&]() {
+        for (size_t i = 0; i < kNumActive; ++i) {
+            stars[i].init(
+                nullptr,
+                make_handle(specs[i].pid),
+                specs[i].owner,
+                specs[i].sector,
+                hl_adj[i].empty() ? nullptr : hl_adj[i].data(),
+                static_cast<int32_t>(hl_adj[i].size()));
+            slots[specs[i].pid].ptr = stars[i].bytes;
+        }
+    };
+    refresh_star_ptrs();
+
+    // Build triangular hop_row_offsets & populate hop_values via weighted minimum-distance Dijkstra
+    // (tie-breaking equal shortest total lengths by fewer hops, matching opt_mac_distmatrix.cpp:943!)
+    std::vector<uint32_t> row_off(static_cast<size_t>(kNumSys - 1), 0u);
+    uint32_t total_pairs = 0u;
+    for (int32_t u = 0; u < kNumSys - 1; ++u) {
+        row_off[static_cast<size_t>(u)] = total_pairs;
+        total_pairs += static_cast<uint32_t>(kNumSys - 1 - u);
+    }
+    std::vector<uint16_t> hop_vals(total_pairs, kMacUnreachableHops);
+
+    auto hop_entry_ref = [&](uint32_t a, uint32_t b) -> uint16_t& {
+        const uint32_t lo = std::min(a, b);
+        const uint32_t hi = std::max(a, b);
+        return hop_vals[row_off[lo] + (hi - lo - 1u)];
+    };
+
+    for (size_t src_i = 0; src_i < kNumActive; ++src_i) {
+        constexpr int64_t kInfDist = (std::numeric_limits<int64_t>::max)() / 4;
+        std::vector<int64_t>  best_dist(kNumActive, kInfDist);
+        std::vector<uint16_t> best_hops(kNumActive, kMacUnreachableHops);
+        using QNode = std::tuple<int64_t, uint16_t, int>;
+        std::priority_queue<QNode, std::vector<QNode>, std::greater<QNode>> pq;
+
+        best_dist[src_i] = 0;
+        best_hops[src_i] = 0u;
+        pq.emplace(0, uint16_t{0}, static_cast<int>(src_i));
+
+        while (!pq.empty()) {
+            const auto [d, h, u] = pq.top();
+            pq.pop();
+            if (d > best_dist[static_cast<size_t>(u)] ||
+                (d == best_dist[static_cast<size_t>(u)] && h > best_hops[static_cast<size_t>(u)])) {
+                continue;
+            }
+            for (const auto& e : wadj[static_cast<size_t>(u)]) {
+                const int64_t  nd = d + e.weight;
+                const uint16_t nh = static_cast<uint16_t>(h + 1u);
+                const size_t   vi = static_cast<size_t>(e.to_local);
+                if (nd < best_dist[vi] || (nd == best_dist[vi] && nh < best_hops[vi])) {
+                    best_dist[vi] = nd;
+                    best_hops[vi] = nh;
+                    pq.emplace(nd, nh, e.to_local);
+                }
+            }
+        }
+
+        for (size_t dst_i = src_i + 1u; dst_i < kNumActive; ++dst_i) {
+            if (best_hops[dst_i] != kMacUnreachableHops) {
+                hop_entry_ref(specs[src_i].pid, specs[dst_i].pid) = best_hops[dst_i];
+            }
+        }
+    }
+
+    // Verify weighted Dijkstra produced the exact 6-hop global shortest-distance entries that previously
+    // triggered the inadmissible `lb > max_jumps + 1` (6 > 5) early-reject bug!
+    CHECK(hop_entry_ref(3829u, 3849u) == 6u,
+          "Weighted Dijkstra hop_values[3829, 3849] == 6 (6-hop length 66 < 5-hop in-sector length 67)");
+    CHECK(hop_entry_ref(183u, 4091u) == 6u,
+          "Weighted Dijkstra hop_values[183, 4091] == 6 (6-hop length 67 < 4-hop in-sector length 78)");
+    CHECK(hop_entry_ref(3829u, 4700u) == kMacUnreachableHops &&
+          hop_entry_ref(4700u, 4702u) == kMacUnreachableHops,
+          "Weighted Dijkstra leaves disconnected components at 0xFFFF");
+    CHECK(hop_entry_ref(4900u, 4906u) == 6u,
+          "Weighted Dijkstra hop_values[4900, 4906] == 6 on 6-hop chain");
+
+    uint8_t pool_hdr[0x40]{};
+    *reinterpret_cast<MockPoolSlot**>(pool_hdr + MacRefDbHdr::kSlotsOffset.bytes())  = slots.data();
+    *reinterpret_cast<uint32_t*>(pool_hdr + MacRefDbHdr::kCapacityOffset.bytes())    = static_cast<uint32_t>(kNumSys);
+    *reinterpret_cast<int32_t*>(pool_hdr + MacRefDbHdr::kMaxIdOffset.bytes())        = kMaxId;
+
+    auto star_ptr = [&](uint32_t pid) -> uint8_t* {
+        return stars[static_cast<size_t>(pid_to_local[pid])].bytes;
+    };
+
+    MacSectorBfsEnv env{};
+    env.gal_pool             = pool_hdr;
+    env.null_gal             = null_star.bytes;
+    env.hop_values           = hop_vals.data();
+    env.hop_row_offsets      = row_off.data();
+    env.hop_row_offsets_size = kNumSys - 1;
+
+    // 8A. Sector 1 counterexample (3829 -> 3193 -> 4513 -> 1694 -> 3685 -> 3849):
+    //     max_jumps = 4, hop_values == 6 -> MUST return 5, leave *out_err untouched, exit_branch == kBfsFound!
+    for (bool synced : {true, false}) {
+        for (bool allow_unassigned : {false, true}) {
+            env.hop_matrix_synced = synced;
+            uint16_t err_fast = 0xBEEFu;
+            uint16_t err_van  = 0xBEEFu;
+            uint64_t s_lb = 0, s_bfs = 0;
+            MacD1ExitBranch branch = MacD1ExitBranch::kInvalidOrOutOfRange;
+            uint16_t hop_tv = 0u;
+
+            const uint16_t res_fast = mac_sector_hop_bfs_core(
+                env, star_ptr(3829u), star_ptr(3849u), &err_fast,
+                1u, 1u, 4u, allow_unassigned,
+                nullptr, nullptr, &s_lb, &s_bfs, nullptr, &branch, &hop_tv);
+            const uint16_t res_van = vanilla_sector_astar_ref(
+                slots, kMaxId, &null_star, star_ptr(3829u), star_ptr(3849u),
+                &err_van, 1u, 1u, 4u, allow_unassigned);
+
+            CHECK(res_fast == 5u && res_van == 5u &&
+                  err_fast == 0xBEEFu && err_van == 0xBEEFu &&
+                  branch == MacD1ExitBranch::kBfsFound &&
+                  hop_tv == 6u && s_lb == 0u && s_bfs == 1u,
+                  "Sector 1 (3829->3849, max_jumps=4, hop_table=6) returns 5 hops with untouched out_err & kBfsFound");
+        }
+    }
+
+    // 8B. Sector 11 counterexample (183 -> 4592 -> 4250 -> 3878 -> 4091):
+    //     max_jumps = 4, hop_values == 6 -> MUST return 4, leave *out_err untouched, exit_branch == kBfsFound!
+    for (bool synced : {true, false}) {
+        for (bool allow_unassigned : {false, true}) {
+            env.hop_matrix_synced = synced;
+            uint16_t err_fast = 0xCAFEu;
+            uint16_t err_van  = 0xCAFEu;
+            uint64_t s_lb = 0, s_bfs = 0;
+            MacD1ExitBranch branch = MacD1ExitBranch::kInvalidOrOutOfRange;
+            uint16_t hop_tv = 0u;
+
+            const uint16_t res_fast = mac_sector_hop_bfs_core(
+                env, star_ptr(183u), star_ptr(4091u), &err_fast,
+                2u, 11u, 4u, allow_unassigned,
+                nullptr, nullptr, &s_lb, &s_bfs, nullptr, &branch, &hop_tv);
+            const uint16_t res_van = vanilla_sector_astar_ref(
+                slots, kMaxId, &null_star, star_ptr(183u), star_ptr(4091u),
+                &err_van, 2u, 11u, 4u, allow_unassigned);
+
+            CHECK(res_fast == 4u && res_van == 4u &&
+                  err_fast == 0xCAFEu && err_van == 0xCAFEu &&
+                  branch == MacD1ExitBranch::kBfsFound &&
+                  hop_tv == 6u && s_lb == 0u && s_bfs == 1u,
+                  "Sector 11 (183->4091, max_jumps=4, hop_table=6) returns 4 hops with untouched out_err & kBfsFound");
+        }
+    }
+
+    // 8C. Truly disconnected component (3829 vs 4700, hop_values == 0xFFFF):
+    //     - When hop_matrix_synced == true && hop_dim == num_sys -> O(1) kHopMatrixUnreachable!
+    //     - When hop_matrix_synced == false -> runs bounded BFS on live graph -> kBfsExhausted!
+    {
+        env.hop_matrix_synced = true;
+        uint16_t err_sync = 0x1111u;
+        uint64_t s_lb = 0, s_bfs = 0;
+        MacD1ExitBranch branch = MacD1ExitBranch::kInvalidOrOutOfRange;
+        uint16_t hop_tv = 0u;
+        const uint16_t res_sync = mac_sector_hop_bfs_core(
+            env, star_ptr(3829u), star_ptr(4700u), &err_sync,
+            1u, 1u, 4u, false,
+            nullptr, nullptr, &s_lb, &s_bfs, nullptr, &branch, &hop_tv);
+        CHECK(res_sync == kMacUnreachableHops && err_sync == kMacUnreachableHops &&
+              branch == MacD1ExitBranch::kHopMatrixUnreachable &&
+              hop_tv == kMacUnreachableHops && s_lb == 1u && s_bfs == 0u,
+              "Synced truly disconnected pair (3829, 4700) early-rejects via kHopMatrixUnreachable");
+
+        env.hop_matrix_synced = false;
+        uint16_t err_unsync = 0x1111u;
+        s_lb = 0;
+        s_bfs = 0;
+        branch = MacD1ExitBranch::kInvalidOrOutOfRange;
+        hop_tv = 0u;
+        const uint16_t res_unsync = mac_sector_hop_bfs_core(
+            env, star_ptr(3829u), star_ptr(4700u), &err_unsync,
+            1u, 1u, 4u, false,
+            nullptr, nullptr, &s_lb, &s_bfs, nullptr, &branch, &hop_tv);
+        CHECK(res_unsync == kMacUnreachableHops && err_unsync == kMacUnreachableHops &&
+              branch == MacD1ExitBranch::kBfsExhausted &&
+              hop_tv == kMacUnreachableHops && s_lb == 0u && s_bfs == 1u,
+              "Unsynced truly disconnected pair (3829, 4700) verifies disconnection via live BFS (kBfsExhausted)");
+    }
+
+    // 8D. Exceeding search limit (max_jumps = 4 on connected 6-hop in-sector path 4900 -> ... -> 4906):
+    //     Max reachable depth is max_jumps + 1 = 5 -> returns 0xFFFF, *out_err = 0xFFFF, kBfsExhausted;
+    //     increasing max_jumps to 5 reaches 4906 in 6 hops!
+    {
+        for (bool synced : {true, false}) {
+            env.hop_matrix_synced = synced;
+            uint16_t err_lim = 0x2222u;
+            uint16_t err_van = 0x2222u;
+            uint64_t s_lb = 0, s_bfs = 0;
+            MacD1ExitBranch branch = MacD1ExitBranch::kInvalidOrOutOfRange;
+            uint16_t hop_tv = 0u;
+
+            const uint16_t res_lim = mac_sector_hop_bfs_core(
+                env, star_ptr(4900u), star_ptr(4906u), &err_lim,
+                3u, 33u, 4u, false,
+                nullptr, nullptr, &s_lb, &s_bfs, nullptr, &branch, &hop_tv);
+            const uint16_t res_van = vanilla_sector_astar_ref(
+                slots, kMaxId, &null_star, star_ptr(4900u), star_ptr(4906u),
+                &err_van, 3u, 33u, 4u, false);
+
+            CHECK(res_lim == kMacUnreachableHops && res_van == kMacUnreachableHops &&
+                  err_lim == kMacUnreachableHops && err_van == kMacUnreachableHops &&
+                  branch == MacD1ExitBranch::kBfsExhausted &&
+                  hop_tv == 6u && s_lb == 0u && s_bfs == 1u,
+                  "6-hop connected in-sector chain with max_jumps=4 exhausts BFS cleanly (kBfsExhausted)");
+        }
+
+        env.hop_matrix_synced = true;
+        uint16_t err_ok = 0x2222u;
+        MacD1ExitBranch branch_ok = MacD1ExitBranch::kInvalidOrOutOfRange;
+        const uint16_t res_ok = mac_sector_hop_bfs_core(
+            env, star_ptr(4900u), star_ptr(4906u), &err_ok,
+            3u, 33u, 5u, false,
+            nullptr, nullptr, nullptr, nullptr, nullptr, &branch_ok, nullptr);
+        CHECK(res_ok == 6u && err_ok == 0x2222u && branch_ok == MacD1ExitBranch::kBfsFound,
+              "6-hop connected in-sector chain with max_jumps=5 succeeds in 6 hops (kBfsFound)");
+    }
+
+    // 8E. Stale hop_values == 0xFFFF after mid-tick live hyperlane addition (4701 <-> 4702):
+    //     When hop_matrix_synced == false (dirty bit 0 set on 0x035afe98) OR hop_dim != num_sys,
+    //     BFS MUST NOT trust stale 0xFFFF and MUST find the live 2-hop path 4700 -> 4701 -> 4702!
+    {
+        const int l_4701 = pid_to_local[4701u];
+        const int l_4702 = pid_to_local[4702u];
+        hl_adj[static_cast<size_t>(l_4701)].push_back({0, make_handle(4702u), {}});
+        hl_adj[static_cast<size_t>(l_4702)].push_back({0, make_handle(4701u), {}});
+        refresh_star_ptrs();
+        CHECK(hop_entry_ref(4700u, 4702u) == kMacUnreachableHops,
+              "Stale hop_values[4700, 4702] remains 0xFFFF before distance-cache flush");
+
+        // Subcase 1: hop_matrix_synced == false (g_GalacticDistanceCacheState == 3u dirty)
+        env.hop_matrix_synced = false;
+        uint16_t err_dirty = 0x3333u;
+        MacD1ExitBranch branch_dirty = MacD1ExitBranch::kInvalidOrOutOfRange;
+        uint16_t hop_tv_dirty = 0u;
+        const uint16_t res_dirty = mac_sector_hop_bfs_core(
+            env, star_ptr(4700u), star_ptr(4702u), &err_dirty,
+            1u, 1u, 4u, false,
+            nullptr, nullptr, nullptr, nullptr, nullptr, &branch_dirty, &hop_tv_dirty);
+        CHECK(res_dirty == 2u && err_dirty == 0x3333u &&
+              branch_dirty == MacD1ExitBranch::kBfsFound && hop_tv_dirty == kMacUnreachableHops,
+              "Mid-tick live hyperlane (4700->4701->4702) found in 2 hops despite stale hop_values==0xFFFF when unsynced");
+
+        // Subcase 2: hop_dim != num_sys defense-in-depth guard even if caller passed hop_matrix_synced = true
+        MacSectorBfsEnv dim_lag_env = env;
+        dim_lag_env.hop_matrix_synced    = true;
+        dim_lag_env.hop_row_offsets_size = kNumSys - 2; // hop_dim = 4999 != num_sys (5000)
+        uint16_t err_dim = 0x4444u;
+        MacD1ExitBranch branch_dim = MacD1ExitBranch::kInvalidOrOutOfRange;
+        const uint16_t res_dim = mac_sector_hop_bfs_core(
+            dim_lag_env, star_ptr(4700u), star_ptr(4702u), &err_dim,
+            1u, 1u, 4u, false,
+            nullptr, nullptr, nullptr, nullptr, nullptr, &branch_dim, nullptr);
+        CHECK(res_dim == 2u && err_dim == 0x4444u && branch_dim == MacD1ExitBranch::kBfsFound,
+              "Dimension-lagged hop_matrix (hop_dim != num_sys) refuses stale 0xFFFF sentinel and finds live 2-hop path");
+    }
+
+    // 8F. Remaining MacD1ExitBranch classifications (kSelfHit, kDstPredReject, kInvalidOrOutOfRange)
+    //     plus end-to-end hk_sector_hop_bfs detour verification (kGlobalHopCacheState 2u vs 3u + mismatch log tuple)
+    {
+        MacD1ExitBranch b_self = MacD1ExitBranch::kInvalidOrOutOfRange;
+        uint16_t err_self = 0x5555u;
+        CHECK(mac_sector_hop_bfs_core(env, star_ptr(3829u), star_ptr(3829u), &err_self,
+                                      1u, 1u, 4u, false,
+                                      nullptr, nullptr, nullptr, nullptr, nullptr, &b_self, nullptr) == 0u &&
+              err_self == 0x5555u && b_self == MacD1ExitBranch::kSelfHit,
+              "Self-query sets MacD1ExitBranch::kSelfHit and leaves *out_err untouched");
+
+        MacD1ExitBranch b_pred = MacD1ExitBranch::kInvalidOrOutOfRange;
+        uint16_t err_pred = 0x5555u;
+        uint16_t hop_pred = 0u;
+        CHECK(mac_sector_hop_bfs_core(env, star_ptr(183u), star_ptr(3449u), &err_pred,
+                                      2u, 11u, 4u, false,
+                                      nullptr, nullptr, nullptr, nullptr, nullptr, &b_pred, &hop_pred) == kMacUnreachableHops &&
+              err_pred == kMacUnreachableHops && b_pred == MacD1ExitBranch::kDstPredReject && hop_pred == 5u,
+              "Wrong-sector destination sets MacD1ExitBranch::kDstPredReject and reports hop_table_val");
+
+        MacD1ExitBranch b_inv = MacD1ExitBranch::kBfsFound;
+        uint16_t err_inv = 0u;
+        CHECK(mac_sector_hop_bfs_core(env, nullptr, star_ptr(3829u), &err_inv,
+                                      1u, 1u, 4u, false,
+                                      nullptr, nullptr, nullptr, nullptr, nullptr, &b_inv, nullptr) == kMacUnreachableHops &&
+              err_inv == kMacUnreachableHops && b_inv == MacD1ExitBranch::kInvalidOrOutOfRange,
+              "Null source sets MacD1ExitBranch::kInvalidOrOutOfRange");
+
+        // Exercise actual D1a (Strict) & D1b (Allow) detours against mock image globals + MTS_DAILY_VERIFY=1
+        constexpr size_t kImgSz = 0x03640000u;
+        std::vector<uint8_t> mock_img(kImgSz, 0u);
+        g_mock_image    = mock_img.data();
+        g_mock_exe_base = reinterpret_cast<uintptr_t>(g_mock_image);
+        g_mock_hooks.clear();
+        g_d1_diag_logs.clear();
+        g_d1_van_slots    = &slots;
+        g_d1_van_max_id   = kMaxId;
+        g_d1_van_null_gal = &null_star;
+        g_d1_force_mock_van_mismatch = false;
+
+        *reinterpret_cast<uint8_t**>(g_mock_image + mac_dm_off::kGalObjPoolPtr)            = pool_hdr;
+        *reinterpret_cast<void**>(g_mock_image + mac_dm_off::kNullGalObjPtr)               = null_star.bytes;
+        *reinterpret_cast<const uint16_t**>(g_mock_image + mac_dm_off::kGlobalHopValuesPtr) = hop_vals.data();
+        *reinterpret_cast<const uint32_t**>(g_mock_image + mac_dm_off::kGlobalHopRowOffPtr) = row_off.data();
+        *reinterpret_cast<int32_t*>(g_mock_image + mac_dm_off::kGlobalHopRowOffSize)       = kNumSys - 1;
+        *reinterpret_cast<uint32_t*>(g_mock_image + mac_dm_off::kGlobalHopCacheState)      = kMacHopCacheCleanState; // 2u
+
+        setenv("MTS_OPT_DAILY_MICRO", "1", 1);
+        setenv("MTS_DAILY_VERIFY", "1", 1);
+
+        MacContext ctx{};
+        ctx.exe_base       = g_mock_exe_base;
+        ctx.topo           = { 10u, 8u, 2u, 24ULL * 1024ULL * 1024ULL, 24000000ULL };
+        ctx.log_fn         = &mock_d1_diag_log_fn;
+        ctx.install_detour = &mock_d1_only_install_detour;
+        ctx.apply_patch    = nullptr;
+
+        const MacModuleStatus st = init_opt_mac_daily_micro(ctx);
+        CHECK(st.enabled && st.installed && st.hooks_ok == 12u, "Re-initialized opt_mac_daily_micro for D1a/D1b detour test");
+        g_d1_diag_logs.clear(); // clear initialization banner log
+        const MacDailyMicroStats st_base = get_mac_daily_micro_stats();
+
+        using DetourBfsFn = uint16_t (*)(void*, void*, uint16_t*, const uint32_t*, void* const*, const uint16_t*);
+        DetourBfsFn hk_strict = nullptr;
+        DetourBfsFn hk_allow  = nullptr;
+        for (const auto& h : g_mock_hooks) {
+            if (h.rva == 0x00c4a104u) hk_strict = reinterpret_cast<DetourBfsFn>(h.detour_fn);
+            if (h.rva == 0x00c4a858u) hk_allow  = reinterpret_cast<DetourBfsFn>(h.detour_fn);
+        }
+        CHECK(hk_strict != nullptr && hk_allow != nullptr, "Located D1a Strict & D1b Allow detour entrypoints");
+
+        if (hk_strict && hk_allow) {
+            uint8_t sec1_obj[16]{}, sec11_obj[16]{};
+            *reinterpret_cast<uint32_t*>(sec1_obj + 0x08u)  = 1u;
+            *reinterpret_cast<uint32_t*>(sec11_obj + 0x08u) = 11u;
+            void* p_sec1  = sec1_obj;
+            void* p_sec11 = sec11_obj;
+            const uint32_t cid1 = 1u, cid2 = 2u;
+            const uint16_t max_j = 4u;
+
+            // Clean state (2u): Sector 1 & Sector 11 weighted counterexamples + disconnected pair -> 0 verify mismatches!
+            uint16_t err1 = 0x9999u, err11 = 0x8888u, err_disc = 0x6666u;
+            const uint16_t r1    = hk_strict(star_ptr(3829u), star_ptr(3849u), &err1, &cid1, &p_sec1, &max_j);
+            const uint16_t r11   = hk_allow(star_ptr(183u), star_ptr(4091u), &err11, &cid2, &p_sec11, &max_j);
+            const uint16_t rdisc = hk_strict(star_ptr(3829u), star_ptr(4700u), &err_disc, &cid1, &p_sec1, &max_j);
+
+            // Dirty state (3u == initialized | dirty after mid-tick AddHyperlane 4701<->4702): 0 verify mismatches!
+            *reinterpret_cast<uint32_t*>(g_mock_image + mac_dm_off::kGlobalHopCacheState) = 3u;
+            uint16_t err_live = 0x7777u;
+            const uint16_t rlive = hk_strict(star_ptr(4700u), star_ptr(4702u), &err_live, &cid1, &p_sec1, &max_j);
+
+            const MacDailyMicroStats st_clean = get_mac_daily_micro_stats();
+            CHECK(r1 == 5u && err1 == 0x9999u &&
+                  r11 == 4u && err11 == 0x8888u &&
+                  rdisc == kMacUnreachableHops && err_disc == kMacUnreachableHops &&
+                  rlive == 2u && err_live == 0x7777u &&
+                  (st_clean.daily_verify_checks - st_base.daily_verify_checks) == 4u &&
+                  (st_clean.daily_verify_mismatches - st_base.daily_verify_mismatches) == 0u &&
+                  g_d1_diag_logs.empty(),
+                  "Live D1a/D1b detours pass MTS_DAILY_VERIFY=1 with 0 mismatches across Sector 1, Sector 11, synced disconnect & dirty live hyperlane");
+
+            // Force a synthetic trampoline mismatch to verify all 13 structured diagnostic fields are logged!
+            *reinterpret_cast<uint32_t*>(g_mock_image + mac_dm_off::kGlobalHopCacheState) = kMacHopCacheCleanState;
+            g_d1_force_mock_van_mismatch = true;
+            uint16_t err_mm = 0xABCDu;
+            const uint16_t r_mm = hk_strict(star_ptr(3829u), star_ptr(3849u), &err_mm, &cid1, &p_sec1, &max_j);
+            g_d1_force_mock_van_mismatch = false;
+
+            const MacDailyMicroStats st_mm = get_mac_daily_micro_stats();
+            const bool log_ok =
+                (g_d1_diag_logs.size() == 1u) &&
+                (g_d1_diag_logs[0].find("VERIFY MISMATCH D1 Strict:") != std::string::npos) &&
+                (g_d1_diag_logs[0].find("src_idx=3829") != std::string::npos) &&
+                (g_d1_diag_logs[0].find("dst_idx=3849") != std::string::npos) &&
+                (g_d1_diag_logs[0].find("country_id=1") != std::string::npos) &&
+                (g_d1_diag_logs[0].find("allowed_sector_id=1") != std::string::npos) &&
+                (g_d1_diag_logs[0].find("max_jumps=4") != std::string::npos) &&
+                (g_d1_diag_logs[0].find("num_sys=5000") != std::string::npos) &&
+                (g_d1_diag_logs[0].find("hop_dim=5000") != std::string::npos) &&
+                (g_d1_diag_logs[0].find("hop_table_val=6") != std::string::npos) &&
+                (g_d1_diag_logs[0].find("hop_matrix_synced=1") != std::string::npos) &&
+                (g_d1_diag_logs[0].find("exit_branch=BfsFound(4)") != std::string::npos) &&
+                (g_d1_diag_logs[0].find("fast=(5,43981)") != std::string::npos) &&
+                (g_d1_diag_logs[0].find("van=(99,30583)") != std::string::npos);
+            CHECK(r_mm == 99u && err_mm == 0x7777u &&
+                  (st_mm.daily_verify_mismatches - st_clean.daily_verify_mismatches) == 1u && log_ok,
+                  "hk_sector_hop_bfs mismatch logger emits full 13-field D1 diagnostic tuple and returns vanilla fallback");
+        }
+
+        shutdown_opt_mac_daily_micro();
+        unsetenv("MTS_DAILY_VERIFY");
+        g_mock_image    = nullptr;
+        g_mock_exe_base = 0;
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1507,6 +2072,7 @@ int main() {
     test_micro_prng_combat_map_and_stationary_ship();
     test_lifecycle_and_live_arm64_detours();
     test_phase2d_mac_sdk_sparse_pools_and_hoisted_bfs();
+    test_d1_weighted_hop_matrix_counterexamples_and_sync_guards();
 
     std::printf("=== Summary: %d passed, %d failed ===\n", g_passed, g_failed);
     return (g_failed == 0) ? 0 : 1;

@@ -1107,17 +1107,42 @@ uint16_t hk_sector_hop_bfs(
     const uint16_t max_jumps  = *p_max_jumps;
 
     MacSectorBfsEnv env{};
-    env.gal_pool        = gal_pool;
-    env.null_gal        = null_gal;
-    env.hop_values      = *reinterpret_cast<const uint16_t* const*>(g_dm.exe_base + mac_dm_off::kGlobalHopValuesPtr);
-    env.hop_row_offsets = *reinterpret_cast<const uint32_t* const*>(g_dm.exe_base + mac_dm_off::kGlobalHopRowOffPtr);
+    env.gal_pool             = gal_pool;
+    env.null_gal             = null_gal;
+    env.hop_values           = *reinterpret_cast<const uint16_t* const*>(g_dm.exe_base + mac_dm_off::kGlobalHopValuesPtr);
+    env.hop_row_offsets      = *reinterpret_cast<const uint32_t* const*>(g_dm.exe_base + mac_dm_off::kGlobalHopRowOffPtr);
     env.hop_row_offsets_size = *reinterpret_cast<const int32_t*>(g_dm.exe_base + mac_dm_off::kGlobalHopRowOffSize);
+
+    // Audited Mach-O arm64 CGalacticDistanceCache sync state (0x035afe98, 8B before 0x035afea0):
+    //   - 0x1005c3054 (ClearGalacticDistanceCache) writes 0u and zeros all 5 cache array sizes.
+    //   - 0x1005c301c (RebuildGalacticDistanceCache_Force -> 0x1005bc4ac UpdateHyperlaneDistances)
+    //     and 0x1005c307c (FlushDirtyGalacticDistanceCache -> 0x1005bc4ac) size m_HopMatrix to
+    //     (gal_pool->max_id + 1 == num_sys) at 0x1005bc4f4..0x1005bc554, then write 2u (bit 1 =
+    //     initialized, bit 0 = dirty == 0) at 0x1005c3048 / 0x1005c30bc.
+    //   - Every live hyperlane mutator (ClearHyperlanes @ 0x1005caba8, RemoveHyperlane @ 0x1005dac38,
+    //     AddHyperlane @ 0x1005dad24, MutateHyperlane @ 0x1005daee4) and CGameState's hyperlane
+    //     topology hash validator (0x1007bea18, which defers flush when [gamestate + 0x914] & 1)
+    //     immediately ORs bit 0 (`|= 1u` -> 1u/3u). Thus `state == 2u && hop_dim == num_sys`
+    //     holds iff `m_HopMatrix` is initialized, non-dirty, and dimension-matched to `gal_pool`.
+    const uint32_t hop_cache_state =
+        *reinterpret_cast<const uint32_t*>(g_dm.exe_base + mac_dm_off::kGlobalHopCacheState);
+    const uint32_t hop_dim = (env.hop_values && env.hop_row_offsets && env.hop_row_offsets_size > 0)
+        ? static_cast<uint32_t>(env.hop_row_offsets_size + 1)
+        : 0u;
+    env.hop_matrix_synced =
+        (hop_cache_state == kMacHopCacheCleanState) &&
+        (hop_dim == static_cast<uint32_t>(num_sys));
 
     uint64_t s_self = 0, s_pred = 0, s_lb = 0, s_bfs = 0, s_nodes = 0;
     uint16_t out_err_fast = *out_err;
+    MacD1ExitBranch exit_branch = MacD1ExitBranch::kInvalidOrOutOfRange;
+    uint16_t hop_table_val = 0u;
+    const bool track_diag = g_dm.daily_verify && (orig != nullptr);
     const uint16_t fast_res = mac_sector_hop_bfs_core(
         env, src, dst, &out_err_fast, country_id, allowed_sector_id, max_jumps, AllowUnassigned,
-        &s_self, &s_pred, &s_lb, &s_bfs, &s_nodes);
+        &s_self, &s_pred, &s_lb, &s_bfs, &s_nodes,
+        track_diag ? &exit_branch : nullptr,
+        track_diag ? &hop_table_val : nullptr);
 
     ts->sector_self_hits      += s_self;
     ts->sector_pred_rejects   += s_pred;
@@ -1125,16 +1150,37 @@ uint16_t hk_sector_hop_bfs(
     ts->sector_bfs_runs       += s_bfs;
     ts->sector_bfs_nodes      += s_nodes;
 
-    if (g_dm.daily_verify && orig) {
+    if (track_diag) {
         uint16_t out_err_van = *out_err;
         const uint16_t van_res = orig(src, dst, &out_err_van, p_country_id, pp_sector, p_max_jumps);
         g_dm.daily_verify_checks.fetch_add(1u, std::memory_order_relaxed);
         if (fast_res != van_res || out_err_fast != out_err_van) {
             g_dm.daily_verify_mismatches.fetch_add(1u, std::memory_order_relaxed);
             if (g_dm.verify_logs_emitted.fetch_add(1u, std::memory_order_relaxed) < 20u) {
-                dm_logf("[opt_mac_daily_micro] VERIFY MISMATCH D1 %s: fast=(%u,%u) van=(%u,%u)",
+                using MacGalObjLayout = ::mts::sdk::gen::macos_arm64_v462_9281::CGalacticObjectLayout;
+                const uint32_t src_idx =
+                    ::mts::sdk::read_field<MacGalObjLayout::HandleValueType>(src, MacGalObjLayout::kHandleOffset) & 0x00FFFFFFu;
+                const uint32_t dst_idx =
+                    ::mts::sdk::read_field<MacGalObjLayout::HandleValueType>(dst, MacGalObjLayout::kHandleOffset) & 0x00FFFFFFu;
+                dm_logf("[opt_mac_daily_micro] VERIFY MISMATCH D1 %s: src_idx=%u dst_idx=%u country_id=%u "
+                        "allowed_sector_id=%u max_jumps=%u num_sys=%d hop_dim=%u hop_table_val=%u "
+                        "hop_matrix_synced=%u exit_branch=%s(%u) fast=(%u,%u) van=(%u,%u)",
                         AllowUnassigned ? "Allow" : "Strict",
-                        fast_res, out_err_fast, van_res, out_err_van);
+                        static_cast<unsigned>(src_idx),
+                        static_cast<unsigned>(dst_idx),
+                        static_cast<unsigned>(country_id),
+                        static_cast<unsigned>(allowed_sector_id),
+                        static_cast<unsigned>(max_jumps),
+                        num_sys,
+                        static_cast<unsigned>(hop_dim),
+                        static_cast<unsigned>(hop_table_val),
+                        env.hop_matrix_synced ? 1u : 0u,
+                        mac_d1_exit_branch_name(exit_branch),
+                        static_cast<unsigned>(exit_branch),
+                        static_cast<unsigned>(fast_res),
+                        static_cast<unsigned>(out_err_fast),
+                        static_cast<unsigned>(van_res),
+                        static_cast<unsigned>(out_err_van));
             }
             *out_err = out_err_van;
             return van_res;
@@ -1672,9 +1718,14 @@ uint16_t mac_sector_hop_bfs_core(
     uint64_t*              stat_pred_reject,
     uint64_t*              stat_lb_reject,
     uint64_t*              stat_bfs_run,
-    uint64_t*              stat_nodes_vis) noexcept
+    uint64_t*              stat_nodes_vis,
+    MacD1ExitBranch*       out_branch,
+    uint16_t*              out_hop_table_val) noexcept
 {
+    if (out_hop_table_val) *out_hop_table_val = 0u;
+
     if (!env.gal_pool || !src || !dst) {
+        if (out_branch) *out_branch = MacD1ExitBranch::kInvalidOrOutOfRange;
         if (out_err) *out_err = kMacUnreachableHops;
         return kMacUnreachableHops;
     }
@@ -1684,6 +1735,7 @@ uint16_t mac_sector_hop_bfs_core(
     const int32_t max_id  = read_galobj_pool_max_id(gal_pool);
     const int32_t num_sys = max_id + 1;
     if (num_sys <= 0 || num_sys > 32767) {
+        if (out_branch) *out_branch = MacD1ExitBranch::kInvalidOrOutOfRange;
         if (out_err) *out_err = kMacUnreachableHops;
         return kMacUnreachableHops;
     }
@@ -1694,6 +1746,7 @@ uint16_t mac_sector_hop_bfs_core(
     const uint32_t src_handle = *reinterpret_cast<const uint32_t*>(src_b + mac_dm_off::kGalObjHandleOff);
     const uint32_t src_idx    = src_handle & 0x00FFFFFFu;
     if (static_cast<int32_t>(src_idx) >= num_sys) {
+        if (out_branch) *out_branch = MacD1ExitBranch::kInvalidOrOutOfRange;
         if (out_err) *out_err = kMacUnreachableHops;
         return kMacUnreachableHops;
     }
@@ -1701,35 +1754,80 @@ uint16_t mac_sector_hop_bfs_core(
     // Exact match to 0x100c4a450: src == dst returns 0 without modifying *out_err
     if (src == dst) {
         if (stat_self_hit) ++(*stat_self_hit);
+        if (out_branch) *out_branch = MacD1ExitBranch::kSelfHit;
         return 0u;
     }
 
-    // O(1) destination range & owner/sector predicate reject
     const uint32_t dst_handle = *reinterpret_cast<const uint32_t*>(dst_b + mac_dm_off::kGalObjHandleOff);
-    const int16_t  dst_s16    = static_cast<int16_t>(dst_handle & 0xFFFFu);
-    if (dst_s16 < 0 || static_cast<int32_t>(dst_s16) >= num_sys ||
-        !system_passes_sector_pred_arm64(dst_b, country_id, allowed_sector_id, allow_unassigned))
-    {
-        if (stat_pred_reject) ++(*stat_pred_reject);
-        if (out_err) *out_err = kMacUnreachableHops;
-        return kMacUnreachableHops;
-    }
+    const uint32_t dst_idx    = dst_handle & 0x00FFFFFFu;
 
-    // O(1) admissible hop-matrix lower-bound & disconnected-component reject (0x1005bc2e0):
-    // Since sector BFS traverses a subgraph of galaxy hyperlanes, shortest sector path >= galaxy hyperlane hops!
-    const uint32_t dst_idx = dst_handle & 0x00FFFFFFu;
-    if (env.hop_values && env.hop_row_offsets && env.hop_row_offsets_size > 0) {
+    auto read_hop_matrix_entry = [&](uint16_t* out_val) noexcept -> bool {
+        if (!env.hop_values || !env.hop_row_offsets || env.hop_row_offsets_size <= 0) {
+            return false;
+        }
         const uint32_t hop_dim = static_cast<uint32_t>(env.hop_row_offsets_size + 1);
         if (src_idx < hop_dim && dst_idx < hop_dim && src_idx != dst_idx) {
             const uint32_t u    = (src_idx < dst_idx) ? src_idx : dst_idx;
             const uint32_t v    = (src_idx < dst_idx) ? dst_idx : src_idx;
             const uint32_t flat = env.hop_row_offsets[u] + (v - u - 1u);
-            const uint16_t lb   = env.hop_values[flat];
-            // Vanilla expands edges only while cur_g <= max_jumps, so max reachable depth is max_jumps + 1
-            if (lb == kMacUnreachableHops || static_cast<uint32_t>(lb) > static_cast<uint32_t>(max_jumps) + 1u) {
-                if (stat_lb_reject) ++(*stat_lb_reject);
-                if (out_err) *out_err = kMacUnreachableHops;
-                return kMacUnreachableHops;
+            *out_val            = env.hop_values[flat];
+            return true;
+        }
+        return false;
+    };
+
+    // O(1) destination range & owner/sector predicate reject
+    const int16_t dst_s16     = static_cast<int16_t>(dst_handle & 0xFFFFu);
+    const bool    dst_in_rng  = (dst_s16 >= 0 && static_cast<int32_t>(dst_s16) < num_sys);
+    if (!dst_in_rng ||
+        !system_passes_sector_pred_arm64(dst_b, country_id, allowed_sector_id, allow_unassigned))
+    {
+        if (out_hop_table_val) {
+            uint16_t diag_lb = 0u;
+            if (read_hop_matrix_entry(&diag_lb)) {
+                *out_hop_table_val = diag_lb;
+            }
+        }
+        if (stat_pred_reject) ++(*stat_pred_reject);
+        if (out_branch) {
+            *out_branch = dst_in_rng
+                ? MacD1ExitBranch::kDstPredReject
+                : MacD1ExitBranch::kInvalidOrOutOfRange;
+        }
+        if (out_err) *out_err = kMacUnreachableHops;
+        return kMacUnreachableHops;
+    }
+
+    // O(1) admissible disconnected-component reject via global hyperlane hop matrix (0x1005bc2e0):
+    //   - Vanilla SectorHopBFS (0x100c4a104 / 0x100c4a858) uses `0x1005bc2e0` (`m_HopMatrix` @
+    //     0x035afee8) ONLY as an A* priority-queue heuristic `f = uint16_t(g + h)` (0x100c4a2dc /
+    //     0x100c4a5b4 / 0x100c4a640) and never prunes on `h`!
+    //   - Because `UpdateHyperlaneDistances` (0x1005bc4ac) minimizes total weighted hyperlane
+    //     length and records the hop count of that minimum-length path, a finite `hop_values[u, v]`
+    //     can EXCEED the minimum unweighted in-sector hop count (e.g. a 6-hop path of total length
+    //     66 beats a 5-hop in-sector path of length 67, or a 6-hop path of length 67 beats a 4-hop
+    //     in-sector path of length 78). Finite `hop_values[u, v] > max_jumps + 1` is therefore NOT
+    //     an admissible lower bound for unweighted sector hop count and must NEVER early-reject
+    //     (matching Win64 `opt_daily.cpp`).
+    //   - `hop_values[u, v] == 0xFFFF` (`kMacUnreachableHops`) is an exact disconnected-component
+    //     invariant ONLY when `m_HopMatrix` is synchronized with the live hyperlane graph
+    //     (`env.hop_matrix_synced && hop_dim == static_cast<uint32_t>(num_sys)`).
+    if (env.hop_values && env.hop_row_offsets && env.hop_row_offsets_size > 0) {
+        const uint32_t hop_dim = static_cast<uint32_t>(env.hop_row_offsets_size + 1);
+        const bool can_reject_unreachable =
+            env.hop_matrix_synced && (hop_dim == static_cast<uint32_t>(num_sys));
+        if (can_reject_unreachable || out_hop_table_val != nullptr) {
+            uint16_t lb = 0u;
+            if (read_hop_matrix_entry(&lb)) {
+                if (out_hop_table_val) {
+                    *out_hop_table_val = lb;
+                }
+                if (can_reject_unreachable && lb == kMacUnreachableHops) {
+                    if (stat_lb_reject) ++(*stat_lb_reject);
+                    if (out_branch) *out_branch = MacD1ExitBranch::kHopMatrixUnreachable;
+                    if (out_err) *out_err = kMacUnreachableHops;
+                    return kMacUnreachableHops;
+                }
             }
         }
     }
@@ -1789,6 +1887,7 @@ uint16_t mac_sector_hop_bfs_core(
 
             if (nb_obj == dst) {
                 if (stat_nodes_vis) *stat_nodes_vis += visited_cnt;
+                if (out_branch) *out_branch = MacD1ExitBranch::kBfsFound;
                 return next_g;
             }
 
@@ -1799,6 +1898,7 @@ uint16_t mac_sector_hop_bfs_core(
     }
 
     if (stat_nodes_vis) *stat_nodes_vis += visited_cnt;
+    if (out_branch) *out_branch = MacD1ExitBranch::kBfsExhausted;
     if (out_err) *out_err = kMacUnreachableHops;
     return kMacUnreachableHops;
 }
