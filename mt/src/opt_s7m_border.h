@@ -87,7 +87,6 @@ inline constexpr size_t   kCountryBordersSysCntOff   = 0x3394u;     // int32_t
 inline constexpr size_t   kCountryUsableBpDataOff    = 0x3978u;     // uint32_t*
 inline constexpr size_t   kCountryUsableBpCntOff     = 0x3984u;     // int32_t
 
-inline constexpr size_t   kGalObjHandleOff           = 0x08u;
 inline constexpr size_t   kGalObjHyperDataOff        = 0x650u;
 inline constexpr size_t   kGalObjHyperCntOff         = 0x65cu;
 inline constexpr size_t   kHyperlaneStride           = 0x20u;

@@ -14,12 +14,19 @@
 #include <thread>
 #include <vector>
 
+#include "mts_sdk/country_view.h"
+#include "mts_sdk/galactic_object_view.h"
+#include "win64_v462_9281/layouts.g.h"
+
 namespace mts {
 
 // ============================================================================
 // Verified 12-Byte Function Prologues (Stellaris Corona Borealis v4.6.2 / 9281)
 // ============================================================================
 namespace {
+
+using V462GalObjConstView  = ::mts::sdk::GalacticObjectConstView<::mts::sdk::gen::win64_v462_9281::CGalacticObjectLayout>;
+using V462CountryConstView = ::mts::sdk::CountryConstView<::mts::sdk::gen::win64_v462_9281::CCountryLayout>;
 
 constexpr uint8_t kSigGetBypassDistWeighted[12]  = {0x48,0x89,0x5c,0x24,0x10,0x48,0x89,0x74,0x24,0x18,0x48,0x89};
 constexpr uint8_t kSigGetBypassDistHops[12]      = {0x48,0x89,0x5c,0x24,0x10,0x48,0x89,0x74,0x24,0x18,0x48,0x89};
@@ -1603,7 +1610,7 @@ static inline bool is_valid_gal_obj_ptr(
     if (!gal_pool || !sys_ptr || sys_ptr == null_gal) {
         return false;
     }
-    const uint32_t handle = *reinterpret_cast<const uint32_t*>(sys_ptr + ai_rva::kGalObjHandleOffset);
+    const uint32_t handle = V462GalObjConstView::from_raw(sys_ptr).handle().raw();
     const uint32_t idx    = handle & 0x00FFFFFFu;
     if (idx >= static_cast<uint32_t>(num_nodes)) {
         return false;
@@ -1663,7 +1670,7 @@ static bool extract_stellaris_hyperlane_input(
         if (!sys || sys == null_gal) {
             continue;
         }
-        const uint32_t sys_handle = *reinterpret_cast<const uint32_t*>(sys + ai_rva::kGalObjHandleOffset);
+        const uint32_t sys_handle = V462GalObjConstView::from_raw(sys).handle().raw();
         if ((sys_handle & 0x00FFFFFFu) != static_cast<uint32_t>(u)) {
             continue;
         }
@@ -2050,7 +2057,7 @@ static const CountryBypassSnapshot* get_or_build_country_snapshot(
     const uint8_t*              country,
     bool                        allow_always_flag)
 {
-    const uint32_t cid = *reinterpret_cast<const uint32_t*>(country + ai_rva::kCountryHandleOffset) & 0x00FFFFFFu;
+    const uint32_t cid = V462CountryConstView::from_raw(country).handle().raw() & 0x00FFFFFFu;
     if (cid >= kMaxCountrySlots) {
         return nullptr;
     }
@@ -2300,7 +2307,7 @@ static AiDistResult* handle_bypass_dist_query(
                     g_ai.verify_mismatches.fetch_add(1u, std::memory_order_relaxed);
                     const uint32_t log_id = g_ai.verify_logged.fetch_add(1u, std::memory_order_relaxed);
                     if (log_id < 16u && g_ai.log_fn) {
-                        const uint32_t cid = *reinterpret_cast<const uint32_t*>(country + ai_rva::kCountryHandleOffset) & 0x00FFFFFFu;
+                        const uint32_t cid = V462CountryConstView::from_raw(country).handle().raw() & 0x00FFFFFFu;
                         g_ai.log_fn("OPT_AI VERIFY MISMATCH #%u mode=%u cid=%u src=%d dst=%d k=%u fast=(%lld,%u) van=(%lld,%u)",
                                     log_id + 1u,
                                     static_cast<unsigned>(mode),
@@ -2843,6 +2850,58 @@ void append_opt_ai_json(char* buf, size_t buf_cap, size_t* pos) {
         static_cast<unsigned long long>(s.verify_limit),
         static_cast<unsigned long long>(s.verify_checked),
         static_cast<unsigned long long>(s.verify_mismatches));
+}
+
+void ai_test_configure_bypass_query_env(const AiBypassQueryTestEnv* env) {
+    GalaxyHyperlaneGraph* old_g = g_ai.active_graph.exchange(nullptr, std::memory_order_acq_rel);
+    delete old_g;
+
+    for (uint32_t i = 0u; i < kMaxCountrySlots; ++i) {
+        g_ai.country_slots[i].snap_standard.store(nullptr, std::memory_order_release);
+        g_ai.country_slots[i].snap_always_bp.store(nullptr, std::memory_order_release);
+        g_ai.country_slots[i].tick_gen_std.store(0u, std::memory_order_relaxed);
+        g_ai.country_slots[i].tick_gen_always.store(0u, std::memory_order_relaxed);
+        g_ai.country_slots[i].owned_standard.reset();
+        g_ai.country_slots[i].owned_always_bp.reset();
+    }
+
+    AcquireSRWLockExclusive(&g_ai.shared_snap_lock);
+    g_ai.shared_snap_pool.clear();
+    g_ai.shared_pool_epoch = 0u;
+    ReleaseSRWLockExclusive(&g_ai.shared_snap_lock);
+
+    gc_retired_snapshots_single_threaded();
+
+    g_ai.graph_builds.store(0u, std::memory_order_relaxed);
+    g_ai.graph_build_qpc_total.store(0, std::memory_order_relaxed);
+    g_ai.last_num_nodes.store(0u, std::memory_order_relaxed);
+    g_ai.last_num_global_portals.store(0u, std::memory_order_relaxed);
+    g_ai.country_matrix_builds.store(0u, std::memory_order_relaxed);
+    g_ai.country_snap_dedup_hits.store(0u, std::memory_order_relaxed);
+    g_ai.country_snap_unsupported.store(0u, std::memory_order_relaxed);
+    g_ai.verify_checked.store(0u, std::memory_order_relaxed);
+    g_ai.verify_mismatches.store(0u, std::memory_order_relaxed);
+    g_ai.verify_logged.store(0u, std::memory_order_relaxed);
+
+    if (env) {
+        LARGE_INTEGER freq{};
+        QueryPerformanceFrequency(&freq);
+        g_ai.qpc_freq           = (freq.QuadPart > 0) ? freq.QuadPart : 1;
+        g_ai.exe_base           = env->exe_base;
+        g_ai.orig_dist_weighted = env->orig_dist_weighted;
+        g_ai.verify_limit       = env->verify_limit;
+        g_ai.log_fn             = env->log_fn;
+        g_ai.topology_epoch.fetch_add(1u, std::memory_order_acq_rel);
+    } else {
+        g_ai.exe_base           = 0u;
+        g_ai.orig_dist_weighted = nullptr;
+        g_ai.verify_limit       = 0u;
+        g_ai.log_fn             = nullptr;
+    }
+}
+
+AiDistResult* ai_test_invoke_bypass_dist_weighted(void* country, AiDistResult* out, void* src, void* dst) {
+    return detour_get_bypass_dist_weighted(country, out, src, dst);
 }
 
 } // namespace mts

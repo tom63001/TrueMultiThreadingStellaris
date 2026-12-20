@@ -9,19 +9,27 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdarg>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <thread>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
+#include "mts_sdk/bypass_view.h"
+#include "mts_sdk/galactic_object_view.h"
 #include "win64_v462_9281/layouts.g.h"
 
 namespace {
 
 using V462RefDbHdr = ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseHeaderLayout;
 constexpr size_t kFixtureCountryHandleOff = 0x20u;
+constexpr size_t kFixtureGalObjHandleOff  = 0x08u;
+constexpr size_t kFixtureBypassHandleOff  = 0x08u;
 
 int g_pass = 0;
 int g_fail = 0;
@@ -346,8 +354,8 @@ struct MockBpEnv {
         uint8_t data[0x1600]{};
         void* const* vt() const { return *reinterpret_cast<void* const* const*>(data); }
         void set_vt(void** v) { *reinterpret_cast<void***>(data) = v; }
-        uint32_t handle() const     { return *reinterpret_cast<const uint32_t*>(data + mts::s4_ai_rva::kGalObjHandleOff); }
-        void set_handle(uint32_t h) { *reinterpret_cast<uint32_t*>(data + mts::s4_ai_rva::kGalObjHandleOff) = h; }
+        uint32_t handle() const     { return *reinterpret_cast<const uint32_t*>(data + kFixtureGalObjHandleOff); }
+        void set_handle(uint32_t h) { *reinterpret_cast<uint32_t*>(data + kFixtureGalObjHandleOff) = h; }
         void set_owner(uint32_t h)  { *reinterpret_cast<uint32_t*>(data + mts::s4_ai_rva::kGalObjOwnerCountryOff) = h; }
         void set_ctrl(uint32_t h)   { *reinterpret_cast<uint32_t*>(data + mts::s4_ai_rva::kGalObjCtrlCountryOff) = h; }
     };
@@ -431,7 +439,7 @@ struct MockBpEnv {
     };
     struct alignas(64) BypassObj {
         uint8_t data[0x90]{};
-        void set_handle(uint32_t h)    { *reinterpret_cast<uint32_t*>(data + mts::s4_ai_rva::kBypassHandleOff) = h; }
+        void set_handle(uint32_t h)    { *reinterpret_cast<uint32_t*>(data + kFixtureBypassHandleOff) = h; }
         void set_sys18(uint32_t h)     { *reinterpret_cast<uint32_t*>(data + mts::s4_ai_rva::kBypassSys18Off) = h; }
         void set_type(const void* t)   { *reinterpret_cast<const void**>(data + mts::s4_ai_rva::kBypassTypePtrOff) = t; }
         void set_owner_type(int32_t t) { *reinterpret_cast<int32_t*>(data + mts::s4_ai_rva::kBypassOwnerTypeOff) = t; }
@@ -624,7 +632,7 @@ struct MockBpEnv {
         const uint32_t cap = *reinterpret_cast<const uint32_t*>(gal_pool.data + V462RefDbHdr::kCapacityOffset.bytes());
         if (idx < cap) {
             const auto* obj = reinterpret_cast<const uint8_t*>(gal_pool.slots[static_cast<size_t>(idx) * 2u + 1u]);
-            if (obj && *reinterpret_cast<const uint32_t*>(obj + mts::s4_ai_rva::kGalObjHandleOff) == h) return obj;
+            if (obj && *reinterpret_cast<const uint32_t*>(obj + kFixtureGalObjHandleOff) == h) return obj;
         }
         return null_gal.data;
     }
@@ -689,7 +697,7 @@ struct MockBpEnv {
             const auto* ct = *reinterpret_cast<const uint8_t* const*>(co->data + mts::s4_ai_rva::kCountryTypePtrOff);
             const uint32_t f = ct ? *reinterpret_cast<const uint32_t*>(ct + mts::s4_ai_rva::kCountryTypeFlagsOff) : 0u;
             if (((f >> 21) & 1u) != 0u) {
-                const uint32_t bp_h = *reinterpret_cast<const uint32_t*>(bp->data + mts::s4_ai_rva::kBypassHandleOff);
+                const uint32_t bp_h = *reinterpret_cast<const uint32_t*>(bp->data + kFixtureBypassHandleOff);
                 const uint32_t ec   = *reinterpret_cast<const uint32_t*>(co->data + mts::s4_ai_rva::kCountryExpBpCntOff);
                 const auto* ep      = *reinterpret_cast<const uint32_t* const*>(co->data + mts::s4_ai_rva::kCountryExpBpPtrOff);
                 bool found = false;
@@ -1263,10 +1271,10 @@ void test_phase2d_sparse_pool_resolvers() {
                "Phase 2D-1a: empty CGalacticObject pool reports signed max_id == -1 (num_sys == 0 fallback)");
 
     alignas(16) uint8_t null_gal[32]{}, gal_0[32]{}, gal_77_v1[32]{}, gal_77_v2[32]{};
-    *reinterpret_cast<uint32_t*>(null_gal  + mts::s4_ai_rva::kGalObjHandleOff) = 0xFFFFFFFFu;
-    *reinterpret_cast<uint32_t*>(gal_0     + mts::s4_ai_rva::kGalObjHandleOff) = 0x01000000u;
-    *reinterpret_cast<uint32_t*>(gal_77_v1 + mts::s4_ai_rva::kGalObjHandleOff) = 0x0300004Du; // slot 77, gen 3
-    *reinterpret_cast<uint32_t*>(gal_77_v2 + mts::s4_ai_rva::kGalObjHandleOff) = 0x0400004Du; // slot 77, gen 4
+    *reinterpret_cast<uint32_t*>(null_gal  + kFixtureGalObjHandleOff) = 0xFFFFFFFFu;
+    *reinterpret_cast<uint32_t*>(gal_0     + kFixtureGalObjHandleOff) = 0x01000000u;
+    *reinterpret_cast<uint32_t*>(gal_77_v1 + kFixtureGalObjHandleOff) = 0x0300004Du; // slot 77, gen 3
+    *reinterpret_cast<uint32_t*>(gal_77_v2 + kFixtureGalObjHandleOff) = 0x0400004Du; // slot 77, gen 4
 
     sparse_gal.init(128u, 77); // only 2 active stars, slots 1..76 are nullptr / sentinel holes!
     sparse_gal.put(0u, gal_0);
@@ -1289,9 +1297,9 @@ void test_phase2d_sparse_pool_resolvers() {
 
     // 2. CBypass (+0x08), CCountry (+0x20), CMegastructure (+0x08), and CCosmicStorm (+0x20) sparse & recycling checks
     alignas(16) uint8_t null_bp[32]{}, bp_51_v1[32]{}, bp_51_v2[32]{};
-    *reinterpret_cast<uint32_t*>(null_bp  + mts::s4_ai_rva::kBypassHandleOff) = 0xFFFFFFFFu;
-    *reinterpret_cast<uint32_t*>(bp_51_v1 + mts::s4_ai_rva::kBypassHandleOff) = 0x02000033u;
-    *reinterpret_cast<uint32_t*>(bp_51_v2 + mts::s4_ai_rva::kBypassHandleOff) = 0x09000033u;
+    *reinterpret_cast<uint32_t*>(null_bp  + kFixtureBypassHandleOff) = 0xFFFFFFFFu;
+    *reinterpret_cast<uint32_t*>(bp_51_v1 + kFixtureBypassHandleOff) = 0x02000033u;
+    *reinterpret_cast<uint32_t*>(bp_51_v2 + kFixtureBypassHandleOff) = 0x09000033u;
     sparse_bp.init(64u, 51);
     sparse_bp.put(51u, bp_51_v1);
     check_cond(mts::s4_ai_test_resolve_bypass(sparse_bp.hdr, null_bp, 0x02000033u) == bp_51_v1 &&
@@ -1443,6 +1451,552 @@ void test_phase3d_country_handle_stamps() {
     }
 }
 
+// ============================================================================
+// Test 11: Phase 3E BypassConstView & GalacticObjectConstView (3E-008..015)
+// ============================================================================
+namespace p3e_s4ai {
+
+struct SafePathArr {
+    uint64_t pad0 = 0;
+    void**   data = nullptr; // +0x08
+    int32_t  cap  = 0;       // +0x10
+    int32_t  size = 0;       // +0x14
+    void*    storage[16]{};
+
+    void reset() {
+        data = storage;
+        cap  = 16;
+        size = 0;
+        std::memset(storage, 0, sizeof(storage));
+    }
+};
+static_assert(offsetof(SafePathArr, data) == 0x08u && offsetof(SafePathArr, size) == 0x14u);
+
+struct FleetListNode {
+    uint32_t       sys_h = 0;       // +0x00
+    int32_t        is_bp = 0;       // +0x04
+    FleetListNode* prev  = nullptr; // +0x08
+    FleetListNode* next  = nullptr; // +0x10
+};
+static_assert(offsetof(FleetListNode, sys_h) == 0x00u &&
+              offsetof(FleetListNode, is_bp) == 0x04u &&
+              offsetof(FleetListNode, next)  == 0x10u);
+
+struct FleetList {
+    uint64_t       pad0  = 0;
+    FleetListNode* head  = nullptr; // +0x08
+    FleetListNode* tail  = nullptr; // +0x10
+    int32_t        count = 0;       // +0x18
+    int32_t        pad1c = 0;
+    FleetListNode  storage[8]{};
+
+    void reset() {
+        head  = nullptr;
+        tail  = nullptr;
+        count = 0;
+        std::memset(storage, 0, sizeof(storage));
+    }
+    void push_back(uint32_t h, int32_t bp) {
+        FleetListNode* n = &storage[count];
+        n->sys_h = h;
+        n->is_bp = bp;
+        n->prev  = tail;
+        n->next  = nullptr;
+        if (tail) tail->next = n;
+        else      head = n;
+        tail = n;
+        ++count;
+    }
+    void push_front(uint32_t h, int32_t bp) {
+        FleetListNode* n = &storage[count];
+        n->sys_h = h;
+        n->is_bp = bp;
+        n->prev  = nullptr;
+        n->next  = head;
+        if (head) head->prev = n;
+        else      tail = n;
+        head = n;
+        ++count;
+    }
+};
+static_assert(offsetof(FleetList, head) == 0x08u && offsetof(FleetList, count) == 0x18u);
+
+char        g_last_log[512]{};
+uint8_t     g_verify_oracle_ret = 1u;
+const void* g_allow_only_bp     = nullptr;
+bool        g_allow_all_bps     = true;
+uint32_t    g_expected_src_h    = 0u;
+uint32_t    g_expected_mid_h    = 0u;
+uint32_t    g_expected_dst_h    = 0u;
+int64_t     g_expected_fl_cost  = 0;
+uint32_t    g_orig_safe_calls   = 0u;
+
+void capture_log(const char* fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    std::vsnprintf(g_last_log, sizeof(g_last_log), fmt, ap);
+    va_end(ap);
+}
+
+uint8_t __fastcall mock_verify_bp_oracle(const void*, const void*) {
+    return g_verify_oracle_ret;
+}
+
+uint8_t __fastcall mock_path_bp_can_use(const void* bp, const void*) {
+    if (g_allow_all_bps) return 1u;
+    return (bp == g_allow_only_bp) ? 1u : 0u;
+}
+
+uint8_t __fastcall mock_can_enter(const void*, const void*) { return 1u; }
+int32_t __fastcall mock_safe_pass(const void*, const void*) { return 0; }
+
+int64_t* __fastcall mock_safe_edge_cost(int64_t* out_cost, const void*, const void*, int32_t, const void*) {
+    *out_cost = 150000LL;
+    return out_cost;
+}
+
+void __fastcall mock_ptr_arr_insert(void* arr, int32_t idx, void** val_ptr) {
+    auto* a = static_cast<SafePathArr*>(arr);
+    if (idx >= 0 && idx < a->cap) {
+        a->data[idx] = *val_ptr;
+        a->size = idx + 1;
+    }
+}
+
+int64_t* __fastcall mock_orig_safe_path(int64_t* out_cost, void*, void*, void*, const void*) {
+    ++g_orig_safe_calls;
+    *out_cost = -777777LL;
+    return out_cost;
+}
+
+uint8_t __fastcall mock_fleet_hyper_allow(const void*, const void*, const void*) { return 1u; }
+int32_t __fastcall mock_fleet_pass(const void*, const void*, const void*) { return 0; }
+
+int64_t* __fastcall mock_fleet_edge_cost(int64_t* out_cost, const void*, const void*, int32_t, const void*) {
+    *out_cost = 150000LL;
+    return out_cost;
+}
+
+uint8_t __fastcall mock_hazard_false(const void*, const void*, int32_t) { return 0u; }
+
+int64_t* __fastcall mock_fleet_emit_list(const mts::S4AiPathNode32* dst_node, void*, void* out_list) {
+    auto* list = static_cast<FleetList*>(out_list);
+    list->reset();
+    for (const mts::S4AiPathNode32* cur = dst_node; cur != nullptr; cur = cur->parent) {
+        const uint32_t sh = cur->sys_ptr
+            ? *reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(cur->sys_ptr) + kFixtureGalObjHandleOff)
+            : 0xFFFFFFFFu;
+        list->push_front(sh, cur->is_bypass);
+    }
+    return const_cast<int64_t*>(&dst_node->g_cost);
+}
+
+int64_t* __fastcall mock_orig_fleet_path(
+    int64_t* out_cost, void*, void*, void* out_list, const void*, const void*)
+{
+    auto* list = static_cast<FleetList*>(out_list);
+    list->reset();
+    list->push_back(g_expected_src_h, 0);
+    list->push_back(g_expected_mid_h, 0);
+    list->push_back(g_expected_dst_h, 1);
+    *out_cost = g_expected_fl_cost;
+    return out_cost;
+}
+
+} // namespace p3e_s4ai
+
+void test_phase3e_bypass_and_galobj_handle_views() {
+    std::printf("[Test 11] Phase 3E BypassConstView & GalacticObjectConstView (3E-008..015)...\n");
+
+    using BypassLayout = ::mts::sdk::gen::win64_v462_9281::CBypassLayout;
+    using BypassView   = ::mts::sdk::BypassConstView<BypassLayout>;
+    using BypassRef    = ::mts::sdk::PdxRef<::mts::sdk::CBypass>;
+    using GalObjLayout = ::mts::sdk::gen::win64_v462_9281::CGalacticObjectLayout;
+    using GalObjView   = ::mts::sdk::GalacticObjectConstView<GalObjLayout>;
+    using GalObjRef    = ::mts::sdk::PdxRef<::mts::sdk::CGalacticObject>;
+
+    static_assert(BypassLayout::kHandleCanRead && !BypassLayout::kHandleCanWrite);
+    static_assert(BypassLayout::kHandleOffset.bytes() == 0x08u && BypassLayout::kHandleSize == 4u);
+    static_assert(std::is_same_v<BypassLayout::HandleValueType, uint32_t>);
+    static_assert(std::is_same_v<decltype(std::declval<const BypassView&>().handle()), BypassRef>);
+    static_assert(std::is_trivially_copyable_v<BypassView> && sizeof(BypassView) == sizeof(const void*));
+
+    static_assert(GalObjLayout::kHandleCanRead && !GalObjLayout::kHandleCanWrite);
+    static_assert(GalObjLayout::kHandleOffset.bytes() == 0x08u && GalObjLayout::kHandleSize == 4u);
+    static_assert(std::is_same_v<GalObjLayout::HandleValueType, uint32_t>);
+    static_assert(std::is_same_v<decltype(std::declval<const GalObjView&>().handle()), GalObjRef>);
+    static_assert(std::is_trivially_copyable_v<GalObjView> && sizeof(GalObjView) == sizeof(const void*));
+
+    constexpr BypassView kDefaultNullBp{};
+    constexpr GalObjView kDefaultNullGal{};
+    static_assert(kDefaultNullBp.is_null() && !static_cast<bool>(kDefaultNullBp));
+    static_assert(kDefaultNullGal.is_null() && !static_cast<bool>(kDefaultNullGal));
+    const BypassView raw_null_bp  = BypassView::from_raw(nullptr);
+    const GalObjView raw_null_gal = GalObjView::from_raw(nullptr);
+    check_cond(raw_null_bp.is_null() && !static_cast<bool>(raw_null_bp) &&
+               raw_null_gal.is_null() && !static_cast<bool>(raw_null_gal),
+               "Phase 3E: BypassConstView & GalacticObjectConstView default/nullptr yield null views");
+
+    alignas(16) uint8_t raw_bp[0x20]{}, raw_gal[0x20]{};
+    std::memset(raw_bp, 0xAA, sizeof(raw_bp));
+    std::memset(raw_gal, 0x55, sizeof(raw_gal));
+    *reinterpret_cast<uint32_t*>(raw_bp  + 0x04u) = 0xDEADBEEFu;
+    *reinterpret_cast<uint32_t*>(raw_bp  + 0x0cu) = 0xCAFEBABEu;
+    *reinterpret_cast<uint32_t*>(raw_gal + 0x04u) = 0xFEEDFACEu;
+    *reinterpret_cast<uint32_t*>(raw_gal + 0x0cu) = 0x8BADF00Du;
+
+    const uint32_t kRoundTripHandles[] = { 0x00000000u, 0x02000005u, 0x80000005u, 0xFFFFFFFFu };
+    bool rt_ok = true;
+    for (uint32_t h : kRoundTripHandles) {
+        std::memcpy(raw_bp  + kFixtureBypassHandleOff, &h, sizeof(h));
+        std::memcpy(raw_gal + kFixtureGalObjHandleOff, &h, sizeof(h));
+        const BypassView bv = BypassView::from_raw(raw_bp);
+        const GalObjView gv = GalObjView::from_raw(raw_gal);
+        if (bv.is_null() || !static_cast<bool>(bv) || bv.handle() != BypassRef::from_raw(h) || bv.handle().raw() != h ||
+            gv.is_null() || !static_cast<bool>(gv) || gv.handle() != GalObjRef::from_raw(h) || gv.handle().raw() != h ||
+            *reinterpret_cast<const uint32_t*>(raw_bp  + 0x04u) != 0xDEADBEEFu ||
+            *reinterpret_cast<const uint32_t*>(raw_bp  + 0x0cu) != 0xCAFEBABEu ||
+            *reinterpret_cast<const uint32_t*>(raw_gal + 0x04u) != 0xFEEDFACEu ||
+            *reinterpret_cast<const uint32_t*>(raw_gal + 0x0cu) != 0x8BADF00Du)
+        {
+            rt_ok = false;
+        }
+    }
+    check_cond(rt_ok,
+               "Phase 3E: BypassConstView & GalacticObjectConstView verbatim 32-bit round-trip isolated from +0x04/+0x0c poison");
+
+    // High-VA vtable guarantees non-zero +0x04 neighbor poison on live vtable-bearing CGalacticObject/CBypass fixtures.
+    void* hi_vt_mem = VirtualAlloc(
+        reinterpret_cast<void*>(0x000002DD00000000ULL), 4096u, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    MockBpEnv m{};
+    m.init_all();
+    MockBpEnv::active = &m;
+    void** hi_vt = hi_vt_mem ? static_cast<void**>(hi_vt_mem) : m.vt_valid;
+    if (hi_vt_mem) {
+        std::memcpy(hi_vt, m.vt_valid, sizeof(m.vt_valid));
+    }
+
+    // 1. 3E-008 full 32-bit bypass fingerprint vs 3E-009 verify-log low-24 index masking
+    *reinterpret_cast<void***>(m.bp_wh.data)          = hi_vt;
+    *reinterpret_cast<uint32_t*>(m.bp_wh.data + 0x0cu) = 0xCAFE0044u;
+    *reinterpret_cast<void***>(m.bp_gw.data)          = hi_vt;
+    *reinterpret_cast<uint32_t*>(m.bp_gw.data + 0x0cu) = 0xCAFE0045u;
+    for (uint32_t i = 0u; i < 4u; ++i) {
+        m.sys[i].set_vt(hi_vt);
+        *reinterpret_cast<uint32_t*>(m.sys[i].data + 0x0cu) = 0xCAFE0100u | i;
+    }
+
+    m.bp_wh.set_handle(0x5A000004u);
+    m.exp_buf[0][0] = 0x5A000004u;
+    m.c[0].set_explored(m.exp_buf[0], 1u);
+
+    mts::S4AiBypassCache bp_cache{};
+    const bool bp_heap_ok = bp_cache.init_heap();
+    uint64_t calls = 0u, hits = 0u, cross_hits = 0u, scope_hits = 0u;
+    const auto bp_env = m.make_env(33u, 2u);
+    const uint8_t fp_a = mts::s4_ai_bypass_can_use_eval(
+        &m.bp_wh, &m.c[0], bp_cache, bp_env, false, 0u, 0u, 0u,
+        &MockBpEnv::oracle_can_use, &calls, &hits, &cross_hits, &scope_hits);
+    const uint8_t fp_b = mts::s4_ai_bypass_can_use_eval(
+        &m.bp_wh, &m.c[0], bp_cache, bp_env, false, 0u, 0u, 0u,
+        &MockBpEnv::oracle_can_use, &calls, &hits, &cross_hits, &scope_hits);
+    const uint64_t ch_before_gen_flip = cross_hits;
+
+    // Same low-24 slot (4), different high-8 generation (0xC7 vs 0x5A) MUST invalidate cross-phase stamp & explored match!
+    m.bp_wh.set_handle(0xC7000004u);
+    const uint8_t fp_stale_gen = mts::s4_ai_bypass_can_use_eval(
+        &m.bp_wh, &m.c[0], bp_cache, bp_env, false, 0u, 0u, 0u,
+        &MockBpEnv::oracle_can_use, &calls, &hits, &cross_hits, &scope_hits);
+
+    // Gateway (no explored list): generation change on bp_gw (0x5A000004 -> 0xC7000004) MUST also miss bp_sig0/bp_sig1!
+    m.bp_gw.set_handle(0x5A000004u);
+    (void)mts::s4_ai_bypass_can_use_eval(
+        &m.bp_gw, &m.c[0], bp_cache, bp_env, false, 0u, 0u, 0u,
+        &MockBpEnv::oracle_can_use, &calls, &hits, &cross_hits, &scope_hits);
+    (void)mts::s4_ai_bypass_can_use_eval(
+        &m.bp_gw, &m.c[0], bp_cache, bp_env, false, 0u, 0u, 0u,
+        &MockBpEnv::oracle_can_use, &calls, &hits, &cross_hits, &scope_hits);
+    const uint64_t ch_gw_seeded = cross_hits;
+    m.bp_gw.set_handle(0xC7000004u);
+    (void)mts::s4_ai_bypass_can_use_eval(
+        &m.bp_gw, &m.c[0], bp_cache, bp_env, false, 0u, 0u, 0u,
+        &MockBpEnv::oracle_can_use, &calls, &hits, &cross_hits, &scope_hits);
+
+    // 3E-009: verify mismatch log masks high generation byte (0x7E000004 -> bp_idx=4)
+    m.bp_gw.set_handle(0x7E000004u);
+    p3e_s4ai::g_last_log[0] = '\0';
+    p3e_s4ai::g_verify_oracle_ret = 1u;
+    uint64_t v_chk0 = 0u, v_mis0 = 0u, v_chk1 = 0u, v_mis1 = 0u;
+    (void)mts::s4_ai_test_bypass_can_use_verify_eval(
+        &m.bp_gw, &m.c[0], bp_cache, bp_env, true, 77u,
+        &p3e_s4ai::mock_verify_bp_oracle, &p3e_s4ai::capture_log, &v_chk0, &v_mis0);
+    p3e_s4ai::g_verify_oracle_ret = 0u;
+    const uint8_t v_ret = mts::s4_ai_test_bypass_can_use_verify_eval(
+        &m.bp_gw, &m.c[0], bp_cache, bp_env, true, 77u,
+        &p3e_s4ai::mock_verify_bp_oracle, &p3e_s4ai::capture_log, &v_chk1, &v_mis1);
+    const uint32_t bp_gw_poison_04 = *reinterpret_cast<const uint32_t*>(m.bp_gw.data + 0x04u);
+    check_cond(bp_heap_ok && bp_gw_poison_04 != 0u &&
+               fp_a == 1u && fp_b == 1u && ch_before_gen_flip == 1u &&
+               fp_stale_gen == 0u && cross_hits == ch_gw_seeded &&
+               v_ret == 0u && v_chk1 == 1u && v_mis1 == 1u &&
+               std::strstr(p3e_s4ai::g_last_log, "bp_idx=4 fast=1 van=0") != nullptr,
+               "Phase 3E (3E-008/009): full 32-bit bypass stamp rejects same-slot generation flip while verify log masks bp_idx=4");
+    bp_cache.free_heap();
+    MockBpEnv::active = nullptr;
+
+    // 2. 3E-010..015: Distinct src(slot 2)/mid(slot 5)/dst(slot 7) nodes, 3E-012 low-24 bp cache mask,
+    //    path order & bypass flags, and 3E-015 null cur->sys_ptr -> 0xFFFFFFFFu
+    constexpr size_t kMockPeSpan = 0x03500000u;
+    uint8_t* const mock_pe = static_cast<uint8_t*>(VirtualAlloc(nullptr, kMockPeSpan, MEM_RESERVE, PAGE_NOACCESS));
+    check_cond(mock_pe != nullptr, "Phase 3E: reserved sparse mock PE image for S4A2/S4A3 pathfinding");
+    if (mock_pe) {
+        auto commit_rva = [&](uint32_t rva) -> bool {
+            const uintptr_t page = (reinterpret_cast<uintptr_t>(mock_pe) + rva) & ~uintptr_t{0xFFFu};
+            return VirtualAlloc(reinterpret_cast<void*>(page), 0x2000u, MEM_COMMIT, PAGE_READWRITE) != nullptr;
+        };
+        const uint32_t kNeededRvas[] = {
+            mts::s4_ai_rva::kInParallelUpdateAiFlag,
+            mts::s4_ai_rva::kGameStatePtr,
+            mts::s4_ai_rva::kGalObjPoolPtr,
+            mts::s4_ai_rva::kNullGalObjPtr,
+            mts::s4_ai_rva::kBypassPoolPtr,
+            mts::s4_ai_rva::kNullBypassPtr,
+            mts::s4_ai_rva::kCountryPoolPtr,
+            mts::s4_ai_rva::kNullCountryPtr,
+            mts::s4_ai_rva::kMegaPoolPtr,
+            mts::s4_ai_rva::kNullMegaPtr,
+            mts::s4_ai_rva::kNullRelationPtr,
+            mts::s4_ai_rva::kNullCountryDiploPtr,
+            mts::s4_ai_rva::kStarbasePoolPtr,
+            mts::s4_ai_rva::kNullStarbasePtr,
+            mts::s4_ai_rva::kFleetStarbaseCostGlobal,
+            mts::s4_ai_rva::kGlobalAiOpinionCache,
+            mts::s4_ai_rva::kAiGenCounter,
+        };
+        bool pages_ok = true;
+        for (uint32_t rva : kNeededRvas) {
+            if (!commit_rva(rva)) pages_ok = false;
+        }
+        check_cond(pages_ok, "Phase 3E: committed mock PE global RVA pages");
+
+        if (pages_ok) {
+            constexpr uint32_t kSrcH   = 0x31000002u; // slot 2 (start)
+            constexpr uint32_t kMidH   = 0x42000005u; // slot 5 (reached via hyperlane from src)
+            constexpr uint32_t kDstH   = 0x53000007u; // slot 7 (reached via bypass from mid)
+            constexpr uint32_t kOobH   = 0x1100000Cu; // slot 12 >= num_sys (10)
+            constexpr uint32_t kBpSrcH = 0x7E000004u; // slot 4 (< country bp_cache_sz 5)
+            constexpr uint32_t kBpDstH = 0x9A000006u; // slot 6 (>= country bp_cache_sz 5 -> fallback)
+
+            MockBpEnv::Pool gal_pool{}, bp_pool{}, sb_pool{};
+            gal_pool.init(16u, 9); // num_sys == 10
+            bp_pool.init(16u, 9);
+            sb_pool.init(4u, -1);
+
+            MockBpEnv::GalObj sys_null{}, sys_src{}, sys_mid{}, sys_dst{}, sys_oob{};
+            auto init_sys = [&](MockBpEnv::GalObj& s, uint32_t h, uint32_t poison0c) {
+                std::memset(s.data, 0, sizeof(s.data));
+                s.set_vt(hi_vt);
+                s.set_handle(h);
+                *reinterpret_cast<uint32_t*>(s.data + 0x0cu) = poison0c;
+                *reinterpret_cast<uint32_t*>(s.data + mts::s4_ai_rva::kGalObjStarbaseHandleOff) = 0xFFFFFFFFu;
+            };
+            init_sys(sys_null, 0xFFFFFFFFu, 0xCAFE1FFFu);
+            init_sys(sys_src,  kSrcH,       0xCAFE1002u);
+            init_sys(sys_mid,  kMidH,       0xCAFE1005u);
+            init_sys(sys_dst,  kDstH,       0xCAFE1007u);
+            init_sys(sys_oob,  kOobH,       0xCAFE100Cu);
+
+            // Hyperlane edge: sys_src (2) -> sys_mid (5)
+            alignas(16) uint8_t hlane_src[mts::s4_ai_rva::kHyperlaneStride]{};
+            *reinterpret_cast<uint32_t*>(hlane_src + mts::s4_ai_rva::kHyperlaneTargetOff) = kMidH;
+            *reinterpret_cast<uint8_t**>(sys_src.data + mts::s4_ai_rva::kGalObjHyperDataOff) = hlane_src;
+            *reinterpret_cast<int32_t*>(sys_src.data  + mts::s4_ai_rva::kGalObjHyperCntOff)  = 1;
+
+            // Bypass edge: sys_mid (5) has bp_src (slot 4) -> bp_dst (slot 6) in sys_dst (7)
+            uint32_t mid_bp_list[1] = { kBpSrcH };
+            uint32_t bp_conn_list[1] = { kBpDstH };
+            *reinterpret_cast<uint32_t**>(sys_mid.data + mts::s4_ai_rva::kGalObjBpDataOff) = mid_bp_list;
+            *reinterpret_cast<int32_t*>(sys_mid.data   + mts::s4_ai_rva::kGalObjBpCntOff)  = 1;
+
+            MockBpEnv::BpType bpt{};
+            bpt.set_enabled(1u);
+            *reinterpret_cast<int32_t*>(bpt.data + mts::s4_ai_rva::kBpTypeWindupOff)   = 1;
+            *reinterpret_cast<int32_t*>(bpt.data + mts::s4_ai_rva::kBpTypeWinddownOff) = 1; // cost = (1+1+1)*100000 = 300000
+
+            MockBpEnv::BypassObj bp_null{}, bp_src{}, bp_dst{};
+            auto init_bp = [&](MockBpEnv::BypassObj& b, uint32_t h, uint32_t sys_h, uint32_t poison0c) {
+                std::memset(b.data, 0, sizeof(b.data));
+                *reinterpret_cast<void***>(b.data)          = hi_vt;
+                b.set_handle(h);
+                *reinterpret_cast<uint32_t*>(b.data + 0x0cu) = poison0c;
+                b.set_type(&bpt);
+                b.set_active(1u);
+                b.set_sys78(sys_h);
+            };
+            init_bp(bp_null, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xCAFE2FFFu);
+            init_bp(bp_src,  kBpSrcH,     kMidH,       0xCAFE2004u);
+            init_bp(bp_dst,  kBpDstH,     kDstH,       0xCAFE2006u);
+            *reinterpret_cast<uint32_t**>(bp_src.data + mts::s4_ai_rva::kBypassConnDataOff) = bp_conn_list;
+            *reinterpret_cast<int32_t*>(bp_src.data   + mts::s4_ai_rva::kBypassConnCntOff)  = 1;
+
+            gal_pool.put(2u, &sys_src);
+            gal_pool.put(5u, &sys_mid);
+            gal_pool.put(7u, &sys_dst);
+            bp_pool.put(4u, &bp_src);
+            bp_pool.put(6u, &bp_dst);
+
+            alignas(64) uint8_t country[0x400]{};
+            uint8_t country_bp_cache[5] = { 0u, 0u, 0u, 0u, 1u }; // only idx 4 == 1!
+            *reinterpret_cast<uint8_t**>(country + mts::s4_ai_rva::kCountryBpCacheDataOff) = country_bp_cache;
+            *reinterpret_cast<uint32_t*>(country + mts::s4_ai_rva::kCountryBpCacheCntOff)  = 5u;
+
+            alignas(16) uint8_t game_state[0x100]{};
+            alignas(16) uint8_t dummy_sb_null[0x40]{};
+            *reinterpret_cast<void***>(dummy_sb_null + mts::s4_ai_rva::kStarbaseValidIfaceOff) = m.vt_null;
+            *reinterpret_cast<uint32_t*>(dummy_sb_null + mts::s4_ai_rva::kStarbaseHandleOff)   = 0xFFFFFFFFu;
+            *reinterpret_cast<uint32_t*>(game_state + mts::s4_ai_rva::kGameStateDateTicksOff) = 120u;
+            *reinterpret_cast<uint32_t*>(game_state + mts::s4_ai_rva::kGameStateDateDaysOff)  = 12u;
+
+            *reinterpret_cast<uint8_t*>(mock_pe  + mts::s4_ai_rva::kInParallelUpdateAiFlag)  = 1u;
+            *reinterpret_cast<void**>(mock_pe    + mts::s4_ai_rva::kGlobalAiOpinionCache)    = game_state;
+            *reinterpret_cast<uint32_t*>(mock_pe + mts::s4_ai_rva::kAiGenCounter)            = 9u;
+            *reinterpret_cast<void**>(mock_pe    + mts::s4_ai_rva::kGameStatePtr)            = game_state;
+            *reinterpret_cast<void**>(mock_pe    + mts::s4_ai_rva::kGalObjPoolPtr)           = gal_pool.data;
+            *reinterpret_cast<void**>(mock_pe    + mts::s4_ai_rva::kNullGalObjPtr)           = sys_null.data;
+            *reinterpret_cast<void**>(mock_pe    + mts::s4_ai_rva::kBypassPoolPtr)           = bp_pool.data;
+            *reinterpret_cast<void**>(mock_pe    + mts::s4_ai_rva::kNullBypassPtr)           = bp_null.data;
+            *reinterpret_cast<void**>(mock_pe    + mts::s4_ai_rva::kStarbasePoolPtr)         = sb_pool.data;
+            *reinterpret_cast<void**>(mock_pe    + mts::s4_ai_rva::kNullStarbasePtr)         = dummy_sb_null;
+
+            mts::S4AiPathTestEnv penv{};
+            penv.exe_base                = reinterpret_cast<uintptr_t>(mock_pe);
+            penv.verify_every            = 0u;
+            penv.log_fn                  = &p3e_s4ai::capture_log;
+            penv.orig_ai_find_safe_path  = &p3e_s4ai::mock_orig_safe_path;
+            penv.orig_bypass_can_use     = &p3e_s4ai::mock_path_bp_can_use;
+            penv.fn_country_can_enter    = &p3e_s4ai::mock_can_enter;
+            penv.fn_ai_safe_pass_pred    = &p3e_s4ai::mock_safe_pass;
+            penv.fn_ai_safe_edge_cost    = &p3e_s4ai::mock_safe_edge_cost;
+            penv.fn_pdx_ptr_arr_insert   = &p3e_s4ai::mock_ptr_arr_insert;
+            penv.orig_fleet_path_std     = &p3e_s4ai::mock_orig_fleet_path;
+            penv.orig_fleet_path_alt     = &p3e_s4ai::mock_orig_fleet_path;
+            penv.fn_fleet_hyper_allow    = &p3e_s4ai::mock_fleet_hyper_allow;
+            penv.fn_fleet_pass_std       = &p3e_s4ai::mock_fleet_pass;
+            penv.fn_fleet_pass_alt       = &p3e_s4ai::mock_fleet_pass;
+            penv.fn_fleet_edge_cost      = &p3e_s4ai::mock_fleet_edge_cost;
+            penv.fn_fleet_emit_list      = &p3e_s4ai::mock_fleet_emit_list;
+            penv.fn_country_hazard_check = &p3e_s4ai::mock_hazard_false;
+
+            // 2A: 3E-010 & 3E-011 detour_ai_find_safe_path (distinct src=2, mid=5, dst=7 + resumable cache hit + OOB src)
+            p3e_s4ai::g_allow_all_bps   = true;
+            p3e_s4ai::g_orig_safe_calls = 0u;
+            const bool sess_safe_ok = mts::s4_ai_test_begin_path_session(penv);
+
+            alignas(16) uint8_t safe_ctx[0x20]{};
+            *reinterpret_cast<void**>(safe_ctx + 0x00u)   = country;
+            *reinterpret_cast<int64_t*>(safe_ctx + 0x08u) = 5000LL;
+            *reinterpret_cast<int32_t*>(safe_ctx + 0x10u) = 0;
+
+            p3e_s4ai::SafePathArr out_safe{};
+            out_safe.reset();
+            int64_t safe_cost = -1LL;
+            mts::s4_ai_test_invoke_ai_find_safe_path(&safe_cost, &sys_src, &sys_dst, &out_safe, safe_ctx);
+
+            p3e_s4ai::SafePathArr out_safe_mid{};
+            out_safe_mid.reset();
+            int64_t safe_mid_cost = -1LL;
+            mts::s4_ai_test_invoke_ai_find_safe_path(&safe_mid_cost, &sys_src, &sys_mid, &out_safe_mid, safe_ctx);
+
+            p3e_s4ai::SafePathArr out_safe_oob{};
+            out_safe_oob.reset();
+            int64_t safe_oob_cost = 0LL;
+            mts::s4_ai_test_invoke_ai_find_safe_path(&safe_oob_cost, &sys_oob, &sys_dst, &out_safe_oob, safe_ctx);
+
+            const mts::S4AiStatsSnapshot st_safe = mts::get_opt_s4_ai_stats();
+            check_cond(sess_safe_ok &&
+                       *reinterpret_cast<const uint32_t*>(sys_src.data + 0x04u) != 0u &&
+                       safe_cost == 150000LL && out_safe.size == 3 &&
+                       out_safe.storage[0] == &sys_dst && out_safe.storage[1] == &sys_mid && out_safe.storage[2] == &sys_src &&
+                       safe_mid_cost == 150000LL && out_safe_mid.size == 2 &&
+                       out_safe_mid.storage[0] == &sys_mid && out_safe_mid.storage[1] == &sys_src &&
+                       safe_oob_cost == mts::s4_ai_rva::kUnreachableCost && p3e_s4ai::g_orig_safe_calls == 0u &&
+                       st_safe.safepath_fresh == 1u && st_safe.safepath_cache_hits == 1u,
+                       "Phase 3E (3E-010/011): AiFindSafePath distinct src/mid/dst order, resumable hit & OOB handle stay bit-exact");
+
+            // 2B: 3E-012..015 fleet_find_path_impl<0/1> (bp_idx mask, distinct src->mid->dst order & bypass flags, null cur->sys_ptr)
+            // Disable g_allow_all_bps so bp_src (0x7E000004 -> idx 4 < 5) MUST succeed ONLY via country_bp_cache[4] mask!
+            p3e_s4ai::g_allow_all_bps = false;
+            p3e_s4ai::g_allow_only_bp = &bp_dst;
+            const bool sess_fleet_ok = mts::s4_ai_test_begin_path_session(penv);
+
+            uint64_t fleet_ctx[4]{};
+            fleet_ctx[0] = 0x12345678ULL;
+            fleet_ctx[1] = reinterpret_cast<uintptr_t>(country);
+            fleet_ctx[2] = 0ULL;
+            fleet_ctx[3] = (uint64_t{0x0Cu} << 32); // bit 3 = hyperlanes_on, bit 2 = skip hazard
+            alignas(16) uint8_t fleet_extra[0x10]{};
+
+            p3e_s4ai::FleetList fl_out{};
+            fl_out.reset();
+            int64_t fl_cost = 0LL;
+            mts::s4_ai_test_invoke_fleet_path(0u, &fl_cost, &sys_src, &sys_dst, &fl_out, fleet_ctx, fleet_extra);
+
+            const bool fl_order_ok =
+                (fl_cost == 450000LL) && (fl_out.count == 3) &&
+                (fl_out.head != nullptr) &&
+                (fl_out.head->sys_h == kSrcH && fl_out.head->is_bp == 0) &&
+                (fl_out.head->next != nullptr && fl_out.head->next->sys_h == kMidH && fl_out.head->next->is_bp == 0) &&
+                (fl_out.head->next->next != nullptr && fl_out.head->next->next->sys_h == kDstH && fl_out.head->next->next->is_bp == 1);
+
+            // Verify 3E-015 live under verify_every=1 on variant 1 (non-null cur->sys_ptr) and variant 0 (null cur->sys_ptr -> 0xFFFFFFFFu)
+            p3e_s4ai::g_expected_src_h   = kSrcH;
+            p3e_s4ai::g_expected_mid_h   = kMidH;
+            p3e_s4ai::g_expected_dst_h   = kDstH;
+            p3e_s4ai::g_expected_fl_cost = 450000LL;
+
+            const bool cleared_mid = mts::s4_ai_test_clear_fleetpath_node_sys_ptr(5);
+            mts::s4_ai_test_set_verify_every(1u);
+
+            // Variant 0 resumes settled dst=7 and walks 7 -> 5 (null sys_ptr -> 0xFFFFFFFFu!) -> 2
+            p3e_s4ai::g_expected_mid_h = 0xFFFFFFFFu;
+            int64_t fl_null_ver_cost = 0LL;
+            mts::s4_ai_test_invoke_fleet_path(0u, &fl_null_ver_cost, &sys_src, &sys_dst, &fl_out, fleet_ctx, fleet_extra);
+            const mts::S4AiStatsSnapshot st_after_null_match = mts::get_opt_s4_ai_stats();
+
+            // Negative control: if oracle expects kMidH instead of 0xFFFFFFFFu while node 5 sys_ptr is null, verify MUST flag mismatch!
+            p3e_s4ai::g_expected_mid_h = kMidH;
+            mts::s4_ai_test_invoke_fleet_path(0u, &fl_null_ver_cost, &sys_src, &sys_dst, &fl_out, fleet_ctx, fleet_extra);
+            const mts::S4AiStatsSnapshot st_after_null_neg = mts::get_opt_s4_ai_stats();
+
+            // Variant 1 fresh run with verify_every=1 exercises all 3 non-null distinct nodes (kSrcH, kMidH, kDstH)
+            int64_t fl_alt_cost = 0LL;
+            mts::s4_ai_test_invoke_fleet_path(1u, &fl_alt_cost, &sys_src, &sys_dst, &fl_out, fleet_ctx, fleet_extra);
+
+            // Flipping country_bp_cache[4] = 0u blocks bp_src (proving 3E-012 masked 0x7E000004 -> idx 4)
+            mts::s4_ai_test_set_verify_every(0u);
+            country_bp_cache[4] = 0u;
+            *reinterpret_cast<uint32_t*>(mock_pe + mts::s4_ai_rva::kAiGenCounter) = 10u; // new AI epoch
+            int64_t fl_blocked_cost = 0LL;
+            mts::s4_ai_test_invoke_fleet_path(0u, &fl_blocked_cost, &sys_src, &sys_dst, &fl_out, fleet_ctx, fleet_extra);
+
+            const mts::S4AiStatsSnapshot st_final = mts::get_opt_s4_ai_stats();
+            mts::s4_ai_test_end_path_session();
+
+            check_cond(sess_fleet_ok && fl_order_ok && cleared_mid &&
+                       st_after_null_match.verify_checks == 1u && st_after_null_match.verify_mismatches == 0u &&
+                       st_after_null_neg.verify_checks == 2u && st_after_null_neg.verify_mismatches == 1u &&
+                       fl_alt_cost == 450000LL && st_final.verify_checks >= 3u && st_final.verify_mismatches == 1u &&
+                       fl_blocked_cost == mts::s4_ai_rva::kUnreachableCost,
+                       "Phase 3E (3E-012..015): FleetFindPath bp_idx mask, src->mid->dst order/is_bypass flags & null cur->sys_ptr -> 0xFFFFFFFFu");
+        }
+        VirtualFree(mock_pe, 0u, MEM_RELEASE);
+    }
+
+    if (hi_vt_mem) {
+        VirtualFree(hi_vt_mem, 0u, MEM_RELEASE);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1457,6 +2011,7 @@ int main() {
     test_live_pe64_stellaris();
     test_phase2d_sparse_pool_resolvers();
     test_phase3d_country_handle_stamps();
+    test_phase3e_bypass_and_galobj_handle_views();
 
     std::printf("\n=== Summary: %d PASS, %d FAIL ===\n", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;

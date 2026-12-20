@@ -116,13 +116,11 @@ inline constexpr size_t   kGalObjAdjSysDataOff       = 0x1320u;     // const uin
 inline constexpr size_t   kGalObjAdjSysCntOff        = 0x132cu;     // int32_t
 
 // CBypass offsets (verified @ 0x0060e6fc, 0x0060e72f, 0x0060e7da)
-inline constexpr size_t   kBypassHandleOff           = 0x08u;       // uint32_t
 inline constexpr size_t   kBypassConnDataOff         = 0x40u;       // const uint32_t*
 inline constexpr size_t   kBypassConnCntOff          = 0x4cu;       // int32_t
 inline constexpr size_t   kBypassSysHandleOff        = 0x78u;       // uint32_t
 
 // CCountry offsets (verified @ 0x0060e190, 0x0060e704, 0x004a870b, 0x004a880a)
-inline constexpr size_t   kCountryHandleOff          = 0x20u;       // uint32_t
 inline constexpr size_t   kCountryBpCacheDataOff     = 0x1d0u;      // const uint8_t*
 inline constexpr size_t   kCountryBpCacheCntOff      = 0x1dcu;      // uint32_t
 inline constexpr size_t   kCountryOverlordHandleOff  = 0x2af0u;     // uint32_t

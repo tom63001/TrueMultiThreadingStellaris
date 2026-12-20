@@ -16,9 +16,14 @@
 #include <thread>
 #include <vector>
 
+#include "mts_sdk/galactic_object_view.h"
+#include "win64_v462_9281/layouts.g.h"
+
 namespace mts {
 
 namespace {
+
+using V462GalObjConstView = ::mts::sdk::GalacticObjectConstView<::mts::sdk::gen::win64_v462_9281::CGalacticObjectLayout>;
 
 // ============================================================================
 // Audited Hook Specification (verified against stellaris.exe v4.6.2 / 9281)
@@ -149,8 +154,7 @@ inline void* resolve_galactic_object(const uint8_t* pool, void* null_obj, uint32
             if (slots) {
                 void* obj = *reinterpret_cast<void* const*>(slots + static_cast<size_t>(idx) * 16u + 8u);
                 if (obj) {
-                    const uint32_t obj_handle = *reinterpret_cast<const uint32_t*>(
-                        static_cast<const uint8_t*>(obj) + distmatrix_rva::kGalObjHandleOffset);
+                    const uint32_t obj_handle = V462GalObjConstView::from_raw(obj).handle().raw();
                     if (obj_handle == handle) {
                         return obj;
                     }
@@ -317,8 +321,7 @@ bool extract_and_validate_csr(
 
             void* target_obj = resolve_galactic_object(pool, null_obj, target_handle);
             // Match 0x00b50fa8..0x00b50fbc exactly: movsx rsi, word ptr [rcx + 8]; test si, si; js; cmp esi, M; jge
-            const uint32_t target_obj_handle = *reinterpret_cast<const uint32_t*>(
-                static_cast<const uint8_t*>(target_obj) + distmatrix_rva::kGalObjHandleOffset);
+            const uint32_t target_obj_handle = V462GalObjConstView::from_raw(target_obj).handle().raw();
             const int16_t tid16 = static_cast<int16_t>(target_obj_handle & 0xFFFFu);
             if (tid16 < 0 || static_cast<int32_t>(tid16) >= M) {
                 continue;
@@ -471,8 +474,7 @@ void __fastcall detour_recalc_galactic_distance_matrix(
     for (int32_t i = 0; i < num_handles; ++i) {
         void* obj = resolve_galactic_object(pool, null_obj, handles[i]);
         if (galactic_object_is_valid(obj)) {
-            const uint32_t id = (*reinterpret_cast<const uint32_t*>(
-                static_cast<const uint8_t*>(obj) + distmatrix_rva::kGalObjHandleOffset)) & 0x00FFFFFFu;
+            const uint32_t id = V462GalObjConstView::from_raw(obj).handle().raw() & 0x00FFFFFFu;
             if (id < static_cast<uint32_t>(M)) {
                 systems[id] = obj;
             }
@@ -1289,6 +1291,34 @@ void append_opt_distmatrix_json(char* buf, size_t buf_cap, size_t* pos) {
         static_cast<unsigned long long>(s.verify_size_mismatches),
         static_cast<unsigned long long>(s.verify_row_offset_mismatches),
         s.verify_vanilla_total_ms);
+}
+
+void distmatrix_test_invoke_recalc(
+    uintptr_t                    mock_exe_base,
+    uint32_t                     worker_threads,
+    void (__fastcall*            orig_recalc_fn)(void*, const PdxArrayRaw<uint32_t>*),
+    void*                        self_rcx,
+    const PdxArrayRaw<uint32_t>* system_ids_rdx)
+{
+    const uintptr_t saved_base    = g_dm.exe_base;
+    const uint32_t  saved_threads = g_dm.worker_threads;
+    const auto      saved_orig    = g_dm.orig_recalc_fn;
+    const uint64_t  saved_verify  = g_dm.verify_limit;
+    const bool      saved_enabled = g_dm.enabled;
+
+    g_dm.enabled        = true;
+    g_dm.exe_base       = mock_exe_base;
+    g_dm.worker_threads = (worker_threads > 0u) ? worker_threads : 1u;
+    g_dm.orig_recalc_fn = orig_recalc_fn;
+    g_dm.verify_limit   = 0ULL;
+
+    detour_recalc_galactic_distance_matrix(self_rcx, system_ids_rdx);
+
+    g_dm.verify_limit   = saved_verify;
+    g_dm.orig_recalc_fn = saved_orig;
+    g_dm.worker_threads = saved_threads;
+    g_dm.exe_base       = saved_base;
+    g_dm.enabled        = saved_enabled;
 }
 
 } // namespace mts

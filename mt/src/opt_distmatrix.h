@@ -71,7 +71,6 @@ inline constexpr uint32_t kPreallocPtrArrayVtable       = 0x02536868u;
 inline constexpr size_t   kPoolSlotsOffset              = 0x18u;
 inline constexpr size_t   kPoolCapacityOffset           = 0x20u;
 inline constexpr size_t   kPoolMaxIdOffset              = 0x24u;
-inline constexpr size_t   kGalObjHandleOffset           = 0x08u;
 inline constexpr size_t   kGalObjHyperlanesDataOffset   = 0x650u;
 inline constexpr size_t   kGalObjHyperlanesCountOffset  = 0x65cu;
 inline constexpr size_t   kHyperlaneStride              = 0x20u;
@@ -261,5 +260,13 @@ const DistMatrixHookSpec* get_stellaris_distmatrix_hook_specs(size_t* out_count)
 
 // Thread-safe snapshot of module telemetry.
 DistMatrixStatsSnapshot get_opt_distmatrix_stats();
+
+// Test-only entry point invoking detour_recalc_galactic_distance_matrix against a synthetic PE image.
+void distmatrix_test_invoke_recalc(
+    uintptr_t                    mock_exe_base,
+    uint32_t                     worker_threads,
+    void (__fastcall*            orig_recalc_fn)(void*, const PdxArrayRaw<uint32_t>*),
+    void*                        self_rcx,
+    const PdxArrayRaw<uint32_t>* system_ids_rdx);
 
 } // namespace mts

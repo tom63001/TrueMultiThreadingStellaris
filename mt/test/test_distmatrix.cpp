@@ -827,6 +827,8 @@ struct MockGalacticObject {
     uint8_t raw[0x660];
 };
 
+constexpr size_t kFixtureGalObjHandleOff = 0x08u;
+
 static bool __fastcall mock_is_valid_true(void*)  { return true; }
 static bool __fastcall mock_is_valid_false(void*) { return false; }
 
@@ -1092,6 +1094,320 @@ void test_shadow_verify_engine() {
                 total);
 }
 
+// ============================================================================
+// Test 8: Phase 3E GalacticObjectConstView Migration (3E-005..007)
+// ============================================================================
+struct P3eMockRuntime {
+    std::vector<std::vector<uint32_t>> u32_bufs;
+    std::vector<std::vector<int64_t>>  i64_bufs;
+    std::vector<std::vector<uint16_t>> u16_bufs;
+    std::vector<void*>                 captured_systems;
+    uint32_t                           orig_calls = 0;
+
+    void reset_buffers() {
+        u32_bufs.clear();
+        i64_bufs.clear();
+        u16_bufs.clear();
+        captured_systems.clear();
+    }
+};
+
+static P3eMockRuntime* g_p3e_rt = nullptr;
+
+static uint32_t __fastcall p3e_mock_init_tri_offsets(int32_t num_nodes, mts::PdxArrayRaw<uint32_t>* row_offsets) {
+    const int32_t rows = (num_nodes > 1) ? (num_nodes - 1) : 0;
+    g_p3e_rt->u32_bufs.emplace_back(static_cast<size_t>(rows > 0 ? rows : 1), 0u);
+    row_offsets->data     = g_p3e_rt->u32_bufs.back().data();
+    row_offsets->capacity = rows;
+    row_offsets->size     = rows;
+    return mts::build_triangular_row_offsets(num_nodes, row_offsets->data);
+}
+
+static void __fastcall p3e_mock_resize_fill_i64(mts::PdxArrayRaw<int64_t>* arr, int32_t new_size, const int64_t* fill_val) {
+    g_p3e_rt->i64_bufs.emplace_back(static_cast<size_t>(new_size > 0 ? new_size : 1), fill_val ? *fill_val : 0LL);
+    arr->data     = g_p3e_rt->i64_bufs.back().data();
+    arr->capacity = new_size;
+    arr->size     = new_size;
+}
+
+static void __fastcall p3e_mock_resize_fill_u16(mts::PdxArrayRaw<uint16_t>* arr, int32_t new_size, const uint16_t* fill_val) {
+    g_p3e_rt->u16_bufs.emplace_back(static_cast<size_t>(new_size > 0 ? new_size : 1), fill_val ? *fill_val : static_cast<uint16_t>(0u));
+    arr->data     = g_p3e_rt->u16_bufs.back().data();
+    arr->capacity = new_size;
+    arr->size     = new_size;
+}
+
+static void __fastcall p3e_mock_reserve_i64(mts::PdxArrayRaw<int64_t>* arr, int32_t min_cap) {
+    g_p3e_rt->i64_bufs.emplace_back(static_cast<size_t>(min_cap > 0 ? min_cap : 1), mts::distmatrix_rva::kUnreachableDist);
+    arr->data     = g_p3e_rt->i64_bufs.back().data();
+    arr->capacity = min_cap;
+}
+
+static void __fastcall p3e_mock_nearest_bypass(
+    const mts::PdxArrayRaw<void*>*                 systems,
+    const mts::PdxTriangularMatrixRaw<int64_t>*    /*dist_matrix*/,
+    int64_t*                                       out_nearest_bypass)
+{
+    g_p3e_rt->captured_systems.assign(systems->data, systems->data + systems->size);
+    for (int32_t i = 0; i < systems->size; ++i) {
+        out_nearest_bypass[i] = mts::distmatrix_rva::kUnreachableDist;
+    }
+}
+
+static void __fastcall p3e_mock_orig_recalc(void* /*self*/, const mts::PdxArrayRaw<uint32_t>* /*sys_ids*/) {
+    if (g_p3e_rt) {
+        ++g_p3e_rt->orig_calls;
+    }
+}
+
+static bool p3e_install_abs_jmp_stub(uint8_t* mock_pe, uint32_t rva, void* target_fn) {
+    const uintptr_t addr = reinterpret_cast<uintptr_t>(mock_pe) + rva;
+    const uintptr_t page = addr & ~uintptr_t{0xFFFu};
+    if (!VirtualAlloc(reinterpret_cast<void*>(page), 0x2000u, MEM_COMMIT, PAGE_EXECUTE_READWRITE)) {
+        return false;
+    }
+    uint8_t stub[14] = {0xFFu, 0x25u, 0x00u, 0x00u, 0x00u, 0x00u};
+    const uint64_t fn_u64 = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(target_fn));
+    std::memcpy(stub + 6, &fn_u64, sizeof(fn_u64));
+    std::memcpy(reinterpret_cast<void*>(addr), stub, sizeof(stub));
+    FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<const void*>(addr), sizeof(stub));
+    return true;
+}
+
+void test_phase3e_galactic_object_view() {
+    std::printf("\n=== Test 8: Phase 3E GalacticObjectConstView (Poison + Boundaries + Detour) ===\n");
+
+    auto init_poisoned_no_vtbl = [](MockGalacticObject& o, uint32_t handle) {
+        std::memset(o.raw, 0, sizeof(o.raw));
+        *reinterpret_cast<uint32_t*>(o.raw + 0x04u)                   = 0xDEAD0004u;
+        *reinterpret_cast<uint32_t*>(o.raw + kFixtureGalObjHandleOff) = handle;
+        *reinterpret_cast<uint32_t*>(o.raw + 0x0Cu)                   = 0xBEEF000Cu;
+    };
+
+    // Part A: Explicit +0x04/+0x0c neighbor poison on 3E-005 & 3E-006 across signed 0x7fff/0x8000 & M upper bound
+    {
+        constexpr int32_t  kBoundM   = 0x8001; // 32769 -> allows tid16 == 0x7FFF (32767) while 0x8000 -> -32768 < 0
+        constexpr uint32_t kBoundCap = 0x8002u;
+        std::vector<MockPoolSlot> slots(kBoundCap, MockPoolSlot{0, nullptr});
+        MockGalacticObject null_obj{}, obj_0{}, obj_hole1{}, obj_7fff{}, obj_8000{};
+        init_poisoned_no_vtbl(null_obj,  0xFFFFFFFFu);
+        init_poisoned_no_vtbl(obj_0,     (0x7Au << 24) | 0x0000u);
+        init_poisoned_no_vtbl(obj_hole1, (0x7Au << 24) | 0x0001u);
+        init_poisoned_no_vtbl(obj_7fff,  (0x7Au << 24) | 0x7FFFu);
+        init_poisoned_no_vtbl(obj_8000,  (0x7Au << 24) | 0x8000u);
+
+        slots[0].obj      = &obj_0;
+        slots[1].obj      = &obj_hole1; // sparse hole in systems[]
+        slots[0x7FFF].obj = &obj_7fff;
+        slots[0x8000].obj = &obj_8000;  // signed int16_t(-32768) < 0 -> must be skipped before systems[] check
+
+        uint8_t pool_buf[0x30] = {};
+        *reinterpret_cast<void**>(pool_buf + mts::distmatrix_rva::kPoolSlotsOffset)      = slots.data();
+        *reinterpret_cast<uint32_t*>(pool_buf + mts::distmatrix_rva::kPoolCapacityOffset) = kBoundCap;
+        *reinterpret_cast<int32_t*>(pool_buf + mts::distmatrix_rva::kPoolMaxIdOffset)     = kBoundM - 1;
+
+        std::vector<MockHyperlane> edges_0 = {
+            {0, (0x7Au << 24) | 0x7FFFu, 0, 180000, 0}, // exact +32767 boundary -> accepted
+            {0, (0x7Au << 24) | 0x8000u, 0,  90000, 0}, // 0x8000 -> int16_t(-32768) -> rejected
+            {0, (0x7Bu << 24) | 0x0001u, 0,  50000, 0}, // stale generation 0x7B != 0x7A -> rejected
+        };
+        std::vector<MockHyperlane> edges_7fff = {
+            {0, (0x7Au << 24) | 0x0000u, 0, 180000, 0},
+        };
+        *reinterpret_cast<void**>(obj_0.raw + mts::distmatrix_rva::kGalObjHyperlanesDataOffset)      = edges_0.data();
+        *reinterpret_cast<int32_t*>(obj_0.raw + mts::distmatrix_rva::kGalObjHyperlanesCountOffset)   = static_cast<int32_t>(edges_0.size());
+        *reinterpret_cast<void**>(obj_7fff.raw + mts::distmatrix_rva::kGalObjHyperlanesDataOffset)    = edges_7fff.data();
+        *reinterpret_cast<int32_t*>(obj_7fff.raw + mts::distmatrix_rva::kGalObjHyperlanesCountOffset) = static_cast<int32_t>(edges_7fff.size());
+
+        std::vector<void*> systems(static_cast<size_t>(kBoundM), nullptr);
+        systems[0]      = &obj_0;
+        systems[0x7FFF] = &obj_7fff;
+
+        mts::CsrGraph g{};
+        uint32_t active = 0;
+        const char* reason = "";
+        const bool ok = mts::extract_and_validate_csr_from_pool(pool_buf, &null_obj, kBoundM, systems, &g, &active, &reason);
+        CHECK(ok, "Signed 0x7fff/0x8000 boundary CSR extraction failed: %s", reason);
+        CHECK(active == 2u && g.edges.size() == 2u, "Expected 2 active & 2 directed edges, got active=%u edges=%zu", active, g.edges.size());
+        if (g.edges.size() == 2u) {
+            CHECK(g.edges[0].to == 0x7FFFu && g.edges[0].weight == 180000 && g.edges[1].to == 0u,
+                  "Unexpected 0<->0x7fff CSR edge endpoints");
+        }
+
+        // Matrix upper-bound check at M = 0x7FFF (tid16 == 32767 >= M -> must skip 0->0x7FFF cleanly)
+        std::vector<void*> systems_cap(0x7FFFu, nullptr);
+        systems_cap[0] = &obj_0;
+        mts::CsrGraph g_cap{};
+        uint32_t active_cap = 0;
+        CHECK(mts::extract_and_validate_csr_from_pool(pool_buf, &null_obj, 0x7FFF, systems_cap, &g_cap, &active_cap, &reason),
+              "Matrix upper-bound (tid16 == M == 0x7fff) extraction failed: %s", reason);
+        CHECK(active_cap == 1u && g_cap.edges.empty(), "Expected 0 edges when target 0x7fff >= M(0x7fff), got %zu", g_cap.edges.size());
+    }
+
+    // Part B: End-to-end detour_recalc_galactic_distance_matrix (3E-005..007: high-dword vtbl +0x04 & +0x0c poison,
+    // stale-gen rejection, id >= M upper bound, sparse holes, and clean fallback to orig_recalc_fn)
+    {
+        void** hi_vt = static_cast<void**>(VirtualAlloc(
+            reinterpret_cast<void*>(0x00000255AA000000ULL), 0x1000u, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+        if (!hi_vt) {
+            hi_vt = static_cast<void**>(VirtualAlloc(nullptr, 0x1000u, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+        }
+        CHECK(hi_vt != nullptr, "Failed to allocate high-address vtable page");
+        if (!hi_vt) return;
+
+        void** vt_valid   = hi_vt;
+        void** vt_invalid = hi_vt + 4;
+        vt_valid[0]   = nullptr;
+        vt_valid[1]   = reinterpret_cast<void*>(&mock_is_valid_true);
+        vt_invalid[0] = nullptr;
+        vt_invalid[1] = reinterpret_cast<void*>(&mock_is_valid_false);
+        CHECK((reinterpret_cast<uintptr_t>(vt_valid) >> 32) != 0u, "Expected non-zero high 32 bits at +0x04");
+
+        auto init_live_obj = [](MockGalacticObject& o, void** vt, uint32_t handle) {
+            std::memset(o.raw, 0, sizeof(o.raw));
+            *reinterpret_cast<void***>(o.raw + 0x00u)                  = vt; // +0x04 holds non-zero upper pointer bits
+            *reinterpret_cast<uint32_t*>(o.raw + kFixtureGalObjHandleOff) = handle;
+            *reinterpret_cast<uint32_t*>(o.raw + 0x0Cu)                = 0xBEEF000Cu;
+        };
+
+        constexpr size_t kMockPeSpan = 0x03500000u;
+        uint8_t* mock_pe = static_cast<uint8_t*>(VirtualAlloc(nullptr, kMockPeSpan, MEM_RESERVE, PAGE_NOACCESS));
+        CHECK(mock_pe != nullptr, "Failed to reserve mock_pe");
+        if (!mock_pe) {
+            VirtualFree(hi_vt, 0, MEM_RELEASE);
+            return;
+        }
+
+        const auto commit_rw = [&](uint32_t rva) -> bool {
+            const uintptr_t page = (reinterpret_cast<uintptr_t>(mock_pe) + rva) & ~uintptr_t{0xFFFu};
+            return VirtualAlloc(reinterpret_cast<void*>(page), 0x2000u, MEM_COMMIT, PAGE_READWRITE) != nullptr;
+        };
+        const bool ok_mem =
+            commit_rw(mts::distmatrix_rva::kNullGalacticObjectPtr) &&
+            commit_rw(mts::distmatrix_rva::kGalacticObjectPoolPtr) &&
+            commit_rw(mts::distmatrix_rva::kGlobalNearestBypassArr) &&
+            p3e_install_abs_jmp_stub(mock_pe, mts::distmatrix_rva::kInitTriangularRowOffsets, reinterpret_cast<void*>(&p3e_mock_init_tri_offsets)) &&
+            p3e_install_abs_jmp_stub(mock_pe, mts::distmatrix_rva::kResizeFillInt64Array,     reinterpret_cast<void*>(&p3e_mock_resize_fill_i64)) &&
+            p3e_install_abs_jmp_stub(mock_pe, mts::distmatrix_rva::kResizeFillUint16Array,    reinterpret_cast<void*>(&p3e_mock_resize_fill_u16)) &&
+            p3e_install_abs_jmp_stub(mock_pe, mts::distmatrix_rva::kReserveInt64Array,        reinterpret_cast<void*>(&p3e_mock_reserve_i64)) &&
+            p3e_install_abs_jmp_stub(mock_pe, mts::distmatrix_rva::kComputeNearestBypassDist, reinterpret_cast<void*>(&p3e_mock_nearest_bypass));
+        CHECK(ok_mem, "Failed to commit mock_pe sections/stubs");
+
+        if (ok_mem) {
+            constexpr int32_t  kM   = 64;
+            constexpr uint32_t kCap = 72u;
+            std::vector<MockGalacticObject> objs(kCap);
+            std::vector<MockPoolSlot>       slots(kCap, MockPoolSlot{0, nullptr});
+            MockGalacticObject              null_obj{};
+            init_live_obj(null_obj, vt_invalid, 0xFFFFFFFFu);
+
+            // Populate active systems (0, 3, 63), stale-gen slot (2), invalid-vtbl slot (9), and OOB slot (64 == M);
+            // leave remaining slots (e.g. 1, 5) as null pool holes.
+            for (uint32_t idx : {0u, 2u, 3u, 9u, 63u, 64u}) {
+                void** vt = (idx == 9u) ? vt_invalid : vt_valid;
+                init_live_obj(objs[idx], vt, (0x42u << 24) | idx);
+                slots[idx].obj = &objs[idx];
+            }
+
+            std::vector<MockHyperlane> e0 = {
+                {0, (0x42u << 24) |  3u, 0, 110000, 0},
+                {0, (0x42u << 24) | 64u, 0,  70000, 0}, // tid16 == 64 >= kM -> skipped by 3E-006
+                {0, (0x99u << 24) |  2u, 0,  40000, 0}, // stale gen -> rejected by 3E-005
+            };
+            std::vector<MockHyperlane> e3 = {
+                {0, (0x42u << 24) |  0u, 0, 110000, 0},
+                {0, (0x42u << 24) | 63u, 0, 220000, 0},
+            };
+            std::vector<MockHyperlane> e63 = {
+                {0, (0x42u << 24) |  3u, 0, 220000, 0},
+            };
+            auto bind_e = [&](uint32_t u, std::vector<MockHyperlane>& ev) {
+                *reinterpret_cast<void**>(objs[u].raw + mts::distmatrix_rva::kGalObjHyperlanesDataOffset)   = ev.data();
+                *reinterpret_cast<int32_t*>(objs[u].raw + mts::distmatrix_rva::kGalObjHyperlanesCountOffset) = static_cast<int32_t>(ev.size());
+            };
+            bind_e(0u, e0);
+            bind_e(3u, e3);
+            bind_e(63u, e63);
+
+            uint8_t pool_buf[0x30]      = {};
+            uint8_t gs_buf[0x800]       = {};
+            uint8_t gal_mgr_buf[0x1100] = {};
+            *reinterpret_cast<void**>(pool_buf + mts::distmatrix_rva::kPoolSlotsOffset)      = slots.data();
+            *reinterpret_cast<uint32_t*>(pool_buf + mts::distmatrix_rva::kPoolCapacityOffset) = kCap;
+            *reinterpret_cast<int32_t*>(pool_buf + mts::distmatrix_rva::kPoolMaxIdOffset)     = kM - 1;
+            *reinterpret_cast<void**>(gs_buf + mts::distmatrix_rva::kGameStateGalMgrOffset)   = gal_mgr_buf;
+            *reinterpret_cast<int32_t*>(gal_mgr_buf + mts::distmatrix_rva::kGalMgrMaxIdOffset) = kM - 1;
+
+            *reinterpret_cast<void**>(mock_pe + mts::distmatrix_rva::kGalacticObjectPoolPtr) = pool_buf;
+            *reinterpret_cast<void**>(mock_pe + mts::distmatrix_rva::kNullGalacticObjectPtr) = &null_obj;
+            *reinterpret_cast<void**>(mock_pe + mts::distmatrix_rva::kGameStatePtr)          = gs_buf;
+
+            std::vector<uint32_t> sys_handles = {
+                (0x42u << 24) |  0u,
+                (0x99u << 24) |  2u, // stale generation -> must NOT populate systems[2]
+                (0x42u << 24) |  3u,
+                (0x42u << 24) |  9u, // vt_invalid -> must NOT populate systems[9]
+                (0x42u << 24) | 63u,
+                (0x42u << 24) | 64u, // id == 64 == kM -> rejected by 3E-007 upper bound
+            };
+            mts::PdxArrayRaw<uint32_t> sys_arr{nullptr, sys_handles.data(), static_cast<int32_t>(sys_handles.size()), static_cast<int32_t>(sys_handles.size())};
+
+            P3eMockRuntime rt{};
+            g_p3e_rt = &rt;
+
+            const auto stats_before = mts::get_opt_distmatrix_stats();
+            mts::distmatrix_test_invoke_recalc(reinterpret_cast<uintptr_t>(mock_pe), 2u, &p3e_mock_orig_recalc, nullptr, &sys_arr);
+            const auto stats_after = mts::get_opt_distmatrix_stats();
+
+            CHECK(rt.orig_calls == 0u, "Fast path unexpectedly fell back to orig_recalc_fn");
+            CHECK(stats_after.fast_calls == stats_before.fast_calls + 1ULL, "Expected fast_calls +1");
+            CHECK(rt.captured_systems.size() == static_cast<size_t>(kM), "Expected M=64 systems view, got %zu", rt.captured_systems.size());
+            if (rt.captured_systems.size() == static_cast<size_t>(kM)) {
+                CHECK(rt.captured_systems[0] == &objs[0] && rt.captured_systems[3] == &objs[3] && rt.captured_systems[63] == &objs[63],
+                      "Valid handles failed to populate systems[] in 3E-007");
+                CHECK(rt.captured_systems[2] == nullptr && rt.captured_systems[5] == nullptr && rt.captured_systems[9] == nullptr,
+                      "Stale-gen / unlisted / invalid handles should remain nullptr sparse holes");
+            }
+
+            const auto* dist_mat = reinterpret_cast<const mts::PdxTriangularMatrixRaw<int64_t>*>(mock_pe + mts::distmatrix_rva::kGlobalDistMatrix);
+            const auto* hop_mat  = reinterpret_cast<const mts::PdxTriangularMatrixRaw<uint16_t>*>(mock_pe + mts::distmatrix_rva::kGlobalHopMatrix);
+            auto tri_at = [&](int32_t u, int32_t v) -> size_t {
+                return static_cast<size_t>(dist_mat->row_offsets.data[u] + static_cast<uint32_t>(v - u - 1));
+            };
+            CHECK(dist_mat->values.data[tri_at(0, 3)] == 110000 && hop_mat->values.data[tri_at(0, 3)] == 1u, "Pair (0,3) mismatch");
+            CHECK(dist_mat->values.data[tri_at(0, 63)] == 330000 && hop_mat->values.data[tri_at(0, 63)] == 2u, "Pair (0,63) mismatch");
+            CHECK(dist_mat->values.data[tri_at(0, 2)] == mts::distmatrix_rva::kUnreachableDist &&
+                  hop_mat->values.data[tri_at(0, 2)] == mts::distmatrix_rva::kUnreachableHops,
+                  "Sparse-hole pair (0,2) must remain unreachable");
+            CHECK(dist_mat->values.data[tri_at(2, 63)] == mts::distmatrix_rva::kUnreachableDist &&
+                  dist_mat->values.data[tri_at(0, 9)] == mts::distmatrix_rva::kUnreachableDist,
+                  "Sparse-hole pairs (2,63)/(0,9) must remain unreachable");
+
+            // Fallback 1: hyperlane targeting valid pool object at slot 2 whose systems[2] is a sparse hole
+            e0.push_back(MockHyperlane{0, (0x42u << 24) | 2u, 0, 55000, 0});
+            bind_e(0u, e0);
+            mts::distmatrix_test_invoke_recalc(reinterpret_cast<uintptr_t>(mock_pe), 2u, &p3e_mock_orig_recalc, nullptr, &sys_arr);
+            CHECK(rt.orig_calls == 1u, "Expected fallback to orig_recalc_fn when edge targets unlisted sparse slot");
+            CHECK(std::strcmp(mts::get_opt_distmatrix_stats().last_fallback_reason, "hyperlane_target_not_in_systems") == 0,
+                  "Expected hyperlane_target_not_in_systems, got %s", mts::get_opt_distmatrix_stats().last_fallback_reason);
+
+            // Fallback 2: matrix upper bound M == 0x8000 > kMaxSafeSystems (32767)
+            *reinterpret_cast<int32_t*>(pool_buf + mts::distmatrix_rva::kPoolMaxIdOffset) = 0x7FFF;
+            mts::distmatrix_test_invoke_recalc(reinterpret_cast<uintptr_t>(mock_pe), 2u, &p3e_mock_orig_recalc, nullptr, &sys_arr);
+            CHECK(rt.orig_calls == 2u, "Expected fallback to orig_recalc_fn when M exceeds kMaxSafeSystems");
+            CHECK(std::strcmp(mts::get_opt_distmatrix_stats().last_fallback_reason, "exceeds_max_safe_systems") == 0,
+                  "Expected exceeds_max_safe_systems, got %s", mts::get_opt_distmatrix_stats().last_fallback_reason);
+
+            g_p3e_rt = nullptr;
+        }
+
+        VirtualFree(mock_pe, 0, MEM_RELEASE);
+        VirtualFree(hi_vt, 0, MEM_RELEASE);
+    }
+
+    std::printf("  [PASS] Phase 3E GalacticObjectConstView (+0x04/+0x0c poison, stale-gen, 0x7fff/0x8000, M bound, sparse holes & fallbacks)\n");
+}
+
 } // namespace
 
 int main() {
@@ -1107,12 +1423,15 @@ int main() {
     test_stellaris_pool_layout_and_fallbacks();
     test_module_contract_and_json();
     test_shadow_verify_engine();
+    test_phase3e_galactic_object_view();
 
     std::printf("\n=================================================================\n");
     if (g_failures == 0) {
         std::printf(" ALL TESTS PASSED (0 failures)\n");
+        std::printf(" Summary: 8 passed, 0 failed\n");
     } else {
         std::printf(" FAILED (%d failures)\n", g_failures);
+        std::printf(" Summary: %d passed, %d failed\n", 8 > g_failures ? 8 - g_failures : 0, g_failures);
     }
     std::printf("=================================================================\n");
     return g_failures == 0 ? 0 : 1;

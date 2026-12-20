@@ -8,6 +8,7 @@
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
+#include <cstdarg>
 #include <cstring>
 #include <fstream>
 #include <memory>
@@ -16,8 +17,14 @@
 #include <string>
 #include <thread>
 #include <tuple>
+#include <type_traits>
+#include <utility>
 #include <vector>
 #include <windows.h>
+
+#include "mts_sdk/country_view.h"
+#include "mts_sdk/galactic_object_view.h"
+#include "win64_v462_9281/layouts.g.h"
 
 namespace {
 
@@ -853,6 +860,244 @@ void test7_lpt_tpt1_verify_and_json() {
     check_cond(std::strcmp(jbuf, "{\"enabled\": false}") == 0, "append_opt_ai_json disabled output matches dllmain contract");
 }
 
+uint32_t g_p3e_orig_weighted_calls = 0u;
+char     g_p3e_verify_log_buf[256] = {};
+
+mts::AiDistResult* __fastcall mock_p3e_orig_dist_weighted(void*, mts::AiDistResult* out, void*, void*) {
+    ++g_p3e_orig_weighted_calls;
+    if (out) {
+        out->dist = 777000LL;
+        out->hops = 77u;
+    }
+    return out;
+}
+
+void mock_p3e_capture_log(const char* fmt, ...) {
+    va_list args;
+    va_start(args, fmt);
+    std::vsnprintf(g_p3e_verify_log_buf, sizeof(g_p3e_verify_log_buf), fmt, args);
+    va_end(args);
+}
+
+void test8_phase3e_galobj_and_country_const_view() {
+    std::printf("[Test 8] Phase 3E GalacticObjectConstView & CountryConstView handle migration (3E-001..004)...\n");
+
+    using GalObjLayout = ::mts::sdk::gen::win64_v462_9281::CGalacticObjectLayout;
+    using GalObjView   = ::mts::sdk::GalacticObjectConstView<GalObjLayout>;
+    using GalObjRef    = ::mts::sdk::PdxRef<::mts::sdk::CGalacticObject>;
+    using RefDbHdr     = ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseHeaderLayout;
+
+    static_assert(GalObjLayout::kHandleCanRead && !GalObjLayout::kHandleCanWrite);
+    static_assert(GalObjLayout::kHandleOffset.bytes() == 0x08u && GalObjLayout::kHandleSize == 4u);
+    static_assert(std::is_same_v<GalObjLayout::HandleValueType, uint32_t>);
+    static_assert(std::is_same_v<decltype(std::declval<const GalObjView&>().handle()), GalObjRef>);
+    static_assert(std::is_trivially_copyable_v<GalObjView> && sizeof(GalObjView) == sizeof(const void*));
+    static_assert(!std::is_same_v<GalObjRef, ::mts::sdk::PdxRef<::mts::sdk::CCountry>>);
+
+    constexpr GalObjView kDefaultNull{};
+    static_assert(kDefaultNull.is_null() && !static_cast<bool>(kDefaultNull));
+    const GalObjView raw_null = GalObjView::from_raw(nullptr);
+    check_cond(kDefaultNull.is_null() && !static_cast<bool>(kDefaultNull) &&
+               raw_null.is_null() && !static_cast<bool>(raw_null),
+               "Phase 3E GalacticObjectConstView: default and from_raw(nullptr) yield null view");
+
+    alignas(16) uint8_t raw_gal[0x20];
+    std::memset(raw_gal, 0xAA, sizeof(raw_gal));
+    *reinterpret_cast<uint32_t*>(raw_gal + 0x04u) = 0xDEADBEEFu;
+    *reinterpret_cast<uint32_t*>(raw_gal + 0x0cu) = 0xCAFEBABEu;
+    bool round_trip_ok = true;
+    for (uint32_t h : { 0x00000000u, 0x02000005u, 0x80000005u, 0xFFFFFFFFu }) {
+        std::memcpy(raw_gal + 0x08u, &h, sizeof(h));
+        const GalObjView gv = GalObjView::from_raw(raw_gal);
+        if (gv.is_null() || !static_cast<bool>(gv) ||
+            gv.handle() != GalObjRef::from_raw(h) || gv.handle().raw() != h ||
+            *reinterpret_cast<const uint32_t*>(raw_gal + 0x04u) != 0xDEADBEEFu ||
+            *reinterpret_cast<const uint32_t*>(raw_gal + 0x0cu) != 0xCAFEBABEu) {
+            round_trip_ok = false;
+        }
+    }
+    check_cond(round_trip_ok,
+               "Phase 3E GalacticObjectConstView: verbatim 32-bit round-trip (0, 0x02000005, 0x80000005, 0xFFFFFFFF) isolated from +0x04/+0x0c poison");
+
+    struct Slot16 { uint64_t meta = 0; const void* ptr = nullptr; };
+    struct SparsePool {
+        uint8_t hdr[0x40]{};
+        std::vector<Slot16> slots;
+        void init(uint32_t cap, int32_t max_id) {
+            std::memset(hdr, 0, sizeof(hdr));
+            slots.assign(cap, Slot16{});
+            Slot16* sp = cap ? slots.data() : nullptr;
+            std::memcpy(hdr + RefDbHdr::kSlotsOffset.bytes(), &sp, 8u);
+            std::memcpy(hdr + RefDbHdr::kCapacityOffset.bytes(), &cap, 4u);
+            std::memcpy(hdr + RefDbHdr::kMaxIdOffset.bytes(), &max_id, 4u);
+        }
+        void put(uint32_t idx, const void* obj) { slots[idx].ptr = obj; }
+    };
+    struct HyperEdge32 {
+        uint8_t  pad0[8]{};
+        uint32_t target = 0;
+        uint32_t pad1   = 0;
+        int64_t  weight = 0;
+        uint64_t pad2   = 0;
+    };
+    static_assert(sizeof(HyperEdge32) == 32);
+
+    constexpr size_t kMockPeSpan = 0x03500000u;
+    uint8_t* mock_pe = static_cast<uint8_t*>(VirtualAlloc(nullptr, kMockPeSpan, MEM_RESERVE, PAGE_NOACCESS));
+    check_cond(mock_pe != nullptr, "Phase 3E reserved sparse mock PE image");
+    if (!mock_pe) return;
+
+    auto commit_rva = [&](uint32_t rva) -> bool {
+        const uintptr_t page = (reinterpret_cast<uintptr_t>(mock_pe) + rva) & ~uintptr_t{0xFFFu};
+        return VirtualAlloc(reinterpret_cast<void*>(page), 0x2000u, MEM_COMMIT, PAGE_READWRITE) != nullptr;
+    };
+    const bool ok_pe = commit_rva(mts::ai_rva::kGalacticObjectPoolPtr) &&
+                       commit_rva(mts::ai_rva::kNullGalacticObjectPtr) &&
+                       commit_rva(mts::ai_rva::kBypassPoolPtr) &&
+                       commit_rva(mts::ai_rva::kNullBypassPtr) &&
+                       commit_rva(mts::ai_rva::kGameStatePtr) &&
+                       commit_rva(mts::ai_rva::kGlobalDistMatrix) &&
+                       commit_rva(mts::ai_rva::kHyperlaneBaseCostPtr) &&
+                       commit_rva(mts::ai_rva::kHyperlaneBaseSpeedPtr);
+    check_cond(ok_pe, "Phase 3E committed mock global RVA pages");
+    if (ok_pe) {
+        *reinterpret_cast<int64_t*>(mock_pe + mts::ai_rva::kHyperlaneBaseCostPtr)  = 100000LL;
+        *reinterpret_cast<int64_t*>(mock_pe + mts::ai_rva::kHyperlaneBaseSpeedPtr) = 100000LL;
+
+        auto make_gal = [](std::vector<uint8_t>& s, uint32_t h, uint32_t p04, uint32_t p0c,
+                           const HyperEdge32* he, int32_t hcnt, const uint32_t* bp, int32_t bcnt) {
+            s.assign(0x700u, 0xCCu);
+            *reinterpret_cast<uint32_t*>(s.data() + 0x04u)                                  = p04;
+            *reinterpret_cast<uint32_t*>(s.data() + 0x08u)                                  = h;
+            *reinterpret_cast<uint32_t*>(s.data() + 0x0cu)                                  = p0c;
+            *reinterpret_cast<const HyperEdge32**>(s.data() + mts::ai_rva::kGalObjHyperDataOffset) = he;
+            *reinterpret_cast<int32_t*>(s.data() + mts::ai_rva::kGalObjHyperCntOffset)      = hcnt;
+            *reinterpret_cast<const uint32_t**>(s.data() + mts::ai_rva::kGalObjBpDataOffset)= bp;
+            *reinterpret_cast<int32_t*>(s.data() + mts::ai_rva::kGalObjBpCntOffset)         = bcnt;
+        };
+
+        const HyperEdge32 e_sys0[1] = { { {}, 0x80000001u, 0u, 400000LL, 0u } };
+        const HyperEdge32 e_sys1[2] = { { {}, 0x05000000u, 0u, 400000LL, 0u }, { {}, 0x7F000003u, 0u, 400000LL, 0u } };
+        const HyperEdge32 e_sys3[1] = { { {}, 0x80000001u, 0u, 400000LL, 0u } };
+        const uint32_t bp_on_0 = 0x02000000u, bp_on_3 = 0x02000001u;
+
+        std::vector<uint8_t> null_gal, sys_0, sys_1, sys_2_wrong_slot, sys_3, sys_4, sys_3_stale, sys_oob;
+        make_gal(null_gal,         0xFFFFFFFFu, 0x05000000u, 0x05000000u, nullptr, 0, nullptr,  0);
+        make_gal(sys_0,            0x05000000u, 0xDEAD0004u, 0xCAFE0004u, e_sys0,  1, &bp_on_0, 1);
+        make_gal(sys_1,            0x80000001u, 0x05000009u, 0x0500000Au, e_sys1,  2, nullptr,  0);
+        // Slot 2 holds handle 0x02000004 (claims slot 4) while +0x04/+0x0c are poisoned with slot-2 handle 0x02000002;
+        // hcnt=1 with hdata=nullptr aborts graph build if 3E-002 fails to skip wrong-slot handle!
+        make_gal(sys_2_wrong_slot, 0x02000004u, 0x02000002u, 0x02000002u, nullptr, 1, &bp_on_0, 1);
+        make_gal(sys_3,            0x7F000003u, 0xDEAD0099u, 0xCAFE0099u, e_sys3,  1, &bp_on_3, 1);
+        make_gal(sys_4,            0x02000004u, 0xDEAD0002u, 0xCAFE0002u, nullptr, 0, nullptr,  0);
+        make_gal(sys_3_stale,      0x01000003u, 0x7F000003u, 0x7F000003u, e_sys3,  1, &bp_on_3, 1);
+        make_gal(sys_oob,          0x01000005u, 0x7F000003u, 0x7F000003u, nullptr, 0, nullptr,  0);
+
+        SparsePool gal_pool{};
+        gal_pool.init(16u, 4);
+        gal_pool.put(0u, sys_0.data());
+        gal_pool.put(1u, sys_1.data());
+        gal_pool.put(2u, sys_2_wrong_slot.data());
+        gal_pool.put(3u, sys_3.data());
+        gal_pool.put(4u, sys_4.data());
+
+        std::vector<uint8_t> bp_type(0x680u, 0u), null_bp(0x90u, 0u), bp0(0x90u, 0u), bp1(0x90u, 0u);
+        *reinterpret_cast<int32_t*>(bp_type.data() + mts::ai_rva::kBpTypeWindupOffset)   = 1;
+        *reinterpret_cast<int32_t*>(bp_type.data() + mts::ai_rva::kBpTypeWinddownOffset) = 1;
+        *reinterpret_cast<uint32_t*>(null_bp.data() + mts::ai_rva::kBypassHandleOffset)  = 0xFFFFFFFFu;
+        auto init_bp = [&](std::vector<uint8_t>& b, uint32_t bph, uint32_t sysh, const uint32_t* conn) {
+            *reinterpret_cast<uint32_t*>(b.data() + mts::ai_rva::kBypassHandleOffset)          = bph;
+            *reinterpret_cast<const uint32_t**>(b.data() + mts::ai_rva::kBypassConnDataOffset) = conn;
+            *reinterpret_cast<int32_t*>(b.data() + mts::ai_rva::kBypassConnCntOffset)          = 1;
+            *reinterpret_cast<const uint8_t**>(b.data() + mts::ai_rva::kBypassTypePtrOffset)   = bp_type.data();
+            *reinterpret_cast<uint32_t*>(b.data() + mts::ai_rva::kBypassSystemOffset)          = sysh;
+        };
+        init_bp(bp0, bp_on_0, 0x05000000u, &bp_on_3);
+        init_bp(bp1, bp_on_3, 0x7F000003u, &bp_on_0);
+
+        SparsePool bp_pool{};
+        bp_pool.init(8u, 1);
+        bp_pool.put(0u, bp0.data());
+        bp_pool.put(1u, bp1.data());
+
+        *reinterpret_cast<const void**>(mock_pe + mts::ai_rva::kGalacticObjectPoolPtr) = gal_pool.hdr;
+        *reinterpret_cast<const void**>(mock_pe + mts::ai_rva::kNullGalacticObjectPtr) = null_gal.data();
+        *reinterpret_cast<const void**>(mock_pe + mts::ai_rva::kBypassPoolPtr)         = bp_pool.hdr;
+        *reinterpret_cast<const void**>(mock_pe + mts::ai_rva::kNullBypassPtr)         = null_bp.data();
+
+        const uint32_t usable_bps[2] = { bp_on_0, bp_on_3 };
+        auto make_country = [&](std::vector<uint8_t>& c, uint32_t h, uint32_t p1c, uint32_t p24) {
+            c.assign(0x3A00u, 0xCCu);
+            *reinterpret_cast<uint32_t*>(c.data() + 0x1cu)                                    = p1c;
+            *reinterpret_cast<uint32_t*>(c.data() + 0x20u)                                    = h;
+            *reinterpret_cast<uint32_t*>(c.data() + 0x24u)                                    = p24;
+            *reinterpret_cast<const uint32_t**>(c.data() + mts::ai_rva::kCountryUsableBpData) = usable_bps;
+            *reinterpret_cast<int32_t*>(c.data() + mts::ai_rva::kCountryUsableBpCnt)          = 2;
+        };
+        std::vector<uint8_t> c_2047, c_oob;
+        make_country(c_2047, 0x020007FFu, 0xDEAD0FFFu, 0xCAFE0FFFu); // OOB +0x1c/+0x24 poison around slot 2047
+        make_country(c_oob,  0x02000800u, 0x02000007u, 0x02000007u); // in-bounds +0x1c/+0x24 poison around OOB slot 2048
+
+        mts::AiBypassQueryTestEnv env{};
+        env.exe_base           = reinterpret_cast<uintptr_t>(mock_pe);
+        env.orig_dist_weighted = &mock_p3e_orig_dist_weighted;
+        mts::ai_test_configure_bypass_query_env(&env);
+        g_p3e_orig_weighted_calls = 0u;
+
+        // 1. 3E-002 low-24 slot validation (skips wrong-slot sys_2_wrong_slot, keeps MSB-set sys_1 & gen-0x7F sys_3)
+        //    + 3E-001 valid full 32-bit pool check + 3E-003 low-24 country slot 2047 across generation change
+        mts::AiDistResult r03_g02{}, r31_msb{}, r03_g80{};
+        mts::ai_test_invoke_bypass_dist_weighted(c_2047.data(), &r03_g02, sys_0.data(), sys_3.data());
+        mts::ai_test_invoke_bypass_dist_weighted(c_2047.data(), &r31_msb, sys_3.data(), sys_1.data());
+        *reinterpret_cast<uint32_t*>(c_2047.data() + 0x20u) = 0x800007FFu; // same low-24 slot 2047, MSB generation
+        mts::ai_test_invoke_bypass_dist_weighted(c_2047.data(), &r03_g80, sys_0.data(), sys_3.data());
+        const mts::AiStatsSnapshot st_fast = mts::get_opt_ai_stats();
+        check_cond(r03_g02.dist == 300000LL && r03_g02.hops == 1u &&
+                   r31_msb.dist == 600000LL && r31_msb.hops == 1u &&
+                   r03_g80.dist == 300000LL && r03_g80.hops == 1u &&
+                   g_p3e_orig_weighted_calls == 0u &&
+                   st_fast.graph_builds == 1u && st_fast.last_num_nodes == 5u &&
+                   st_fast.last_num_global_portals == 2u &&
+                   st_fast.country_matrix_builds == 1u && st_fast.country_snap_dedup_hits == 0u,
+                   "Phase 3E 3E-001..003: skips wrong-slot GalObj in CSR scan, honors +0x04/+0x0c & +0x1c/+0x24 poison, and maps high-gen country handles to same low-24 slot");
+
+        // 2. 3E-001 full 32-bit generation re-check & pointer identity rejection vs 3E-003 OOB low-24 country fallback
+        mts::AiDistResult r_stale{}, r_impostor{}, r_gal_oob{}, r_c2048{}, r_cff{};
+        mts::ai_test_invoke_bypass_dist_weighted(c_2047.data(), &r_stale,    sys_0.data(),   sys_3_stale.data());
+        mts::ai_test_invoke_bypass_dist_weighted(c_2047.data(), &r_impostor, sys_0.data(),   sys_2_wrong_slot.data());
+        mts::ai_test_invoke_bypass_dist_weighted(c_2047.data(), &r_gal_oob,  sys_oob.data(), sys_3.data());
+        mts::ai_test_invoke_bypass_dist_weighted(c_oob.data(),  &r_c2048,    sys_0.data(),   sys_3.data());
+        *reinterpret_cast<uint32_t*>(c_oob.data() + 0x20u) = 0xFFFFFFFFu;
+        mts::ai_test_invoke_bypass_dist_weighted(c_oob.data(),  &r_cff,      sys_0.data(),   sys_3.data());
+        check_cond(g_p3e_orig_weighted_calls == 5u &&
+                   r_stale.dist == 777000LL && r_impostor.dist == 777000LL &&
+                   r_gal_oob.dist == 777000LL && r_c2048.dist == 777000LL && r_cff.dist == 777000LL,
+                   "Phase 3E 3E-001/003: full 32-bit stale-gen & wrong-slot GalObj pointers and OOB/sentinel Country handles fall back cleanly despite live neighbor poison");
+
+        // 3. 3E-004 shadow-verify mismatch log formats low-24 cid from CountryConstView (+0x20), ignoring +0x1c/+0x24 poison
+        *reinterpret_cast<uint32_t*>(c_2047.data() + 0x1cu) = 0x01000009u;
+        *reinterpret_cast<uint32_t*>(c_2047.data() + 0x20u) = 0x800007FFu;
+        *reinterpret_cast<uint32_t*>(c_2047.data() + 0x24u) = 0x0100000Au;
+        std::memset(g_p3e_verify_log_buf, 0, sizeof(g_p3e_verify_log_buf));
+        env.verify_limit = 1u;
+        env.log_fn       = &mock_p3e_capture_log;
+        mts::ai_test_configure_bypass_query_env(&env);
+        g_p3e_orig_weighted_calls = 0u;
+
+        mts::AiDistResult r_ver{};
+        mts::ai_test_invoke_bypass_dist_weighted(c_2047.data(), &r_ver, sys_0.data(), sys_3.data());
+        const mts::AiStatsSnapshot st_ver = mts::get_opt_ai_stats();
+        check_cond(r_ver.dist == 300000LL && r_ver.hops == 1u &&
+                   g_p3e_orig_weighted_calls == 1u &&
+                   st_ver.verify_checked == 1u && st_ver.verify_mismatches == 1u &&
+                   std::strstr(g_p3e_verify_log_buf, "cid=2047 ") != nullptr,
+                   "Phase 3E 3E-004: shadow-verify mismatch logger extracts low-24 cid=2047 via CountryConstView ignoring +0x1c/+0x24 poison");
+
+        mts::ai_test_configure_bypass_query_env(nullptr);
+    }
+    VirtualFree(mock_pe, 0, MEM_RELEASE);
+}
+
 } // namespace
 
 int main() {
@@ -864,6 +1109,7 @@ int main() {
     test5_16thread_concurrent_stress_900relays();
     test6_mega5000_benchmark_and_verify();
     test7_lpt_tpt1_verify_and_json();
+    test8_phase3e_galobj_and_country_const_view();
     std::printf("\n=== SUMMARY: %d PASS, %d FAIL ===\n", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;
 }

@@ -15,6 +15,8 @@
 #include <new>
 #include <windows.h>
 
+#include "mts_sdk/bypass_view.h"
+#include "mts_sdk/country_view.h"
 #include "mts_sdk/ref_database_view.h"
 #include "win64_v462_9281/layouts.g.h"
 
@@ -263,6 +265,9 @@ using V462ZoneSlotRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
 using V462ZoneRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
     V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CZoneLayout>;
 
+using V462BypassConstView  = ::mts::sdk::BypassConstView<::mts::sdk::gen::win64_v462_9281::CBypassLayout>;
+using V462CountryConstView = ::mts::sdk::CountryConstView<::mts::sdk::gen::win64_v462_9281::CCountryLayout>;
+
 static inline void* resolve_galobj_pool_entity(
     const uint8_t*                                  pool,
     void*                                           null_sentinel,
@@ -329,6 +334,38 @@ static inline void* resolve_zone_pool_entity(
 // Live Game Adapters for S7I1 (0x0060e050) & S7I2 (0x004a83b0 / 0x00c68500)
 // ============================================================================
 
+namespace s7i_detail {
+
+inline const void* resolve_valid_usable_bypass(
+    const uint8_t*  bp_pool,
+    void*           null_bp,
+    const void*     owner_country,
+    const uint8_t*  country_bp_cache_data,
+    uint32_t        country_bp_cache_cnt,
+    uint32_t        bp_h) noexcept
+{
+    const void* bp = resolve_bypass_pool_entity(
+        bp_pool, null_bp, ::mts::sdk::PdxRef<::mts::sdk::CBypass>::from_raw(bp_h));
+    if (!call_vtable_is_valid(bp)) {
+        return nullptr;
+    }
+    const uint32_t bp_handle_field = V462BypassConstView::from_raw(bp).handle().raw();
+    const uint32_t bp_idx = static_cast<uint32_t>(bp_handle_field & s7_interior_rva::kHandleIndexMask);
+    bool usable = false;
+    if (bp_idx < country_bp_cache_cnt && country_bp_cache_data != nullptr) {
+        usable = (country_bp_cache_data[bp_idx] != 0u);
+    } else {
+        usable = g_s7i.fn_bypass_can_be_used_by(bp, owner_country);
+    }
+    return usable ? bp : nullptr;
+}
+
+inline uint32_t get_country_handle(const void* country) noexcept {
+    return V462CountryConstView::from_raw(country).handle().raw();
+}
+
+} // namespace s7i_detail
+
 struct LiveReachableBfsAdapter {
     const void*    fleet;
     const void*    owner_country;
@@ -375,21 +412,8 @@ struct LiveReachableBfsAdapter {
     //   2. bp->vt[1]() (IsValid)
     //   3. bp_idx < country->bp_cache_cnt ? country->bp_cache_data[bp_idx] != 0 : CBypass::CanBeUsedBy(bp, country)
     inline const void* resolve_valid_usable_bypass(uint32_t bp_h) const noexcept {
-        const void* bp = resolve_bypass_pool_entity(
-            bp_pool, null_bp, ::mts::sdk::PdxRef<::mts::sdk::CBypass>::from_raw(bp_h));
-        if (!call_vtable_is_valid(bp)) {
-            return nullptr;
-        }
-        const uint32_t bp_handle_field = *reinterpret_cast<const uint32_t*>(
-            static_cast<const uint8_t*>(bp) + s7_interior_rva::kBypassHandleOff);
-        const uint32_t bp_idx = static_cast<uint32_t>(bp_handle_field & s7_interior_rva::kHandleIndexMask);
-        bool usable = false;
-        if (bp_idx < country_bp_cache_cnt && country_bp_cache_data != nullptr) {
-            usable = (country_bp_cache_data[bp_idx] != 0u);
-        } else {
-            usable = g_s7i.fn_bypass_can_be_used_by(bp, owner_country);
-        }
-        return usable ? bp : nullptr;
+        return s7i_detail::resolve_valid_usable_bypass(
+            bp_pool, null_bp, owner_country, country_bp_cache_data, country_bp_cache_cnt, bp_h);
     }
 
     inline void get_bypass_conn_handles(const void* bp, const uint32_t** out_ptr, int32_t* out_cnt) const noexcept {
@@ -433,8 +457,7 @@ struct LiveCanBuildAdapter {
     }
 
     inline uint32_t get_country_handle(const void* country) const noexcept {
-        return *reinterpret_cast<const uint32_t*>(
-            static_cast<const uint8_t*>(country) + s7_interior_rva::kCountryHandleOff);
+        return s7i_detail::get_country_handle(country);
     }
 
     // Exact match to 0x00ef7190 (fast-paths `[planet + 0x7c] == 0` -> g_NullCountry in 1 load)

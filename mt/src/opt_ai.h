@@ -440,4 +440,14 @@ OptModuleResult init_opt_ai(const MtContext& ctx);
 void            shutdown_opt_ai(bool process_terminating);
 void            append_opt_ai_json(char* buf, size_t buf_cap, size_t* pos);
 
+// Unit-test harness for end-to-end bypass distance query & handle view verification.
+struct AiBypassQueryTestEnv {
+    uintptr_t exe_base     = 0;
+    AiDistResult* (__fastcall* orig_dist_weighted)(void* country, AiDistResult* out, void* src, void* dst) = nullptr;
+    uint64_t  verify_limit = 0;
+    MtLogFn   log_fn       = nullptr;
+};
+void          ai_test_configure_bypass_query_env(const AiBypassQueryTestEnv* env);
+AiDistResult* ai_test_invoke_bypass_dist_weighted(void* country, AiDistResult* out, void* src, void* dst);
+
 } // namespace mts

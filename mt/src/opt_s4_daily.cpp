@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "mts_sdk/country_view.h"
+#include "mts_sdk/galactic_object_view.h"
 #include "mts_sdk/ref_database_view.h"
 #include "win64_v462_9281/layouts.g.h"
 
@@ -462,6 +463,7 @@ inline uint32_t count_bits64(uint64_t v) noexcept {
 using V462RefDbHeaderLayout = ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseHeaderLayout;
 using V462RefDbSlotLayout   = ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseSlotLayout;
 using V462CountryConstView  = ::mts::sdk::CountryConstView<::mts::sdk::gen::win64_v462_9281::CCountryLayout>;
+using V462GalObjConstView   = ::mts::sdk::GalacticObjectConstView<::mts::sdk::gen::win64_v462_9281::CGalacticObjectLayout>;
 
 using V462GalObjRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
     V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CGalacticObjectLayout>;
@@ -1006,7 +1008,7 @@ uint8_t __fastcall detour_sys_blocks_sensors(void* rule_mgr, void* sys) {
         return g_s4d.orig_sys_blocks(rule_mgr, sys);
     }
 
-    const uint32_t sys_h   = *reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(sys) + s4_daily_rva::kGalObjHandleOff);
+    const uint32_t sys_h   = V462GalObjConstView::from_raw(sys).handle().raw();
     const uint32_t sys_idx = sys_h & 0x00FFFFFFu;
     if (sys_idx >= g_s4d.sys_blocks_cap || !g_s4d.sys_blocks_states) {
         return g_s4d.orig_sys_blocks(rule_mgr, sys);
@@ -1537,7 +1539,7 @@ uint8_t __fastcall detour_sector_find_best(void* sector_list_ptr, void* dst_sys)
     }
 
     const auto* dst_b = static_cast<const uint8_t*>(dst_sys);
-    const uint32_t dst_h   = *reinterpret_cast<const uint32_t*>(dst_b + s4_daily_rva::kGalObjHandleOff);
+    const uint32_t dst_h   = V462GalObjConstView::from_raw(dst_b).handle().raw();
     const uint32_t dst_idx = dst_h & 0x00FFFFFFu;
     if (static_cast<int32_t>(dst_idx) >= num_sys) {
         ++st->sector_cache_fallbacks;
@@ -2143,7 +2145,7 @@ size_t s4_sector_build_reach_set(
             .slots_view();
 
     const auto* cap_b = static_cast<const uint8_t*>(capital);
-    const uint32_t cap_h   = *reinterpret_cast<const uint32_t*>(cap_b + s4_daily_rva::kGalObjHandleOff);
+    const uint32_t cap_h   = V462GalObjConstView::from_raw(cap_b).handle().raw();
     const uint32_t cap_idx = cap_h & 0x00FFFFFFu;
     if (static_cast<int32_t>(cap_idx) >= num_sys) return 0u;
 
@@ -2695,6 +2697,80 @@ uint8_t s4_daily_test_invoke_can_see_fleet(
     g_s4d.orig_cansee_fleet = saved_orig;
     g_s4d.verify_enabled    = saved_verify;
     g_s4d.exe_base          = saved_base;
+    return res;
+}
+
+void s4_daily_test_run_sensor_pass(const S4SysBlocksTestEnv& env) {
+    const uintptr_t saved_base   = g_s4d.exe_base;
+    const bool      saved_verify = g_s4d.verify_enabled;
+    const auto      saved_wrap   = g_s4d.orig_sensor_wrap;
+    const auto      saved_blocks = g_s4d.orig_sys_blocks;
+
+    delete[] g_s4d.sys_blocks_states;
+    g_s4d.sys_blocks_states = nullptr;
+    g_s4d.sys_blocks_cap    = 0u;
+    g_s4d.sys_blocks_cache_active.store(false, std::memory_order_relaxed);
+
+    g_s4d.exe_base         = env.mock_exe_base;
+    g_s4d.verify_enabled   = false;
+    g_s4d.orig_sensor_wrap = env.pass_body;
+    g_s4d.orig_sys_blocks  = env.orig_sys_blocks;
+
+    detour_sensor_pass_wrapper(nullptr, 0u, 0u, 0u);
+
+    g_s4d.sys_blocks_cache_active.store(false, std::memory_order_relaxed);
+    delete[] g_s4d.sys_blocks_states;
+    g_s4d.sys_blocks_states = nullptr;
+    g_s4d.sys_blocks_cap    = 0u;
+
+    g_s4d.orig_sys_blocks  = saved_blocks;
+    g_s4d.orig_sensor_wrap = saved_wrap;
+    g_s4d.verify_enabled   = saved_verify;
+    g_s4d.exe_base         = saved_base;
+}
+
+uint8_t s4_daily_test_invoke_sys_blocks_sensors(
+    void*                                        rule_mgr,
+    void*                                        sys,
+    uint8_t (__fastcall* fallback_orig)(void*, void*)) noexcept
+{
+    const auto saved_blocks = g_s4d.orig_sys_blocks;
+    if (!g_s4d.orig_sys_blocks && fallback_orig) {
+        g_s4d.orig_sys_blocks = fallback_orig;
+    }
+    const uint8_t res = detour_sys_blocks_sensors(rule_mgr, sys);
+    g_s4d.orig_sys_blocks = saved_blocks;
+    return res;
+}
+
+uint8_t s4_daily_test_invoke_sector_find_best(
+    const S4SectorFindTestEnv& env,
+    void*                      sector_list_ptr,
+    void*                      dst_sys) noexcept
+{
+    const uintptr_t saved_base   = g_s4d.exe_base;
+    const bool      saved_verify = g_s4d.verify_enabled;
+    const auto      saved_orig   = g_s4d.orig_sector_find;
+    const auto      saved_coord  = g_s4d.fn_planet_coord;
+    const bool      saved_active = t_sector_cache.active;
+
+    g_s4d.exe_base         = env.mock_exe_base;
+    g_s4d.verify_enabled   = false;
+    g_s4d.orig_sector_find = env.orig_sector_find;
+    g_s4d.fn_planet_coord  = env.fn_planet_coord;
+
+    if (env.reset_cache) {
+        t_sector_cache.reset_for_country();
+    }
+    t_sector_cache.active = env.cache_active;
+
+    const uint8_t res = detour_sector_find_best(sector_list_ptr, dst_sys);
+
+    t_sector_cache.active  = saved_active;
+    g_s4d.fn_planet_coord  = saved_coord;
+    g_s4d.orig_sector_find = saved_orig;
+    g_s4d.verify_enabled   = saved_verify;
+    g_s4d.exe_base         = saved_base;
     return res;
 }
 

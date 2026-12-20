@@ -22,6 +22,7 @@ namespace {
 using V462RefDbHdr = ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseHeaderLayout;
 
 constexpr size_t kFixtureCountryHandleOff = 0x20u;
+constexpr size_t kFixtureGalObjHandleOff  = 0x08u;
 
 int g_pass = 0;
 int g_fail = 0;
@@ -262,7 +263,7 @@ void test_s4d5_sector_reach_bfs() {
     std::vector<uint8_t> slots(static_cast<size_t>(kNumSys) * 16u, 0u);
     for (int32_t i = 0; i < kNumSys; ++i) {
         const uint32_t h = 0x01000000u | static_cast<uint32_t>(i);
-        std::memcpy(objs[i].raw + mts::s4_daily_rva::kGalObjHandleOff, &h, 4u);
+        std::memcpy(objs[i].raw + kFixtureGalObjHandleOff, &h, 4u);
         // Block column x == 6 with another sector (except y == 0 unassigned) and column x == 9 with enemy owner
         const int32_t x = i % 16;
         const int32_t y = i / 16;
@@ -484,7 +485,7 @@ void test_phase2d_sparse_pools_and_hoisted_sector_bfs() {
         alignas(16) uint8_t raw[0x1600]{};
         void init(uint32_t h, uint32_t owner, uint32_t sec, const Edge32* edges, int32_t cnt) {
             std::memset(raw, 0, sizeof(raw));
-            std::memcpy(raw + mts::s4_daily_rva::kGalObjHandleOff, &h, 4u);
+            std::memcpy(raw + kFixtureGalObjHandleOff, &h, 4u);
             std::memcpy(raw + mts::s4_daily_rva::kGalObjOwnerHandleOff, &owner, 4u);
             std::memcpy(raw + mts::s4_daily_rva::kGalObjSectorOff, &sec, 4u);
             std::memcpy(raw + mts::s4_daily_rva::kGalObjHyperlanesDataOff, &edges, 8u);
@@ -723,6 +724,223 @@ void test_phase3d_country_can_see_fleet() {
     VirtualFree(mock_pe, 0, MEM_RELEASE);
 }
 
+struct P3eSysBlocksCtx {
+    void*    sys_last_in   = nullptr;
+    void*    sys_first_oob = nullptr;
+    void*    sys_sentinel  = nullptr;
+    uint32_t orig_calls    = 0u;
+    uint8_t  next_ret      = 1u;
+};
+P3eSysBlocksCtx g_p3e_sb{};
+uint32_t        g_p3e_sector_orig_calls = 0u;
+
+uint8_t __fastcall mock_p3e_orig_sys_blocks(void*, void*) {
+    ++g_p3e_sb.orig_calls;
+    return g_p3e_sb.next_ret;
+}
+
+void __fastcall mock_p3e_sensor_pass_body(void*, uint32_t, uint32_t, uint32_t) {
+    // Nullptr cold path while cache active -> bypasses handle read & calls orig
+    g_p3e_sb.orig_calls = 0u;
+    g_p3e_sb.next_ret   = 1u;
+    CHECK(mts::s4_daily_test_invoke_sys_blocks_sensors(nullptr, nullptr) == 1u);
+    CHECK(g_p3e_sb.orig_calls == 1u);
+
+    // Highest valid slot (sys_idx == cap - 1 == 7): miss then cached hit (even if next_ret flips)
+    g_p3e_sb.orig_calls = 0u;
+    g_p3e_sb.next_ret   = 1u;
+    CHECK(mts::s4_daily_test_invoke_sys_blocks_sensors(nullptr, g_p3e_sb.sys_last_in) == 1u);
+    CHECK(g_p3e_sb.orig_calls == 1u);
+    g_p3e_sb.next_ret = 0u;
+    CHECK(mts::s4_daily_test_invoke_sys_blocks_sensors(nullptr, g_p3e_sb.sys_last_in) == 1u);
+    CHECK(g_p3e_sb.orig_calls == 1u);
+
+    // First OOB slot (sys_idx == cap == 8) & 0xFFFFFFFF sentinel: must bypass cache every call
+    g_p3e_sb.orig_calls = 0u;
+    g_p3e_sb.next_ret   = 1u;
+    CHECK(mts::s4_daily_test_invoke_sys_blocks_sensors(nullptr, g_p3e_sb.sys_first_oob) == 1u);
+    g_p3e_sb.next_ret = 0u;
+    CHECK(mts::s4_daily_test_invoke_sys_blocks_sensors(nullptr, g_p3e_sb.sys_first_oob) == 0u);
+    CHECK(mts::s4_daily_test_invoke_sys_blocks_sensors(nullptr, g_p3e_sb.sys_sentinel) == 0u);
+    CHECK(g_p3e_sb.orig_calls == 3u);
+}
+
+uint8_t __fastcall mock_p3e_orig_sector_find(void*, void*) {
+    ++g_p3e_sector_orig_calls;
+    return 0u; // return 0 so sector cache stays valid across queries in the same pass
+}
+
+struct P3eFakeCoordObj {
+    void** vtable = nullptr;
+    void*  sys    = nullptr;
+};
+
+void* __fastcall mock_p3e_planet_coord(void* coord_ptr) { return coord_ptr; }
+void* __fastcall mock_p3e_coord_get_galobj(void* obj) {
+    return static_cast<P3eFakeCoordObj*>(obj)->sys;
+}
+
+void test_phase3e_galobj_handle_views() {
+    std::printf("[Test 9] Phase 3E GalacticObjectConstView handle migration (3E-016..018)...\n");
+
+    struct Edge32 { uint8_t pad0[8]{}; uint32_t target = 0; uint8_t pad1[20]{}; };
+    struct Slot16 { uint64_t meta = 0; void* ptr = nullptr; };
+    struct SparsePool {
+        uint8_t hdr[0x40]{};
+        std::vector<Slot16> slots;
+        void init(uint32_t cap, int32_t max_id) {
+            std::memset(hdr, 0, sizeof(hdr));
+            slots.assign(cap, Slot16{});
+            Slot16* sp = cap ? slots.data() : nullptr;
+            std::memcpy(hdr + V462RefDbHdr::kSlotsOffset.bytes(), &sp, 8u);
+            std::memcpy(hdr + V462RefDbHdr::kCapacityOffset.bytes(), &cap, 4u);
+            std::memcpy(hdr + V462RefDbHdr::kMaxIdOffset.bytes(), &max_id, 4u);
+        }
+        void put(uint32_t idx, void* obj) { slots[idx].ptr = obj; }
+    };
+
+    auto make_gal = [](std::vector<uint8_t>& buf, uint32_t p04, uint32_t h, uint32_t p0c,
+                       uint32_t owner, uint32_t sec, const Edge32* edges, int32_t cnt) {
+        buf.assign(0x1600u, 0u);
+        *reinterpret_cast<uint32_t*>(buf.data() + 0x04u)                                      = p04;
+        *reinterpret_cast<uint32_t*>(buf.data() + kFixtureGalObjHandleOff)                    = h;
+        *reinterpret_cast<uint32_t*>(buf.data() + 0x0cu)                                      = p0c;
+        *reinterpret_cast<uint32_t*>(buf.data() + mts::s4_daily_rva::kGalObjOwnerHandleOff)   = owner;
+        *reinterpret_cast<uint32_t*>(buf.data() + mts::s4_daily_rva::kGalObjSectorOff)        = sec;
+        *reinterpret_cast<const Edge32**>(buf.data() + mts::s4_daily_rva::kGalObjHyperlanesDataOff) = edges;
+        *reinterpret_cast<int32_t*>(buf.data() + mts::s4_daily_rva::kGalObjHyperlanesCountOff)= cnt;
+    };
+
+    constexpr uint32_t kOwner      = 0x02000005u;
+    constexpr uint32_t kSecId      = 0x0100002Au;
+    constexpr uint32_t kCapHandle  = 0x03000003u; // slot 3, gen 3 (distinct from neighbor!)
+    constexpr uint32_t kNbHandle   = 0x07000009u; // slot 9, gen 7 (one-way 3 -> 9, no back-edge)
+    constexpr uint32_t kFarHandle  = 0x0B00000Eu; // slot 14, gen 11 (unreachable)
+    constexpr uint32_t kOob16      = 0x05000010u; // slot 16 == num_sys (OOB for max_id=15)
+
+    // In-bounds objects poison +0x04/+0x0c with large low-24 (0xADBEEF/0xFEBABE >= 16);
+    // OOB objects poison +0x04/+0x0c with small in-bounds low-24 (1 and 2 < 8) to catch off-by-4 either way!
+    Edge32 cap_edge{};
+    cap_edge.target = kNbHandle;
+
+    std::vector<uint8_t> null_gal, sys_cap, sys_nb, sys_far, sys_oob16, sys_sb7, sys_sb8;
+    make_gal(null_gal,  0xDEAD0001u, 0xFFFFFFFFu, 0xCAFE0002u, 0xFFFFFFFFu, 0xFFFFFFFFu, nullptr,   0);
+    make_gal(sys_cap,   0xDEADBEEFu, kCapHandle,  0xCAFEBABEu, kOwner,      kSecId,      &cap_edge, 1);
+    make_gal(sys_nb,    0xDEADBEEFu, kNbHandle,   0xCAFEBABEu, kOwner,      0xFFFFFFFFu, nullptr,   0);
+    make_gal(sys_far,   0xDEADBEEFu, kFarHandle,  0xCAFEBABEu, kOwner,      0xFFFFFFFFu, nullptr,   0);
+    make_gal(sys_oob16, 0xDEAD0001u, kOob16,      0xCAFE0002u, kOwner,      0xFFFFFFFFu, nullptr,   0);
+    make_gal(sys_sb7,   0xDEADBEEFu, 0x06000007u, 0xCAFEBABEu, kOwner,      kSecId,      nullptr,   0);
+    make_gal(sys_sb8,   0xDEAD0001u, 0x06000008u, 0xCAFE0002u, kOwner,      kSecId,      nullptr,   0);
+
+    SparsePool sb_pool{}, sec_gal_pool{}, col_pool{};
+    sb_pool.init(16u, 7); // sensor pass cap = max_id + 1 = 8 (valid indices 0..7)
+    sb_pool.put(7u, sys_sb7.data());
+
+    sec_gal_pool.init(32u, 15); // num_sys = max_id + 1 = 16 (valid indices 0..15)
+    sec_gal_pool.put(3u,  sys_cap.data());
+    sec_gal_pool.put(9u,  sys_nb.data());
+    sec_gal_pool.put(14u, sys_far.data());
+
+    // 1. Direct 3E-018 s4_sector_build_reach_set: distinct capital (slot 3) -> neighbor (slot 9), plus OOB capital
+    mts::S4SectorEnv sec_env{ sec_gal_pool.hdr, null_gal.data() };
+    std::vector<uint32_t> reach(16u, 0u);
+    CHECK(mts::s4_sector_build_reach_set(sec_env, sys_cap.data(), kOwner, kSecId, 2u, reach.data(), 16, 41u) == 2u);
+    CHECK(reach[3] == 41u && reach[9] == 41u && reach[14] == 0u);
+    CHECK(mts::s4_sector_build_reach_set(sec_env, sys_oob16.data(), kOwner, kSecId, 2u, reach.data(), 16, 42u) == 0u);
+    CHECK(mts::s4_sector_build_reach_set(sec_env, null_gal.data(),  kOwner, kSecId, 2u, reach.data(), 16, 43u) == 0u);
+    CHECK(reach[1] == 0u && reach[2] == 0u); // poison indices 1 & 2 untouched!
+
+    constexpr size_t kMockPeSpan = 0x03500000u;
+    uint8_t* mock_pe = static_cast<uint8_t*>(VirtualAlloc(nullptr, kMockPeSpan, MEM_RESERVE, PAGE_NOACCESS));
+    CHECK(mock_pe != nullptr);
+    if (!mock_pe) return;
+
+    const uintptr_t page = (reinterpret_cast<uintptr_t>(mock_pe) + mts::s4_daily_rva::kNullCountryPtr) & ~uintptr_t{0xFFFu};
+    const bool ok_pg = VirtualAlloc(reinterpret_cast<void*>(page), 0x4000u, MEM_COMMIT, PAGE_READWRITE) != nullptr;
+    CHECK(ok_pg);
+    if (ok_pg) {
+        // 2. 3E-016 detour_sys_blocks_sensors: inactive cold path + active cap=8 boundary (7 cached, 8 & -1 OOB)
+        g_p3e_sb.sys_last_in   = sys_sb7.data();
+        g_p3e_sb.sys_first_oob = sys_sb8.data();
+        g_p3e_sb.sys_sentinel  = null_gal.data();
+        g_p3e_sb.orig_calls    = 0u;
+        g_p3e_sb.next_ret      = 1u;
+        CHECK(mts::s4_daily_test_invoke_sys_blocks_sensors(nullptr, sys_sb7.data(), &mock_p3e_orig_sys_blocks) == 1u);
+        CHECK(g_p3e_sb.orig_calls == 1u); // cache inactive -> direct passthrough
+
+        *reinterpret_cast<void**>(mock_pe + mts::s4_daily_rva::kGalObjPoolPtr) = sb_pool.hdr;
+        mts::S4SysBlocksTestEnv sb_env{};
+        sb_env.mock_exe_base   = reinterpret_cast<uintptr_t>(mock_pe);
+        sb_env.orig_sys_blocks = &mock_p3e_orig_sys_blocks;
+        sb_env.pass_body       = &mock_p3e_sensor_pass_body;
+        mts::s4_daily_test_run_sensor_pass(sb_env);
+
+        // 3. 3E-017 detour_sector_find_best: reachable capital & neighbor, unreachable reject, OOB dst & invalid capital fallback
+        void* coord_vt[17]{};
+        coord_vt[16] = reinterpret_cast<void*>(&mock_p3e_coord_get_galobj);
+        P3eFakeCoordObj coord_obj{ coord_vt, sys_cap.data() };
+
+        constexpr uint32_t kCapColonyH = 0x04000005u;
+        std::vector<uint8_t> null_col(0x1110u, 0u), cap_col(0x1110u, 0u);
+        *reinterpret_cast<uint32_t*>(null_col.data() + 0x10u) = 0xFFFFFFFFu;
+        *reinterpret_cast<uint32_t*>(cap_col.data()  + 0x10u) = kCapColonyH;
+        *reinterpret_cast<void**>(cap_col.data() + 0x10f8u)   = &coord_obj;
+        col_pool.init(16u, 5);
+        col_pool.put(5u, cap_col.data());
+
+        std::vector<uint8_t> sec_type(0x250u, 0u), sec(0x380u, 0u), sec_list(0x20u, 0u);
+        *reinterpret_cast<uint16_t*>(sec_type.data() + 0x240u)      = 1u; // max_jumps = 1
+        *reinterpret_cast<uint32_t*>(sec.data() + 0x08u)            = kSecId;
+        *reinterpret_cast<uint32_t*>(sec.data() + 0x16cu)           = kCapColonyH;
+        *reinterpret_cast<const uint8_t**>(sec.data() + 0x170u)     = sec_type.data();
+        *reinterpret_cast<uint8_t*>(sec.data() + 0x35cu)            = 1u;
+        void* secs_arr[1] = { sec.data() };
+        *reinterpret_cast<void***>(sec_list.data() + 0x08u)         = secs_arr;
+        *reinterpret_cast<int32_t*>(sec_list.data() + 0x14u)        = 1;
+
+        *reinterpret_cast<void**>(mock_pe + mts::s4_daily_rva::kGalObjPoolPtr)  = sec_gal_pool.hdr;
+        *reinterpret_cast<void**>(mock_pe + mts::s4_daily_rva::kNullGalObjPtr)  = null_gal.data();
+        *reinterpret_cast<void**>(mock_pe + mts::s4_daily_rva::kCountryPoolPtr) = nullptr;
+        *reinterpret_cast<void**>(mock_pe + mts::s4_daily_rva::kNullCountryPtr) = nullptr;
+        *reinterpret_cast<void**>(mock_pe + mts::s4_daily_rva::kPlanetPoolPtr)  = col_pool.hdr;
+        *reinterpret_cast<void**>(mock_pe + mts::s4_daily_rva::kNullPlanetPtr)  = null_col.data();
+
+        mts::S4SectorFindTestEnv sf_env{};
+        sf_env.mock_exe_base    = reinterpret_cast<uintptr_t>(mock_pe);
+        sf_env.cache_active     = true;
+        sf_env.reset_cache      = true;
+        sf_env.orig_sector_find = &mock_p3e_orig_sector_find;
+        sf_env.fn_planet_coord  = &mock_p3e_planet_coord;
+
+        // Unreachable in-bounds destination (slot 14) -> O(1) cache reject (0 orig calls)
+        g_p3e_sector_orig_calls = 0u;
+        CHECK(mts::s4_daily_test_invoke_sector_find_best(sf_env, sec_list.data(), sys_far.data()) == 0u);
+        CHECK(g_p3e_sector_orig_calls == 0u);
+
+        // Reachable capital (slot 3) & traversed neighbor (slot 9) -> fallback to orig_sector_find
+        sf_env.reset_cache = false;
+        CHECK(mts::s4_daily_test_invoke_sector_find_best(sf_env, sec_list.data(), sys_cap.data()) == 0u);
+        CHECK(mts::s4_daily_test_invoke_sector_find_best(sf_env, sec_list.data(), sys_nb.data()) == 0u);
+        CHECK(g_p3e_sector_orig_calls == 2u);
+
+        // OOB destination (slot 16 == num_sys and 0xFFFFFFFF sentinel, with in-bounds poison at +0x04/+0x0c) -> fallback!
+        g_p3e_sector_orig_calls = 0u;
+        CHECK(mts::s4_daily_test_invoke_sector_find_best(sf_env, sec_list.data(), sys_oob16.data()) == 0u);
+        CHECK(mts::s4_daily_test_invoke_sector_find_best(sf_env, sec_list.data(), null_gal.data()) == 0u);
+        CHECK(g_p3e_sector_orig_calls == 2u);
+
+        // Invalid capital fallback (stale colony handle + null coord capital sys) -> fallback even for unreachable sys_far!
+        g_p3e_sector_orig_calls = 0u;
+        sf_env.reset_cache      = true;
+        coord_obj.sys           = nullptr;
+        CHECK(mts::s4_daily_test_invoke_sector_find_best(sf_env, sec_list.data(), sys_far.data()) == 0u);
+        *reinterpret_cast<uint32_t*>(sec.data() + 0x16cu) = 0x09000005u; // stale colony gen -> null_col
+        CHECK(mts::s4_daily_test_invoke_sector_find_best(sf_env, sec_list.data(), sys_far.data()) == 0u);
+        CHECK(g_p3e_sector_orig_calls == 2u);
+    }
+    VirtualFree(mock_pe, 0, MEM_RELEASE);
+}
+
 } // namespace
 
 int main() {
@@ -735,6 +953,7 @@ int main() {
     test_pe64_signatures();
     test_phase2d_sparse_pools_and_hoisted_sector_bfs();
     test_phase3d_country_can_see_fleet();
+    test_phase3e_galobj_handle_views();
 
     std::printf("\n=== test_s4_daily Summary: %d PASS, %d FAIL ===\n", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;

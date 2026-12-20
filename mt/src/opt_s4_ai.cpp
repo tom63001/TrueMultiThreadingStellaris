@@ -16,7 +16,9 @@
 #include <cstring>
 #include <vector>
 
+#include "mts_sdk/bypass_view.h"
 #include "mts_sdk/country_view.h"
+#include "mts_sdk/galactic_object_view.h"
 #include "mts_sdk/ref_database_view.h"
 #include "win64_v462_9281/layouts.g.h"
 
@@ -541,6 +543,8 @@ using V462MegastructureRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
 using V462CosmicStormRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
     V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CCosmicStormLayout>;
 using V462CountryConstView = ::mts::sdk::CountryConstView<::mts::sdk::gen::win64_v462_9281::CCountryLayout>;
+using V462GalObjConstView  = ::mts::sdk::GalacticObjectConstView<::mts::sdk::gen::win64_v462_9281::CGalacticObjectLayout>;
+using V462BypassConstView  = ::mts::sdk::BypassConstView<::mts::sdk::gen::win64_v462_9281::CBypassLayout>;
 
 __forceinline const uint8_t* resolve_galobj_pool_obj(
     const uint8_t*                                  pool,
@@ -996,7 +1000,7 @@ inline void build_cross_phase_stamps(
     uint64_t*            out_diplo_sig,
     bool*                out_diplo_ready) noexcept
 {
-    const uint32_t bp_handle     = *reinterpret_cast<const uint32_t*>(bp_b + s4_ai_rva::kBypassHandleOff);
+    const uint32_t bp_handle     = V462BypassConstView::from_raw(bp_b).handle().raw();
     const uint8_t  is_active     = bp_b[s4_ai_rva::kBypassActiveOff];
     const int32_t  owner_type_60 = *reinterpret_cast<const int32_t*>(bp_b + s4_ai_rva::kBypassOwnerTypeOff);
     const uint32_t owner_h_64    = *reinterpret_cast<const uint32_t*>(bp_b + s4_ai_rva::kBypassOwnerHandleOff);
@@ -1326,7 +1330,7 @@ inline uint8_t bypass_can_use_cached_core(
                     if ((cached != 0u) != (van != 0u)) {
                         if (ts) ++ts->verify_mismatches;
                         if (g_s4a.verify_logs_emitted.fetch_add(1u, std::memory_order_relaxed) < 20u) {
-                            const uint32_t bp_idx = (*reinterpret_cast<const uint32_t*>(bp_b + s4_ai_rva::kBypassHandleOff)) & 0x00FFFFFFu;
+                            const uint32_t bp_idx = V462BypassConstView::from_raw(bp_b).handle().raw() & 0x00FFFFFFu;
                             s4a_logf("OPT_S4_AI VERIFY MISMATCH [S4A2b BypassCanUse mode=%u]: bp_idx=%u fast=%u van=%u",
                                      target_mode, bp_idx, cached, van);
                         }
@@ -1596,7 +1600,7 @@ int64_t* __fastcall detour_ai_find_safe_path(
         return g_s4a.orig_ai_find_safe_path(out_cost, src_sys, dst_sys, out_path, ctx);
     }
 
-    const uint32_t src_h   = *reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(src_sys) + s4_ai_rva::kGalObjHandleOff);
+    const uint32_t src_h   = V462GalObjConstView::from_raw(src_sys).handle().raw();
     const int32_t  src_idx = static_cast<int32_t>(src_h & 0x00FFFFFFu);
     if (src_idx >= num_sys) {
         *out_cost = s4_ai_rva::kUnreachableCost;
@@ -1622,7 +1626,7 @@ int64_t* __fastcall detour_ai_find_safe_path(
     uint64_t ai_epoch = 0;
     const bool in_ai = query_in_parallel_ai(&ai_epoch);
 
-    const uint32_t dst_h   = *reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(dst_sys) + s4_ai_rva::kGalObjHandleOff);
+    const uint32_t dst_h   = V462GalObjConstView::from_raw(dst_sys).handle().raw();
     const int32_t  dst_idx = static_cast<int32_t>(dst_h & 0x00FFFFFFu);
     const bool     dst_idx_valid = (dst_idx >= 0 && dst_idx < num_sys && static_cast<int32_t>(static_cast<int16_t>(dst_h & 0xFFFFu)) == dst_idx);
 
@@ -1809,7 +1813,7 @@ inline bool country_can_use_bypass_fleet(
     const auto fn_valid = reinterpret_cast<uint8_t (__fastcall*)(const void*)>(vt[1]);
     if (fn_valid(bp) == 0u) return false;
 
-    const uint32_t bp_idx   = (*reinterpret_cast<const uint32_t*>(bp + s4_ai_rva::kBypassHandleOff)) & 0x00FFFFFFu;
+    const uint32_t bp_idx   = V462BypassConstView::from_raw(bp).handle().raw() & 0x00FFFFFFu;
     const uint32_t cache_sz = *reinterpret_cast<const uint32_t*>(country + s4_ai_rva::kCountryBpCacheCntOff);
     if (bp_idx < cache_sz) {
         const uint8_t* cache_arr = *reinterpret_cast<const uint8_t* const*>(country + s4_ai_rva::kCountryBpCacheDataOff);
@@ -2030,7 +2034,7 @@ int64_t* fleet_find_path_impl(
         return orig_fn(out_cost, src_sys, dst_sys, out_list, ctx, extra);
     }
 
-    const uint32_t src_h   = *reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(src_sys) + s4_ai_rva::kGalObjHandleOff);
+    const uint32_t src_h   = V462GalObjConstView::from_raw(src_sys).handle().raw();
     const int32_t  src_idx = static_cast<int32_t>(src_h & 0x00FFFFFFu);
     if (src_idx >= num_sys) {
         *out_cost = s4_ai_rva::kUnreachableCost;
@@ -2058,7 +2062,7 @@ int64_t* fleet_find_path_impl(
     uint64_t ai_epoch = 0;
     const bool in_ai = query_in_parallel_ai(&ai_epoch);
 
-    const uint32_t dst_h = *reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(dst_sys) + s4_ai_rva::kGalObjHandleOff);
+    const uint32_t dst_h = V462GalObjConstView::from_raw(dst_sys).handle().raw();
     const int32_t  dst_idx = static_cast<int32_t>(dst_h & 0x00FFFFFFu);
     const bool     dst_idx_valid = (dst_idx >= 0 && dst_idx < num_sys && static_cast<int32_t>(static_cast<int16_t>(dst_h & 0xFFFFu)) == dst_idx);
 
@@ -2167,7 +2171,7 @@ int64_t* fleet_find_path_impl(
         if (found_idx >= 0) {
             for (const S4AiPathNode32* cur = &sc->nodes[found_idx]; cur != nullptr; cur = cur->parent) {
                 const uint32_t sh = cur->sys_ptr
-                    ? *reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(cur->sys_ptr) + s4_ai_rva::kGalObjHandleOff)
+                    ? V462GalObjConstView::from_raw(cur->sys_ptr).handle().raw()
                     : 0xFFFFFFFFu;
                 fast_items.push_back({ sh, cur->is_bypass });
             }
@@ -4530,6 +4534,118 @@ const uint8_t* s4_ai_test_resolve_cosmic_storm(const uint8_t* pool, const uint8_
 
 int32_t s4_ai_test_read_galobj_max_id(const uint8_t* gal_pool) noexcept {
     return read_galobj_pool_max_id(gal_pool);
+}
+
+uint8_t s4_ai_test_bypass_can_use_verify_eval(
+    const void*          bp,
+    const void*          country,
+    S4AiBypassCache&     cache,
+    const S4AiBypassEnv& env,
+    bool                 in_ai,
+    uint64_t             ai_epoch,
+    S4AiBypassOrigFn     orig_fn,
+    MtLogFn              log_fn,
+    uint64_t*            out_verify_checks,
+    uint64_t*            out_verify_mismatches) noexcept
+{
+    const MtLogFn  saved_log  = g_s4a.log_fn;
+    const uint32_t saved_logs = g_s4a.verify_logs_emitted.exchange(0u, std::memory_order_relaxed);
+    g_s4a.log_fn = log_fn;
+
+    S4AiThreadStats ts{};
+    const uint8_t res = bypass_can_use_cached_core(
+        bp, country, &cache, env, in_ai, ai_epoch, 0u, 0u, orig_fn, true, &ts);
+    if (out_verify_checks)     *out_verify_checks     = ts.verify_checks;
+    if (out_verify_mismatches) *out_verify_mismatches = ts.verify_mismatches;
+
+    g_s4a.log_fn = saved_log;
+    g_s4a.verify_logs_emitted.store(saved_logs, std::memory_order_relaxed);
+    return res;
+}
+
+bool s4_ai_test_begin_path_session(const S4AiPathTestEnv& env) noexcept {
+    s4_ai_test_end_path_session();
+    g_s4a.tls_index = TlsAlloc();
+    if (g_s4a.tls_index == TLS_OUT_OF_INDEXES) {
+        return false;
+    }
+    g_s4a.use_fast_teb_tls        = probe_fast_teb_tls(g_s4a.tls_index);
+    g_s4a.enabled                 = true;
+    g_s4a.exe_base                = env.exe_base;
+    g_s4a.verify_every            = env.verify_every;
+    g_s4a.log_fn                  = env.log_fn;
+    g_s4a.overflow_stats          = {};
+    g_s4a.verify_logs_emitted.store(0u, std::memory_order_relaxed);
+
+    g_s4a.orig_ai_find_safe_path  = env.orig_ai_find_safe_path;
+    g_s4a.orig_bypass_can_use     = env.orig_bypass_can_use;
+    g_s4a.fn_country_can_enter    = env.fn_country_can_enter;
+    g_s4a.fn_ai_safe_pass_pred    = env.fn_ai_safe_pass_pred;
+    g_s4a.fn_ai_safe_edge_cost    = env.fn_ai_safe_edge_cost;
+    g_s4a.fn_pdx_ptr_arr_insert   = env.fn_pdx_ptr_arr_insert;
+
+    g_s4a.orig_fleet_path_std     = env.orig_fleet_path_std;
+    g_s4a.orig_fleet_path_alt     = env.orig_fleet_path_alt;
+    g_s4a.fn_fleet_hyper_allow    = env.fn_fleet_hyper_allow;
+    g_s4a.fn_fleet_pass_std       = env.fn_fleet_pass_std;
+    g_s4a.fn_fleet_pass_alt       = env.fn_fleet_pass_alt;
+    g_s4a.fn_fleet_edge_cost      = env.fn_fleet_edge_cost;
+    g_s4a.fn_fleet_emit_list      = env.fn_fleet_emit_list;
+    g_s4a.fn_country_hazard_check = env.fn_country_hazard_check;
+    return get_thread_slot_fast() != nullptr;
+}
+
+void s4_ai_test_set_verify_every(uint32_t verify_every) noexcept {
+    g_s4a.verify_every = verify_every;
+}
+
+bool s4_ai_test_clear_fleetpath_node_sys_ptr(int32_t node_idx) noexcept {
+    S4AiThreadSlot* const slot = get_thread_slot_fast();
+    if (!slot || !slot->fleetpath_sc || node_idx < 0 || node_idx >= kMaxPathNodes) {
+        return false;
+    }
+    slot->fleetpath_sc->nodes[node_idx].sys_ptr = nullptr;
+    return true;
+}
+
+int64_t* s4_ai_test_invoke_ai_find_safe_path(
+    int64_t* out_cost, void* src_sys, void* dst_sys, void* out_path, const void* ctx)
+{
+    return detour_ai_find_safe_path(out_cost, src_sys, dst_sys, out_path, ctx);
+}
+
+int64_t* s4_ai_test_invoke_fleet_path(
+    uint8_t variant, int64_t* out_cost, void* src_sys, void* dst_sys, void* out_list, const void* ctx, const void* extra)
+{
+    return (variant == 0u)
+        ? detour_fleet_path_std(out_cost, src_sys, dst_sys, out_list, ctx, extra)
+        : detour_fleet_path_alt(out_cost, src_sys, dst_sys, out_list, ctx, extra);
+}
+
+void s4_ai_test_end_path_session() noexcept {
+    if (g_s4a.enabled) {
+        shutdown_opt_s4_ai(false);
+    }
+    g_s4a.enabled                 = false;
+    g_s4a.exe_base                = 0;
+    g_s4a.verify_every            = 0;
+    g_s4a.log_fn                  = nullptr;
+    g_s4a.overflow_stats          = {};
+    g_s4a.verify_logs_emitted.store(0u, std::memory_order_relaxed);
+    g_s4a.orig_ai_find_safe_path  = nullptr;
+    g_s4a.orig_bypass_can_use     = nullptr;
+    g_s4a.fn_country_can_enter    = nullptr;
+    g_s4a.fn_ai_safe_pass_pred    = nullptr;
+    g_s4a.fn_ai_safe_edge_cost    = nullptr;
+    g_s4a.fn_pdx_ptr_arr_insert   = nullptr;
+    g_s4a.orig_fleet_path_std     = nullptr;
+    g_s4a.orig_fleet_path_alt     = nullptr;
+    g_s4a.fn_fleet_hyper_allow    = nullptr;
+    g_s4a.fn_fleet_pass_std       = nullptr;
+    g_s4a.fn_fleet_pass_alt       = nullptr;
+    g_s4a.fn_fleet_edge_cost      = nullptr;
+    g_s4a.fn_fleet_emit_list      = nullptr;
+    g_s4a.fn_country_hazard_check = nullptr;
 }
 
 } // namespace mts

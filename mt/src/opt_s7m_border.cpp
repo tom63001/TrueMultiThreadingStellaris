@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "mts_sdk/country_view.h"
+#include "mts_sdk/galactic_object_view.h"
 #include "mts_sdk/ref_database_view.h"
 #include "win64_v462_9281/layouts.g.h"
 
@@ -1014,6 +1015,7 @@ using V462GalObjRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
 using V462BypassRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
     V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CBypassLayout>;
 using V462CountryConstView = ::mts::sdk::CountryConstView<::mts::sdk::gen::win64_v462_9281::CCountryLayout>;
+using V462GalObjConstView  = ::mts::sdk::GalacticObjectConstView<::mts::sdk::gen::win64_v462_9281::CGalacticObjectLayout>;
 
 static inline const uint8_t* lookup_galobj_pool_entity(
     const uint8_t*                                  pool,
@@ -1947,8 +1949,7 @@ static int32_t __fastcall detour_get_border_distance_to_sys(void* borders_a, con
     // Verify target_sys pointer resolves inside CEntityPool<CGalacticObject>
     const uint8_t* gal_pool = *reinterpret_cast<const uint8_t* const*>(g_s7b.exe_base + border_rva::kGalObjPoolPtr);
     const uint8_t* null_gal = *reinterpret_cast<const uint8_t* const*>(g_s7b.exe_base + border_rva::kNullGalObjPtr);
-    const uint32_t tgt_h    = *reinterpret_cast<const uint32_t*>(
-        static_cast<const uint8_t*>(target_sys_v) + border_rva::kGalObjHandleOff);
+    const uint32_t tgt_h    = V462GalObjConstView::from_raw(target_sys_v).handle().raw();
     const uint32_t tgt_idx  = tgt_h & 0x00FFFFFFu;
     if (tgt_idx >= static_cast<uint32_t>(base->num_nodes) ||
         lookup_galobj_pool_entity(

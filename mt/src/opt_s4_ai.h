@@ -171,7 +171,6 @@ inline constexpr size_t   kSqActiveSearchersOff    = 0x00c0u;
 inline constexpr size_t   kSqSharedContPtrOff      = 0x02d8u;
 inline constexpr size_t   kSharedContRingOff       = 0x0080u;
 
-inline constexpr size_t   kGalObjHandleOff         = 0x0008u;
 inline constexpr size_t   kGalObjCtrlCountryOff    = 0x006cu;
 inline constexpr size_t   kGalObjHyperDataOff      = 0x0650u;
 inline constexpr size_t   kGalObjHyperCntOff       = 0x065cu;
@@ -182,7 +181,6 @@ inline constexpr size_t   kGalObjOwnerCountryOff   = 0x1598u;
 inline constexpr size_t   kHyperlaneStride         = 0x0020u;
 inline constexpr size_t   kHyperlaneTargetOff      = 0x0008u;
 
-inline constexpr size_t   kBypassHandleOff         = 0x0008u;
 inline constexpr size_t   kBypassSys18Off          = 0x0018u;
 inline constexpr size_t   kBypassConnDataOff       = 0x0040u;
 inline constexpr size_t   kBypassConnCntOff        = 0x004cu;
@@ -563,6 +561,47 @@ const uint8_t* s4_ai_test_resolve_country(const uint8_t* pool, const uint8_t* nu
 const uint8_t* s4_ai_test_resolve_megastructure(const uint8_t* pool, const uint8_t* null_obj, uint32_t handle) noexcept;
 const uint8_t* s4_ai_test_resolve_cosmic_storm(const uint8_t* pool, const uint8_t* null_obj, uint32_t handle) noexcept;
 int32_t        s4_ai_test_read_galobj_max_id(const uint8_t* gal_pool) noexcept;
+
+// Phase 3E unit-test entry points for CBypass.handle & CGalacticObject.handle views
+struct S4AiPathTestEnv {
+    uintptr_t exe_base      = 0;
+    uint32_t  verify_every  = 0;
+    MtLogFn   log_fn        = nullptr;
+
+    int64_t* (__fastcall* orig_ai_find_safe_path)(int64_t* out_cost, void* src_sys, void* dst_sys, void* out_path, const void* ctx) = nullptr;
+    uint8_t  (__fastcall* orig_bypass_can_use)(const void* bypass, const void* country) = nullptr;
+    uint8_t  (__fastcall* fn_country_can_enter)(const void* country, const void* sys) = nullptr;
+    int32_t  (__fastcall* fn_ai_safe_pass_pred)(const void* sys, const void* ctx) = nullptr;
+    int64_t* (__fastcall* fn_ai_safe_edge_cost)(int64_t* out_cost, const void* sys_u, const void* sys_v, int32_t edge_idx, const void* ctx) = nullptr;
+    void     (__fastcall* fn_pdx_ptr_arr_insert)(void* arr, int32_t idx, void** val_ptr) = nullptr;
+
+    int64_t* (__fastcall* orig_fleet_path_std)(int64_t* out_cost, void* src_sys, void* dst_sys, void* out_list, const void* ctx, const void* extra) = nullptr;
+    int64_t* (__fastcall* orig_fleet_path_alt)(int64_t* out_cost, void* src_sys, void* dst_sys, void* out_list, const void* ctx, const void* extra) = nullptr;
+    uint8_t  (__fastcall* fn_fleet_hyper_allow)(const void* sys_u, const void* sys_v, const void* ctx) = nullptr;
+    int32_t  (__fastcall* fn_fleet_pass_std)(const void* sys_v, const void* ctx, const void* extra) = nullptr;
+    int32_t  (__fastcall* fn_fleet_pass_alt)(const void* sys_v, const void* ctx, const void* extra) = nullptr;
+    int64_t* (__fastcall* fn_fleet_edge_cost)(int64_t* out_cost, const void* sys_u, const void* sys_v, int32_t edge_idx, const void* ctx) = nullptr;
+    int64_t* (__fastcall* fn_fleet_emit_list)(const S4AiPathNode32* dst_node, void* unused_rdx, void* out_list) = nullptr;
+    uint8_t  (__fastcall* fn_country_hazard_check)(const void* country, const void* sys_v, int32_t cloak_field) = nullptr;
+};
+
+uint8_t  s4_ai_test_bypass_can_use_verify_eval(
+    const void*          bp,
+    const void*          country,
+    S4AiBypassCache&     cache,
+    const S4AiBypassEnv& env,
+    bool                 in_ai,
+    uint64_t             ai_epoch,
+    S4AiBypassOrigFn     orig_fn,
+    MtLogFn              log_fn,
+    uint64_t*            out_verify_checks,
+    uint64_t*            out_verify_mismatches) noexcept;
+bool     s4_ai_test_begin_path_session(const S4AiPathTestEnv& env) noexcept;
+void     s4_ai_test_set_verify_every(uint32_t verify_every) noexcept;
+bool     s4_ai_test_clear_fleetpath_node_sys_ptr(int32_t node_idx) noexcept;
+int64_t* s4_ai_test_invoke_ai_find_safe_path(int64_t* out_cost, void* src_sys, void* dst_sys, void* out_path, const void* ctx);
+int64_t* s4_ai_test_invoke_fleet_path(uint8_t variant, int64_t* out_cost, void* src_sys, void* dst_sys, void* out_list, const void* ctx, const void* extra);
+void     s4_ai_test_end_path_session() noexcept;
 
 // Verify-table & stats accessors
 size_t            get_s4_ai_verify_table(const S4AiVerifyEntry** out_entries);

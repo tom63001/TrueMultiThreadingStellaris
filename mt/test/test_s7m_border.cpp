@@ -27,6 +27,7 @@
 namespace {
 
 constexpr size_t kFixtureCountryHandleOff = 0x20u;
+constexpr size_t kFixtureGalObjHandleOff  = 0x08u;
 
 int g_pass = 0;
 int g_fail = 0;
@@ -888,7 +889,7 @@ void test6_phase2d_sparse_pool_scan_and_sentinel_resolvers() {
 
             auto make_sys = [](std::vector<uint8_t>& s, uint32_t h, const HyperEdge32* edges, int32_t cnt) {
                 s.assign(0x700u, 0u);
-                *reinterpret_cast<uint32_t*>(s.data() + mts::s7m::border_rva::kGalObjHandleOff)              = h;
+                *reinterpret_cast<uint32_t*>(s.data() + kFixtureGalObjHandleOff)                              = h;
                 *reinterpret_cast<const HyperEdge32**>(s.data() + mts::s7m::border_rva::kGalObjHyperDataOff) = edges;
                 *reinterpret_cast<int32_t*>(s.data() + mts::s7m::border_rva::kGalObjHyperCntOff)             = cnt;
             };
@@ -1094,7 +1095,7 @@ void test7_phase3d_country_const_view_border_detours() {
             sys_bps[5] = { 0x02000003u };
 
             std::vector<uint8_t> null_gal(0x700u, 0u), sys_buf[6];
-            *reinterpret_cast<uint32_t*>(null_gal.data() + rva::kGalObjHandleOff) = 0xFFFFFFFFu;
+            *reinterpret_cast<uint32_t*>(null_gal.data() + kFixtureGalObjHandleOff) = 0xFFFFFFFFu;
             SparsePool gal_pool{};
             gal_pool.init(16u, 5);
             for (int32_t u = 0; u < 6; ++u) {
@@ -1102,7 +1103,7 @@ void test7_phase3d_country_const_view_border_detours() {
                 if (u + 1 < 6) sys_edges[u].push_back(HyperEdge32{ {}, 0x01000000u | static_cast<uint32_t>(u + 1), 0u, 400000LL, 0u });
                 sys_buf[u].assign(0x700u, 0u);
                 *reinterpret_cast<const uintptr_t**>(sys_buf[u].data())                         = vt_hi_true;
-                *reinterpret_cast<uint32_t*>(sys_buf[u].data() + rva::kGalObjHandleOff)         = 0x01000000u | static_cast<uint32_t>(u);
+                *reinterpret_cast<uint32_t*>(sys_buf[u].data() + kFixtureGalObjHandleOff)       = 0x01000000u | static_cast<uint32_t>(u);
                 *reinterpret_cast<const HyperEdge32**>(sys_buf[u].data() + rva::kGalObjHyperDataOff) = sys_edges[u].data();
                 *reinterpret_cast<int32_t*>(sys_buf[u].data() + rva::kGalObjHyperCntOff)        = static_cast<int32_t>(sys_edges[u].size());
                 *reinterpret_cast<const uint32_t**>(sys_buf[u].data() + rva::kGalObjBpDataOff)  = sys_bps[u].empty() ? nullptr : sys_bps[u].data();
@@ -1249,6 +1250,207 @@ void test7_phase3d_country_const_view_border_detours() {
     if (mock_pe)    VirtualFree(mock_pe, 0, MEM_RELEASE);
 }
 
+void test8_phase3e_galobj_const_view_target_sys_handle() {
+    std::printf("[Test 8] Phase 3E GalacticObjectConstView CGalacticObject.handle (+0x08) in GetBorderDistanceToSystem...\n");
+    using Hdr = ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseHeaderLayout;
+    namespace rva = mts::s7m::border_rva;
+
+    struct Slot16 { uint64_t meta = 0; const void* ptr = nullptr; };
+    struct SparsePool {
+        uint8_t hdr[0x40]{};
+        std::vector<Slot16> slots;
+        void init(uint32_t cap, int32_t max_id) {
+            std::memset(hdr, 0, sizeof(hdr));
+            slots.assign(cap, Slot16{});
+            Slot16* sp = cap ? slots.data() : nullptr;
+            std::memcpy(hdr + Hdr::kSlotsOffset.bytes(), &sp, 8u);
+            std::memcpy(hdr + Hdr::kCapacityOffset.bytes(), &cap, 4u);
+            std::memcpy(hdr + Hdr::kMaxIdOffset.bytes(), &max_id, 4u);
+        }
+        void put(uint32_t idx, const void* obj) { slots[idx].ptr = obj; }
+    };
+
+    constexpr size_t kMockPeSpan = 0x03500000u;
+    uint8_t* mock_pe = static_cast<uint8_t*>(VirtualAlloc(nullptr, kMockPeSpan, MEM_RESERVE, PAGE_NOACCESS));
+    uint8_t* hi_vt_page = nullptr;
+    for (uintptr_t hint : { 0x00000BEE00000000ULL, 0x0000099900000000ULL, 0x0000135700000000ULL, 0x0000246800000000ULL }) {
+        hi_vt_page = static_cast<uint8_t*>(
+            VirtualAlloc(reinterpret_cast<void*>(hint), 0x1000u, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+        if (hi_vt_page) break;
+    }
+    if (!hi_vt_page) {
+        hi_vt_page = static_cast<uint8_t*>(VirtualAlloc(nullptr, 0x1000u, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+    }
+    uint8_t* lo_vt_page = nullptr;
+    for (uintptr_t hint : { 0x0000000300000000ULL, 0x0000000200000000ULL, 0x0000000500000000ULL }) {
+        lo_vt_page = static_cast<uint8_t*>(
+            VirtualAlloc(reinterpret_cast<void*>(hint), 0x1000u, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+        if (lo_vt_page) break;
+    }
+    if (!lo_vt_page) {
+        lo_vt_page = static_cast<uint8_t*>(VirtualAlloc(nullptr, 0x1000u, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+    }
+
+    check_cond(mock_pe != nullptr && hi_vt_page != nullptr && lo_vt_page != nullptr,
+               "Phase 3E allocated mock PE and +0x04/+0x0c neighbor-poison vtable pages");
+    if (mock_pe && hi_vt_page && lo_vt_page) {
+        auto commit_rva = [&](uint32_t target_rva) -> bool {
+            const uintptr_t page = (reinterpret_cast<uintptr_t>(mock_pe) + target_rva) & ~uintptr_t{0xFFFu};
+            return VirtualAlloc(reinterpret_cast<void*>(page), 0x2000u, MEM_COMMIT, PAGE_READWRITE) != nullptr;
+        };
+        const bool ok_pe = commit_rva(rva::kGalObjPoolPtr) &&
+                           commit_rva(rva::kNullGalObjPtr) &&
+                           commit_rva(rva::kGameStatePtr) &&
+                           commit_rva(rva::kBypassPoolPtr) &&
+                           commit_rva(rva::kNullBypassPtr) &&
+                           commit_rva(rva::kGlobalDistMatrix) &&
+                           commit_rva(rva::kGlobalHopMatrix) &&
+                           commit_rva(rva::kHyperlaneBaseCostPtr) &&
+                           commit_rva(rva::kHyperlaneBaseSpeedPtr);
+        check_cond(ok_pe, "Phase 3E committed mock global RVA pages");
+        if (ok_pe) {
+            const uintptr_t base_addr = reinterpret_cast<uintptr_t>(mock_pe);
+            auto* vt_hi_true = reinterpret_cast<uintptr_t*>(hi_vt_page + 0x0900u);
+            auto* vt_lo_true = reinterpret_cast<uintptr_t*>(lo_vt_page + 0x0010u);
+            vt_hi_true[0] = 0u; vt_hi_true[1] = base_addr + rva::kFnRetTrue;
+            vt_lo_true[0] = 0u; vt_lo_true[1] = base_addr + rva::kFnRetTrue;
+
+            // 6-star chain 0 - 1 - 2 - 3 - 4 - 5 (num_nodes == 6)
+            const std::vector<std::tuple<int32_t, int32_t, int64_t>> chain_edges = {
+                { 0, 1, 400000LL }, { 1, 2, 400000LL }, { 2, 3, 400000LL }, { 3, 4, 400000LL }, { 4, 5, 400000LL }
+            };
+            const auto ref_base = make_test_base_graph(6, chain_edges, 100000LL, 100000LL);
+            const RefTriMatrix ref_mat = build_ref_triangular_matrix(ref_base);
+
+            uint8_t* dm = mock_pe + rva::kGlobalDistMatrix;
+            uint8_t* hm = mock_pe + rva::kGlobalHopMatrix;
+            *reinterpret_cast<const int64_t**>(dm + rva::kTriMatValuesDataOff)  = ref_mat.dists.data();
+            *reinterpret_cast<int32_t*>(dm + rva::kTriMatValuesSizeOff)         = static_cast<int32_t>(ref_mat.dists.size());
+            *reinterpret_cast<const uint32_t**>(dm + rva::kTriMatRowOffDataOff) = ref_mat.row_offsets.data();
+            *reinterpret_cast<int32_t*>(dm + rva::kTriMatRowOffSizeOff)         = static_cast<int32_t>(ref_mat.row_offsets.size());
+            *reinterpret_cast<const uint16_t**>(hm + rva::kTriMatValuesDataOff) = ref_mat.hops.data();
+            *reinterpret_cast<int32_t*>(hm + rva::kTriMatValuesSizeOff)         = static_cast<int32_t>(ref_mat.hops.size());
+            *reinterpret_cast<const uint32_t**>(hm + rva::kTriMatRowOffDataOff) = ref_mat.row_offsets.data();
+            *reinterpret_cast<int32_t*>(hm + rva::kTriMatRowOffSizeOff)         = static_cast<int32_t>(ref_mat.row_offsets.size());
+            *reinterpret_cast<int64_t*>(mock_pe + rva::kHyperlaneBaseCostPtr)   = 100000LL;
+            *reinterpret_cast<int64_t*>(mock_pe + rva::kHyperlaneBaseSpeedPtr)  = 100000LL;
+
+            struct HyperEdge32 {
+                uint8_t  pad0[8]{};
+                uint32_t target = 0;
+                uint32_t pad1   = 0;
+                int64_t  weight = 0;
+                uint64_t pad2   = 0;
+            };
+            constexpr uint32_t kActiveGenTag = 0x7A000000u;
+            constexpr uint32_t kActiveSys4H  = kActiveGenTag | 4u;
+
+            std::vector<HyperEdge32> sys_edges[6];
+            std::vector<uint8_t> null_gal(0x700u, 0xCCu), sys_buf[6];
+            *reinterpret_cast<uint32_t*>(null_gal.data() + kFixtureGalObjHandleOff) = 0xFFFFFFFFu;
+            SparsePool gal_pool{};
+            gal_pool.init(16u, 5);
+            for (int32_t u = 0; u < 6; ++u) {
+                if (u > 0)     sys_edges[u].push_back(HyperEdge32{ {}, kActiveGenTag | static_cast<uint32_t>(u - 1), 0u, 400000LL, 0u });
+                if (u + 1 < 6) sys_edges[u].push_back(HyperEdge32{ {}, kActiveGenTag | static_cast<uint32_t>(u + 1), 0u, 400000LL, 0u });
+                sys_buf[u].assign(0x700u, 0xCCu);
+                *reinterpret_cast<const uintptr_t**>(sys_buf[u].data())                              = vt_hi_true;
+                *reinterpret_cast<uint32_t*>(sys_buf[u].data() + kFixtureGalObjHandleOff)            = kActiveGenTag | static_cast<uint32_t>(u);
+                *reinterpret_cast<uint32_t*>(sys_buf[u].data() + kFixtureGalObjHandleOff + 4u)       = 0xDEADBEEFu; // +0x0c poison
+                *reinterpret_cast<const HyperEdge32**>(sys_buf[u].data() + rva::kGalObjHyperDataOff) = sys_edges[u].data();
+                *reinterpret_cast<int32_t*>(sys_buf[u].data() + rva::kGalObjHyperCntOff)             = static_cast<int32_t>(sys_edges[u].size());
+                *reinterpret_cast<const uint32_t**>(sys_buf[u].data() + rva::kGalObjBpDataOff)       = nullptr;
+                *reinterpret_cast<int32_t*>(sys_buf[u].data() + rva::kGalObjBpCntOff)                = 0;
+                gal_pool.put(static_cast<uint32_t>(u), sys_buf[u].data());
+            }
+
+            // Build candidate target buffers with +0x04 (upper dword of vptr) and +0x0c poisoned:
+            //   1) stale_gen_sys4: same slot 4 (<6), different generation (0x02 != 0x7A), +0x0c poisoned with kActiveSys4H
+            //   2) impostor_sys4:  exact active handle kActiveSys4H, +0x0c poisoned with kActiveSys4H, NOT the pointer in gal_pool[4]
+            //   3) oob_sys6:       handle 0x7A000006 (slot 6 == num_nodes, even registered in gal_pool[6] < cap 16), +0x0c = kActiveSys4H
+            auto make_target_cand = [&](std::vector<uint8_t>& buf, const uintptr_t* vt, uint32_t h_08, uint32_t poison_0c) {
+                buf.assign(0x700u, 0xCCu);
+                *reinterpret_cast<const uintptr_t**>(buf.data())                        = vt;
+                *reinterpret_cast<uint32_t*>(buf.data() + kFixtureGalObjHandleOff)      = h_08;
+                *reinterpret_cast<uint32_t*>(buf.data() + kFixtureGalObjHandleOff + 4u) = poison_0c;
+            };
+            std::vector<uint8_t> stale_gen_sys4, impostor_sys4, oob_sys6;
+            make_target_cand(stale_gen_sys4, vt_lo_true, 0x02000004u,  kActiveSys4H);
+            make_target_cand(impostor_sys4,  vt_lo_true, kActiveSys4H, kActiveSys4H);
+            make_target_cand(oob_sys6,       vt_lo_true, 0x7A000006u,  kActiveSys4H);
+            gal_pool.put(6u, oob_sys6.data());
+
+            const uint32_t valid_poison_04 = *reinterpret_cast<const uint32_t*>(sys_buf[4].data() + 0x04u);
+            const uint32_t cand_poison_04  = *reinterpret_cast<const uint32_t*>(stale_gen_sys4.data() + 0x04u);
+            check_cond(valid_poison_04 != kActiveSys4H && (cand_poison_04 & 0x00FFFFFFu) < 6u,
+                       "Phase 3E neighbor poison at +0x04/+0x0c differs from +0x08 handle and keeps +0x04 low24 in-bounds on fallback fixtures");
+
+            SparsePool empty_bp_pool{};
+            empty_bp_pool.init(4u, -1);
+            std::vector<uint8_t> gs(0x600u, 0u), null_bp(0x90u, 0u);
+            *reinterpret_cast<const void**>(mock_pe + rva::kGalObjPoolPtr) = gal_pool.hdr;
+            *reinterpret_cast<const void**>(mock_pe + rva::kNullGalObjPtr) = null_gal.data();
+            *reinterpret_cast<const void**>(mock_pe + rva::kBypassPoolPtr) = empty_bp_pool.hdr;
+            *reinterpret_cast<const void**>(mock_pe + rva::kNullBypassPtr) = null_bp.data();
+            *reinterpret_cast<const void**>(mock_pe + rva::kGameStatePtr)  = gs.data();
+
+            const uint32_t owned_sys0[1] = { kActiveGenTag | 0u };
+            std::vector<uint8_t> c_a(0x3A00u, 0xCCu);
+            *reinterpret_cast<const uintptr_t**>(c_a.data() + rva::kCountryIfaceOff)         = vt_hi_true;
+            *reinterpret_cast<uint32_t*>(c_a.data() + kFixtureCountryHandleOff)              = 0x03000011u;
+            *reinterpret_cast<uint32_t*>(c_a.data() + kFixtureCountryHandleOff + 4u)         = 0xDEADBEEFu;
+            *reinterpret_cast<const uint8_t**>(c_a.data() + rva::kCountryBordersOff + rva::kBordersCountryPtrOff) = c_a.data();
+            *reinterpret_cast<const uint32_t**>(c_a.data() + rva::kCountryBordersSysDataOff) = owned_sys0;
+            *reinterpret_cast<int32_t*>(c_a.data() + rva::kCountryBordersSysCntOff)          = 1;
+            *reinterpret_cast<const uint32_t**>(c_a.data() + rva::kCountryUsableBpDataOff)   = nullptr;
+            *reinterpret_cast<int32_t*>(c_a.data() + rva::kCountryUsableBpCntOff)            = 0;
+            uint8_t* borders_a = c_a.data() + rva::kCountryBordersOff;
+
+            mts::s7m::S7BorderTestEnv env{};
+            env.exe_base                = base_addr;
+            env.orig_border_dist        = &mock_p3d_orig_border_dist;
+            env.orig_border_dist_to_sys = &mock_p3d_orig_border_dist_to_sys;
+            env.fn_shares_border        = &mock_p3d_shares_border;
+            mts::s7m::s7m_border_test_configure_env(&env);
+            g_p3d_orig_dist_calls   = 0u;
+            g_p3d_orig_to_sys_calls = 0u;
+            g_p3d_shares_border_ret = 0u;
+
+            // 1. Valid registered high-generation target (0x7A000004) succeeds on fast path despite +0x04/+0x0c poison
+            const int32_t h_ok = mts::s7m::s7m_border_test_invoke_get_border_distance_to_sys(borders_a, sys_buf[4].data());
+            check_cond(h_ok == 4 && g_p3d_orig_to_sys_calls == 0u,
+                       "Phase 3E valid high-generation target_sys (0x7A000004) resolves on fast path (4 hops, 0 fallbacks)");
+
+            // 2. Same-slot different-generation handle (0x02000004 vs active 0x7A000004) falls back to orig_border_dist_to_sys
+            const auto st0 = mts::s7m::get_s7m_border_stats();
+            const int32_t h_stale = mts::s7m::s7m_border_test_invoke_get_border_distance_to_sys(borders_a, stale_gen_sys4.data());
+            const auto st1 = mts::s7m::get_s7m_border_stats();
+            check_cond(h_stale == 7772 && g_p3d_orig_to_sys_calls == 1u &&
+                       st1.to_sys_fallback == st0.to_sys_fallback + 1u,
+                       "Phase 3E same-slot different-generation target_sys handle falls back to orig_border_dist_to_sys");
+
+            // 3. Mismatched pool pointer carrying identical 32-bit handle (0x7A000004) falls back to orig_border_dist_to_sys
+            const int32_t h_impostor = mts::s7m::s7m_border_test_invoke_get_border_distance_to_sys(borders_a, impostor_sys4.data());
+            const auto st2 = mts::s7m::get_s7m_border_stats();
+            check_cond(h_impostor == 7772 && g_p3d_orig_to_sys_calls == 2u &&
+                       st2.to_sys_fallback == st1.to_sys_fallback + 1u,
+                       "Phase 3E mismatched pool pointer with matching 32-bit handle falls back to orig_border_dist_to_sys");
+
+            // 4. OOB node index (slot 6 == num_nodes, even when present in gal_pool[6]) falls back to orig_border_dist_to_sys
+            const int32_t h_oob = mts::s7m::s7m_border_test_invoke_get_border_distance_to_sys(borders_a, oob_sys6.data());
+            const auto st3 = mts::s7m::get_s7m_border_stats();
+            check_cond(h_oob == 7772 && g_p3d_orig_to_sys_calls == 3u &&
+                       st3.to_sys_fallback == st2.to_sys_fallback + 1u,
+                       "Phase 3E OOB target_sys index (tgt_idx >= num_nodes) falls back to orig_border_dist_to_sys");
+
+            mts::s7m::s7m_border_test_configure_env(nullptr);
+        }
+    }
+    if (lo_vt_page) VirtualFree(lo_vt_page, 0, MEM_RELEASE);
+    if (hi_vt_page) VirtualFree(hi_vt_page, 0, MEM_RELEASE);
+    if (mock_pe)    VirtualFree(mock_pe, 0, MEM_RELEASE);
+}
+
 } // namespace
 
 int main() {
@@ -1259,6 +1461,7 @@ int main() {
     test5_concurrent_16_threads_and_perf();
     test6_phase2d_sparse_pool_scan_and_sentinel_resolvers();
     test7_phase3d_country_const_view_border_detours();
+    test8_phase3e_galobj_const_view_target_sys_handle();
 
     std::printf("test_s7m_border: %d passed, %d failed\n", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;

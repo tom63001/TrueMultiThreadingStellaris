@@ -135,7 +135,6 @@ inline constexpr uint32_t kScopeEmptyStrData          = 0x03357b68u;
 inline constexpr uint32_t kModNodeVecGrowthFloat      = 0x027a3270u;
 
 // Verified struct field offsets
-inline constexpr size_t   kGalObjHandleOff            = 0x08u;
 inline constexpr size_t   kGalObjSectorOff            = 0x644u;
 inline constexpr size_t   kGalObjHyperlanesDataOff    = 0x650u;
 inline constexpr size_t   kGalObjHyperlanesCountOff   = 0x65cu;
@@ -337,6 +336,29 @@ uint8_t s4_daily_test_invoke_can_see_fleet(
     void*                       country,
     void*                       fleet,
     uint8_t                     flag) noexcept;
+
+struct S4SysBlocksTestEnv {
+    uintptr_t mock_exe_base = 0;
+    uint8_t   (__fastcall* orig_sys_blocks)(void*, void*) = nullptr;
+    void      (__fastcall* pass_body)(void*, uint32_t, uint32_t, uint32_t) = nullptr;
+};
+void    s4_daily_test_run_sensor_pass(const S4SysBlocksTestEnv& env);
+uint8_t s4_daily_test_invoke_sys_blocks_sensors(
+    void*                                        rule_mgr,
+    void*                                        sys,
+    uint8_t (__fastcall* fallback_orig)(void*, void*) = nullptr) noexcept;
+
+struct S4SectorFindTestEnv {
+    uintptr_t mock_exe_base = 0;
+    bool      cache_active  = true;
+    bool      reset_cache   = false;
+    uint8_t   (__fastcall* orig_sector_find)(void*, void*) = nullptr;
+    void*     (__fastcall* fn_planet_coord)(void*)         = nullptr;
+};
+uint8_t s4_daily_test_invoke_sector_find_best(
+    const S4SectorFindTestEnv& env,
+    void*                      sector_list_ptr,
+    void*                      dst_sys) noexcept;
 
 // Verify-table & stats accessors
 size_t               get_s4_daily_verify_table(const S4DailyVerifyEntry** out_entries);

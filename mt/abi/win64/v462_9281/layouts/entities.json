@@ -36,7 +36,9 @@
         }
       ],
       "consumers": [
+        "opt_ai",
         "opt_daily",
+        "opt_distmatrix",
         "opt_s4_ai",
         "opt_s4_daily",
         "opt_s5_daily",
@@ -68,6 +70,12 @@
           "functions": {
             "resolve_galobj_pool_obj": [
               "handle"
+            ],
+            "detour_ai_find_safe_path": [
+              "handle"
+            ],
+            "fleet_find_path_impl": [
+              "handle"
             ]
           }
         },
@@ -80,6 +88,12 @@
               "handle"
             ],
             "s4_sector_build_reach_set": [
+              "handle"
+            ],
+            "detour_sys_blocks_sensors": [
+              "handle"
+            ],
+            "detour_sector_find_best": [
               "handle"
             ]
           }
@@ -113,6 +127,9 @@
               "handle"
             ],
             "extract_base_graph_locked": [
+              "handle"
+            ],
+            "detour_get_border_distance_to_sys": [
               "handle"
             ]
           }
@@ -159,11 +176,38 @@
               "handle"
             ]
           }
+        },
+        "opt_ai": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "is_valid_gal_obj_ptr": [
+              "handle"
+            ],
+            "extract_stellaris_hyperlane_input": [
+              "handle"
+            ]
+          }
+        },
+        "opt_distmatrix": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_galactic_object": [
+              "handle"
+            ],
+            "extract_and_validate_csr": [
+              "handle"
+            ],
+            "detour_recalc_galactic_distance_matrix": [
+              "handle"
+            ]
+          }
         }
       },
       "candidate_consumers": [
-        "opt_ai",
-        "opt_distmatrix",
         "opt_micro",
         "opt_s4_micro"
       ]
@@ -420,6 +464,7 @@
         }
       ],
       "consumers": [
+        "opt_ai",
         "opt_daily",
         "opt_s4_ai",
         "opt_s4_daily",
@@ -513,6 +558,9 @@
           "functions": {
             "resolve_country_pool_entity": [
               "handle"
+            ],
+            "get_country_handle": [
+              "handle"
             ]
           }
         },
@@ -564,10 +612,22 @@
               "handle"
             ]
           }
+        },
+        "opt_ai": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "get_or_build_country_snapshot": [
+              "handle"
+            ],
+            "handle_bypass_dist_query": [
+              "handle"
+            ]
+          }
         }
       },
       "candidate_consumers": [
-        "opt_ai",
         "opt_micro",
         "opt_s4_micro",
         "opt_s7m_army"
@@ -1070,6 +1130,15 @@
           "functions": {
             "resolve_bypass_pool_obj": [
               "handle"
+            ],
+            "build_cross_phase_stamps": [
+              "handle"
+            ],
+            "bypass_can_use_cached_core": [
+              "handle"
+            ],
+            "country_can_use_bypass_fleet": [
+              "handle"
             ]
           }
         },
@@ -1079,6 +1148,9 @@
           ],
           "functions": {
             "resolve_bypass_pool_entity": [
+              "handle"
+            ],
+            "resolve_valid_usable_bypass": [
               "handle"
             ]
           }

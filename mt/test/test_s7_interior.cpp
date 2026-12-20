@@ -976,6 +976,9 @@ static void run_test_16thread_concurrent_stress() {
 
 namespace live_mock {
 
+constexpr size_t kFixtureBypassHandleOff  = 0x08u;
+constexpr size_t kFixtureCountryHandleOff = 0x20u;
+
 static bool __fastcall vfn_ret_true(const void*) noexcept { return true; }
 static bool __fastcall vfn_ret_false(const void*) noexcept { return false; }
 
@@ -1074,7 +1077,7 @@ static bool __fastcall mock_orig_0x004a83b0(
     const auto* bb = static_cast<const uint8_t*>(btype);
     const uint8_t flags = *reinterpret_cast<const uint8_t*>(bb + mts::s7_interior_rva::kBldgTypeFlagsOff);
     const int32_t cat   = *reinterpret_cast<const int32_t*>(bb + mts::s7_interior_rva::kBldgTypeOwnerCatOff);
-    const uint32_t ch   = *reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(country) + mts::s7_interior_rva::kCountryHandleOff);
+    const uint32_t ch   = *reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(country) + kFixtureCountryHandleOff);
     if (!is_upgrade && ((flags & 0x40u) == 0u)) return false;
     if (cat == 0 && g_owner_iface_handle != ch) return false;
     if (cat != 0) return false;
@@ -1115,6 +1118,30 @@ static void write_prologue_and_jmp(
         src[0] = 0xE9u;
         const int32_t rel = static_cast<int32_t>(dst - (src + 5));
         std::memcpy(src + 1, &rel, sizeof(rel));
+    }
+
+    static uint64_t    g_p3e_bp_can_use_calls      = 0u;
+    static bool        g_p3e_oob_bp_usable         = false;
+    static const void* g_p3e_last_bp_ptr           = nullptr;
+    static uint64_t    g_p3e_orig_cb_calls         = 0u;
+    static uint32_t    g_p3e_last_queued_country_h = 0u;
+
+    static bool __fastcall p3e_mock_bp_usable(const void* bp, const void*) {
+        ++g_p3e_bp_can_use_calls;
+        g_p3e_last_bp_ptr = bp;
+        return g_p3e_oob_bp_usable;
+    }
+
+    static int32_t __fastcall p3e_mock_cnt_queued_zone(const void*, const void*, int32_t, int32_t, uint32_t country_h) {
+        g_p3e_last_queued_country_h = country_h;
+        return 0;
+    }
+
+    static bool __fastcall p3e_mock_orig_0x004a83b0(
+        const void*, const void*, const void*, const void*, const void*, bool, bool, void*)
+    {
+        ++g_p3e_orig_cb_calls;
+        return true;
     }
 } // namespace live_mock
 
@@ -1518,6 +1545,267 @@ static void run_test_live_detour_and_shadow_verifier() {
     VirtualFree(img, 0u, MEM_RELEASE);
 }
 
+// ============================================================================
+// Test 6: Phase 3E BypassConstView & CountryConstView Live Adapter Verification
+// ============================================================================
+
+static void run_test_phase3e_bypass_and_country_views() {
+    std::printf("\n[Test 6] Phase 3E BypassConstView & CountryConstView Live Adapter Verification\n");
+
+    constexpr size_t kImageSize = 0x03600000u;
+    uint8_t* img = static_cast<uint8_t*>(
+        VirtualAlloc(nullptr, kImageSize, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE));
+    check_cond(img != nullptr, "Phase 3E: allocated synthetic RWX PE image");
+    if (!img) return;
+
+    // High-VA vtable (>4 GiB) keeps +0x00..+0x07 valid for call_vtable_is_valid(bp)
+    // while guaranteeing non-zero 32-bit neighbor poison at +0x04 on every CBypass.
+    void* hi_vt_mem = nullptr;
+    for (uintptr_t hint = 0x000002CC00000000ULL;
+         hint <= 0x000006CC00000000ULL && !hi_vt_mem;
+         hint += 0x0000008000000000ULL)
+    {
+        hi_vt_mem = VirtualAlloc(reinterpret_cast<void*>(hint), 4096u, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    }
+    if (!hi_vt_mem) {
+        hi_vt_mem = VirtualAlloc(nullptr, 4096u, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    }
+    uintptr_t* hi_vt_valid   = hi_vt_mem ? static_cast<uintptr_t*>(hi_vt_mem) : live_mock::g_vtbl_valid;
+    uintptr_t* hi_vt_invalid = hi_vt_mem ? (static_cast<uintptr_t*>(hi_vt_mem) + 16) : live_mock::g_vtbl_invalid;
+    if (hi_vt_mem) {
+        std::memcpy(hi_vt_valid,   live_mock::g_vtbl_valid,   sizeof(live_mock::g_vtbl_valid));
+        std::memcpy(hi_vt_invalid, live_mock::g_vtbl_invalid, sizeof(live_mock::g_vtbl_invalid));
+    }
+
+    live_mock::g_mock_base = reinterpret_cast<uintptr_t>(img);
+    const mts::S7InteriorVerifyEntry* table = nullptr;
+    mts::get_s7_interior_verify_table(&table);
+
+    live_mock::write_prologue_and_jmp(
+        img + mts::s7_interior_rva::kGetReachableSystems,
+        table[0].expected_bytes, 0x5Bu, 0x5Du,
+        reinterpret_cast<void*>(&live_mock::mock_orig_0x0060e050));
+    live_mock::write_prologue_and_jmp(
+        img + mts::s7_interior_rva::kCanBuildOnPlanet,
+        table[1].expected_bytes, 0x5Eu, 0x5Du,
+        reinterpret_cast<void*>(&live_mock::p3e_mock_orig_0x004a83b0));
+    live_mock::write_prologue_and_jmp(
+        img + mts::s7_interior_rva::kAiEvalPlanetBuildings,
+        table[2].expected_bytes, 0x5Bu, 0x5Du,
+        reinterpret_cast<void*>(&live_mock::mock_orig_0x00c68500));
+
+    live_mock::write_abs_jmp(img + mts::s7_interior_rva::kCanFleetEnterSystem,       reinterpret_cast<void*>(&live_mock::mock_can_enter_sys));
+    live_mock::write_abs_jmp(img + mts::s7_interior_rva::kCanFleetEnterUnexplored,   reinterpret_cast<void*>(&live_mock::mock_can_unexplored));
+    live_mock::write_abs_jmp(img + mts::s7_interior_rva::kIsSystemUnexplored,        reinterpret_cast<void*>(&live_mock::mock_is_unexplored));
+    live_mock::write_abs_jmp(img + mts::s7_interior_rva::kBypassCanBeUsedBy,         reinterpret_cast<void*>(&live_mock::p3e_mock_bp_usable));
+    live_mock::write_abs_jmp(img + 0x021ecda0u, reinterpret_cast<void*>(&live_mock::mock_pdx_free));
+    live_mock::write_abs_jmp(img + 0x021ecdb0u, reinterpret_cast<void*>(&live_mock::mock_pdx_malloc));
+    live_mock::write_rel_jmp(img + mts::s7_interior_rva::kPdxFree,   img + 0x021ecda0u);
+    live_mock::write_rel_jmp(img + mts::s7_interior_rva::kPdxMalloc, img + 0x021ecdb0u);
+    live_mock::write_abs_jmp(img + mts::s7_interior_rva::kGetBranchOfficeOwner,      reinterpret_cast<void*>(&live_mock::mock_get_branch_owner));
+    live_mock::write_abs_jmp(img + mts::s7_interior_rva::kResolveOwnerIface,         reinterpret_cast<void*>(&live_mock::mock_resolve_owner_iface));
+    live_mock::write_abs_jmp(img + mts::s7_interior_rva::kIsPlanetUnderColonization, reinterpret_cast<void*>(&live_mock::mock_is_colonizing));
+    live_mock::write_abs_jmp(img + mts::s7_interior_rva::kPlanetHasCapitalBuilding,  reinterpret_cast<void*>(&live_mock::mock_has_capital));
+    live_mock::write_abs_jmp(img + mts::s7_interior_rva::kBuildingHasPlanetCap,      reinterpret_cast<void*>(&live_mock::mock_has_p_cap));
+    live_mock::write_abs_jmp(img + mts::s7_interior_rva::kBuildingGetPlanetCap,      reinterpret_cast<void*>(&live_mock::mock_get_p_cap));
+    live_mock::write_abs_jmp(img + mts::s7_interior_rva::kPlanetCountBuilding,       reinterpret_cast<void*>(&live_mock::mock_cnt_bldg));
+    live_mock::write_abs_jmp(img + mts::s7_interior_rva::kPlanetCountQueuedInZone,   reinterpret_cast<void*>(&live_mock::p3e_mock_cnt_queued_zone));
+    live_mock::write_abs_jmp(img + mts::s7_interior_rva::kPlanetGetMaxZoneSlots,     reinterpret_cast<void*>(&live_mock::mock_get_max_zone_slots));
+    FlushInstructionCache(GetCurrentProcess(), img, kImageSize);
+
+    // Stars at slots 0, 1, 2, 5, 6 (avoiding mock_can_enter_sys slot 3 and mock_is_unexplored slot 4)
+    const uint32_t star_slots[5] = { 0u, 1u, 2u, 5u, 6u };
+    std::vector<std::vector<uint8_t>> stars(5, std::vector<uint8_t>(0x1400, 0));
+    std::vector<uint8_t>              null_gal(0x1400, 0);
+    *reinterpret_cast<uint32_t*>(null_gal.data() + 0x08u) = 0xFFFFFFFFu;
+    std::vector<live_mock::PoolSlot16> gal_slots(8);
+    for (size_t i = 0; i < 5u; ++i) {
+        const uint32_t h = (0x01u << 24u) | star_slots[i];
+        *reinterpret_cast<uintptr_t*>(stars[i].data())        = reinterpret_cast<uintptr_t>(hi_vt_valid);
+        *reinterpret_cast<uint32_t*>(stars[i].data() + 0x08u) = h;
+        gal_slots[star_slots[i]].ptr = stars[i].data();
+    }
+
+    // 5 CBypass objects with +0x04 high-VA vtable poison and +0x0c opposite-index neighbor poison:
+    //   bp[0] @ slot 0 (src on Star 0) -> connects to slots {1 (hit=1), 2 (hit=0/miss), 5 (invalid OOB), 6 (valid OOB)}
+    std::vector<std::vector<uint8_t>> bps(5, std::vector<uint8_t>(0x100, 0));
+    std::vector<uint8_t>              null_bp(0x100, 0);
+    *reinterpret_cast<uintptr_t*>(null_bp.data()) = reinterpret_cast<uintptr_t>(hi_vt_invalid);
+    *reinterpret_cast<uint32_t*>(null_bp.data() + live_mock::kFixtureBypassHandleOff) = 0xFFFFFFFFu;
+
+    auto init_bp = [&](size_t idx, uint32_t slot, uintptr_t* vt, uint32_t sys_h, uint32_t poison_0c) {
+        const uint32_t h = (0x05u << 24u) | slot;
+        *reinterpret_cast<uintptr_t*>(bps[idx].data())                                     = reinterpret_cast<uintptr_t>(vt);
+        *reinterpret_cast<uint32_t*>(bps[idx].data() + live_mock::kFixtureBypassHandleOff) = h;
+        *reinterpret_cast<uint32_t*>(bps[idx].data() + 0x0cu)                              = poison_0c;
+        *reinterpret_cast<uint32_t*>(bps[idx].data() + 0x78u)                              = sys_h;
+    };
+    init_bp(0, 0u, hi_vt_valid,   0x01000000u, 0xCAFE0003u); // src (cache[0] == 1)
+    init_bp(1, 1u, hi_vt_valid,   0x01000001u, 0xCAFE0003u); // cache hit usable (cache[1] == 1; +0x0c idx 3 is 0)
+    init_bp(2, 2u, hi_vt_valid,   0x01000002u, 0xCAFE0000u); // cache miss/unusable (cache[2] == 0; +0x0c idx 0 is 1)
+    init_bp(3, 5u, hi_vt_invalid, 0x01000005u, 0xCAFE0001u); // invalid bypass @ OOB slot 5 (must reject before CanBeUsedBy)
+    init_bp(4, 6u, hi_vt_valid,   0x01000006u, 0xCAFE0002u); // valid bypass @ OOB slot 6 (falls back to CanBeUsedBy; +0x0c idx 2 is 0)
+
+    uint32_t src_conn[4] = { 0x05000001u, 0x05000002u, 0x05000005u, 0x05000006u };
+    *reinterpret_cast<uint32_t**>(bps[0].data() + 0x40u) = src_conn;
+    *reinterpret_cast<int32_t*>(bps[0].data() + 0x4cu)   = 4;
+    uint32_t s0_bp[1] = { 0x05000000u };
+    *reinterpret_cast<uint32_t**>(stars[0].data() + 0x670u) = s0_bp;
+    *reinterpret_cast<int32_t*>(stars[0].data() + 0x67cu)   = 1;
+
+    std::vector<live_mock::PoolSlot16> bp_slots(8);
+    bp_slots[0].ptr = bps[0].data();
+    bp_slots[1].ptr = bps[1].data();
+    bp_slots[2].ptr = bps[2].data();
+    bp_slots[5].ptr = bps[3].data();
+    bp_slots[6].ptr = bps[4].data();
+
+    // CCountry with +0x1c / +0x24 neighbor poison around +0x20 handle (0x87000005u)
+    std::vector<uint8_t> country(0x3000, 0), null_country(0x3000, 0);
+    constexpr uint32_t kFullCountryHandle     = 0x87000005u;
+    constexpr uint32_t kSameSlotDiffGenHandle = 0x03000005u;
+    uint8_t bp_cache[4] = { 1u, 1u, 0u, 0u };
+    *reinterpret_cast<uint32_t*>(country.data() + 0x1cu)                               = 0xDEADBEEFu;
+    *reinterpret_cast<uint32_t*>(country.data() + live_mock::kFixtureCountryHandleOff) = kFullCountryHandle;
+    *reinterpret_cast<uint32_t*>(country.data() + 0x24u)                               = 0xCAFEBABEu;
+    *reinterpret_cast<uint8_t**>(country.data() + 0x1d0u)                              = bp_cache;
+    *reinterpret_cast<uint32_t*>(country.data() + 0x1dcu)                              = 4u;
+    *reinterpret_cast<uint32_t*>(country.data() + 0x2af0u)                             = 0xFFFFFFFFu;
+    *reinterpret_cast<uint32_t*>(null_country.data() + live_mock::kFixtureCountryHandleOff) = 0xFFFFFFFFu;
+    *reinterpret_cast<uint32_t*>(null_country.data() + 0x2af0u)                             = 0xFFFFFFFFu;
+
+    std::vector<live_mock::PoolSlot16> country_slots(8);
+    country_slots[5].ptr = country.data();
+
+    std::vector<uint8_t> fleet(0x800, 0);
+    *reinterpret_cast<uint32_t*>(fleet.data() + 0x448u) = kFullCountryHandle;
+    *reinterpret_cast<uint32_t*>(fleet.data() + 0x5a8u) = 0x01000000u;
+
+    // Minimal valid zone/planet/btype fixtures for real LiveCanBuildAdapter path
+    std::vector<uint8_t> zslot(0x200, 0), null_zslot(0x200, 0), null_bldg(0x40, 0), planet(0x1200, 0), bt_reg(0x1b00, 0);
+    *reinterpret_cast<uintptr_t*>(zslot.data())      = reinterpret_cast<uintptr_t>(hi_vt_valid);
+    *reinterpret_cast<int32_t*>(zslot.data() + 0x1b4u) = 1; // 1 built < 4 max -> free capacity
+    *reinterpret_cast<uintptr_t*>(null_zslot.data()) = reinterpret_cast<uintptr_t>(hi_vt_invalid);
+    *reinterpret_cast<uintptr_t*>(null_bldg.data())  = reinterpret_cast<uintptr_t>(hi_vt_invalid);
+    *reinterpret_cast<uintptr_t*>(bt_reg.data())     = reinterpret_cast<uintptr_t>(hi_vt_valid);
+    *reinterpret_cast<int32_t*>(bt_reg.data() + 0x1a68u) = 0;     // cat 0 (planet owner == country_h)
+    *reinterpret_cast<uint8_t*>(bt_reg.data() + 0x1a78u) = 0x40u; // direct-buildable, non-capital
+
+    std::vector<live_mock::PoolSlot16> empty_slots(1);
+    auto make_pool = [](std::vector<uint8_t>& pool_mem, live_mock::PoolSlot16* ptr, uint32_t cap, int32_t max_id) {
+        pool_mem.assign(0x40, 0);
+        *reinterpret_cast<void**>(pool_mem.data() + 0x18u)    = ptr;
+        *reinterpret_cast<uint32_t*>(pool_mem.data() + 0x20u) = cap;
+        *reinterpret_cast<int32_t*>(pool_mem.data() + 0x24u)  = max_id;
+    };
+    std::vector<uint8_t> gal_pool, bp_pool, c_pool, d_pool, zl_pool, zs_pool;
+    make_pool(gal_pool, gal_slots.data(),     8u, 6);
+    make_pool(bp_pool,  bp_slots.data(),      8u, 6);
+    make_pool(c_pool,   country_slots.data(), 8u, 5);
+    make_pool(d_pool,   empty_slots.data(),   1u, 0);
+    make_pool(zl_pool,  empty_slots.data(),   1u, 0);
+    make_pool(zs_pool,  empty_slots.data(),   1u, 0);
+
+    *reinterpret_cast<int32_t*>(img + mts::s7_interior_rva::kStationBuildDistMaxGlobal) = 10;
+    *reinterpret_cast<void**>(img + mts::s7_interior_rva::kGalObjPoolPtr)               = gal_pool.data();
+    *reinterpret_cast<void**>(img + mts::s7_interior_rva::kNullGalObjPtr)               = null_gal.data();
+    *reinterpret_cast<void**>(img + mts::s7_interior_rva::kBypassPoolPtr)               = bp_pool.data();
+    *reinterpret_cast<void**>(img + mts::s7_interior_rva::kNullBypassPtr)               = null_bp.data();
+    *reinterpret_cast<void**>(img + mts::s7_interior_rva::kCountryPoolPtr)              = c_pool.data();
+    *reinterpret_cast<void**>(img + mts::s7_interior_rva::kNullCountryPtr)              = null_country.data();
+    *reinterpret_cast<void**>(img + mts::s7_interior_rva::kDistrictPoolPtr)             = d_pool.data();
+    *reinterpret_cast<void**>(img + mts::s7_interior_rva::kNullDistrictPtr)             = null_zslot.data();
+    *reinterpret_cast<void**>(img + mts::s7_interior_rva::kZoneLinkPoolPtr)             = zl_pool.data();
+    *reinterpret_cast<void**>(img + mts::s7_interior_rva::kNullZoneLinkPtr)             = null_zslot.data();
+    *reinterpret_cast<void**>(img + mts::s7_interior_rva::kZoneSlotPoolPtr)             = zs_pool.data();
+    *reinterpret_cast<void**>(img + mts::s7_interior_rva::kNullZoneSlotPtr)             = null_zslot.data();
+    *reinterpret_cast<void**>(img + mts::s7_interior_rva::kNullBuildingPtr)             = null_bldg.data();
+
+    check_cond(mts::hook_engine_init(live_mock::g_mock_base), "Phase 3E: hook_engine_init succeeded");
+    SetEnvironmentVariableW(L"MTS_OPT_S7_INTERIOR", L"1");
+    SetEnvironmentVariableW(L"MTS_S7_INTERIOR_VERIFY", L"0");
+    mts::MtContext ctx{};
+    ctx.exe_base = live_mock::g_mock_base;
+    check_cond(mts::init_opt_s7_interior(ctx).installed, "Phase 3E: installed live S7I detours");
+
+    const uint32_t bp_poison_04 = *reinterpret_cast<const uint32_t*>(bps[1].data() + 0x04u);
+    check_cond(bp_poison_04 != 0u &&
+               *reinterpret_cast<const uint32_t*>(bps[1].data() + 0x0cu) == 0xCAFE0003u &&
+               *reinterpret_cast<const uint32_t*>(bps[2].data() + 0x0cu) == 0xCAFE0000u &&
+               *reinterpret_cast<const uint32_t*>(bps[4].data() + 0x0cu) == 0xCAFE0002u,
+               "Phase 3E 3E-019: CBypass +0x04/+0x0c neighbor poison armed around +0x08 handle");
+
+    // 3E-019 Run A (OOB fallback returns true): cache hit (slot 1), cache miss (slot 2),
+    // invalid OOB bypass skipped before fallback (slot 5), and valid OOB fallback (slot 6 -> Star 6).
+    using FnBfs = mts::S7PdxSystemHopArray* (__fastcall*)(mts::S7PdxSystemHopArray*, void*, uint32_t);
+    const auto fn_bfs = reinterpret_cast<FnBfs>(img + mts::s7_interior_rva::kGetReachableSystems);
+    live_mock::g_p3e_bp_can_use_calls = 0u;
+    live_mock::g_p3e_last_bp_ptr      = nullptr;
+    live_mock::g_p3e_oob_bp_usable    = true;
+    mts::S7PdxSystemHopArray out_oob_ok{};
+    fn_bfs(&out_oob_ok, fleet.data(), 0u);
+    check_cond(live_mock::g_p3e_bp_can_use_calls == 1u &&
+               live_mock::g_p3e_last_bp_ptr == bps[4].data() &&
+               out_oob_ok.size == 3 &&
+               out_oob_ok.data[0].sys == stars[0].data() && out_oob_ok.data[0].hops == 0 &&
+               out_oob_ok.data[1].sys == stars[1].data() && out_oob_ok.data[1].hops == 1 &&
+               out_oob_ok.data[2].sys == stars[4].data() && out_oob_ok.data[2].hops == 1,
+               "Phase 3E 3E-019: BypassConstView handles cache hit, cache miss, IsValid-before-cache, and OOB fallback=true");
+    live_mock::mock_pdx_free(out_oob_ok.data);
+
+    // 3E-019 Run B (OOB fallback returns false): only Star 0 and cached-hit Star 1 are emitted.
+    live_mock::g_p3e_bp_can_use_calls = 0u;
+    live_mock::g_p3e_oob_bp_usable    = false;
+    mts::S7PdxSystemHopArray out_oob_no{};
+    fn_bfs(&out_oob_no, fleet.data(), 0u);
+    check_cond(live_mock::g_p3e_bp_can_use_calls == 1u &&
+               out_oob_no.size == 2 &&
+               out_oob_no.data[0].sys == stars[0].data() &&
+               out_oob_no.data[1].sys == stars[1].data(),
+               "Phase 3E 3E-019: BypassConstView OOB fallback=false excludes OOB destination system");
+    live_mock::mock_pdx_free(out_oob_no.data);
+
+    // 3E-020 Real LiveCanBuildAdapter path (p3e_mock_orig_0x004a83b0 returns true unconditionally,
+    // distinguishing real LiveCanBuildAdapter::get_country_handle from any test double or orig stub!):
+    using FnCb = bool (__fastcall*)(const void*, const void*, const void*, const void*, const void*, bool, bool, void*);
+    const auto fn_cb = reinterpret_cast<FnCb>(img + mts::s7_interior_rva::kCanBuildOnPlanet);
+    live_mock::g_mock_colonizing            = false;
+    live_mock::g_mock_max_zone_slots        = 4;
+    live_mock::g_p3e_orig_cb_calls          = 0u;
+    live_mock::g_p3e_last_queued_country_h  = 0u;
+
+    // Same low-24 slot (5) with differing high byte (0x03 vs 0x87) MUST fast-reject in LiveCanBuildAdapter!
+    live_mock::g_owner_iface_handle = kSameSlotDiffGenHandle;
+    const bool cb_diff_hi = fn_cb(
+        bt_reg.data(), country.data(), planet.data(), zslot.data(), null_bldg.data(), false, false, nullptr);
+    const mts::S7InteriorStatsSnapshot st_after_reject = mts::get_opt_s7_interior_stats();
+    check_cond(!cb_diff_hi &&
+               live_mock::g_p3e_orig_cb_calls == 0u &&
+               st_after_reject.can_build_fast_reject_owner == 1u,
+               "Phase 3E 3E-020: real LiveCanBuildAdapter rejects high-byte differing country handle without calling orig");
+
+    // Exact full 32-bit handle match (0x87000005u) amidst +0x1c/+0x24 poison forwards full handle & reaches orig!
+    live_mock::g_owner_iface_handle = kFullCountryHandle;
+    const bool cb_full_ok = fn_cb(
+        bt_reg.data(), country.data(), planet.data(), zslot.data(), null_bldg.data(), false, false, nullptr);
+    const mts::S7InteriorStatsSnapshot st_after_pass = mts::get_opt_s7_interior_stats();
+    check_cond(cb_full_ok &&
+               live_mock::g_p3e_orig_cb_calls == 1u &&
+               live_mock::g_p3e_last_queued_country_h == kFullCountryHandle &&
+               st_after_pass.can_build_forward_orig == 1u &&
+               *reinterpret_cast<const uint32_t*>(country.data() + 0x1cu) == 0xDEADBEEFu &&
+               *reinterpret_cast<const uint32_t*>(country.data() + 0x24u) == 0xCAFEBABEu,
+               "Phase 3E 3E-020: real LiveCanBuildAdapter preserves full 32-bit handle amidst +0x1c/+0x24 poison");
+
+    mts::mts_uninstall_all_detours();
+    mts::shutdown_opt_s7_interior(false);
+    SetEnvironmentVariableW(L"MTS_S7_INTERIOR_VERIFY", nullptr);
+    if (hi_vt_mem) {
+        VirtualFree(hi_vt_mem, 0u, MEM_RELEASE);
+    }
+    VirtualFree(img, 0u, MEM_RELEASE);
+}
+
 } // namespace
 
 int main() {
@@ -1528,6 +1816,7 @@ int main() {
     run_test_s7i2_can_build_precheck();
     run_test_16thread_concurrent_stress();
     run_test_live_detour_and_shadow_verifier();
+    run_test_phase3e_bypass_and_country_views();
 
     std::printf("\n=== Summary: %d passed, %d failed ===\n", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;
