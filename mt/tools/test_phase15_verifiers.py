@@ -1494,7 +1494,53 @@ def test_p2_03_indirect_writes_and_address_escape(extractor_exe: Path, resource_
         if rec_proc.returncode == 0:
             fail("P2-03: unknown address escape inside enforced_scopes unexpectedly passed reconciler!")
 
-    print("  [PASS] P2-03 verified: state_ptr read+write lines, mtx_lock address_escape_unknown, and RO control.")
+    check_multi_argument_offsets(extractor_exe, resource_dir)
+    print("  [PASS] P2-03 verified: state_ptr read+write lines, mtx_lock address_escape_unknown, RO control and multi-argument offsets.")
+
+
+def check_multi_argument_offsets(extractor_exe: Path, resource_dir: Optional[Path]) -> None:
+    source = """\
+void compare(const void*, const void*);
+void memcpy(void*, const void*, unsigned);
+using Callback = void (*)(void*, void*, void*);
+#define TWICE(ptr) compare(ptr, ptr)
+void probe(unsigned char* a, unsigned char* b, Callback callback) {
+    compare(a + 12, b + 12);
+    compare(a + 12, a + 12);
+    callback(a + 80, b + 80, a + 336);
+    memcpy(a + 24,
+           b + 24, 4);
+    compare(a, b + 32);
+    compare(a, b);
+    TWICE(a + 48);
+}
+"""
+    # Each tuple pins line, column, base, value, and access. A single offset
+    # keeps the legacy call anchor. The macro has two equal expansion sites.
+    escape = "address_escape_unknown"
+    expected = [
+        (6, 13, "a", 12, "read"), (6, 21, "b", 12, "read"),
+        (7, 13, "a", 12, "read"), (7, 21, "a", 12, "read"),
+        (8, 14, "a", 80, escape), (8, 22, "b", 80, escape), (8, 30, "a", 336, escape),
+        (9, 12, "a", 24, "write"), (10, 12, "b", 24, "read"),
+        (11, 5, "b", 32, "read"),
+        (13, 5, "a", 48, "read"), (13, 5, "a", 48, "read"),
+    ]
+    with tempfile.TemporaryDirectory(prefix="mts_p203_args_") as tmp:
+        ws = HermeticWorkspace(Path(tmp), extractor_exe, resource_dir)
+        cc = ws.write_compile_commands([ws.write_source("opt_s6_render.cpp", source)])
+        for run in range(2):
+            proc, doc = ws.run_extractor(cc, Path(tmp) / f"args_{run}.json")
+            if proc.returncode or doc.get("compile_database", {}).get("analyzed_ok_tus") != 1:
+                fail(f"P2-03 multi-argument parse failed: {proc.stderr}")
+            rows = doc["raw_offset_accesses"]
+            actual = [(r["line"], r["col"], r["base_expr"], r["int_value"], r["access"]) for r in rows]
+            if actual != expected:
+                fail(f"P2-03 multi-argument offsets: expected {expected}, got {actual}")
+            for row in rows:
+                status = "needs_review" if row["access"] == escape else "verified"
+                if row["status"] != status or row["use_line"] != row["line"]:
+                    fail(f"P2-03 multi-argument access misclassified: {row}")
 
 
 # ============================================================================
