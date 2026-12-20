@@ -154,6 +154,12 @@
             ],
             "get_or_build_base_graph": [
               "handle"
+            ],
+            "get_or_build_star_coord_snapshot": [
+              "handle"
+            ],
+            "detour_get_border_distance_in_hops": [
+              "handle"
             ]
           }
         },
@@ -872,6 +878,7 @@
       ],
       "consumers": [
         "opt_s4_daily",
+        "opt_s7m_army",
         "opt_s7m_colony",
         "opt_s7m_species_ethic",
         "opt_s8c_pop_daily",
@@ -889,6 +896,7 @@
               "handle"
             ],
             "compute_colony_occ_fingerprint": [
+              "handle",
               "pop_groups_count",
               "pop_groups_data"
             ],
@@ -898,6 +906,9 @@
             ],
             "detour_calc_pop_ethic_weights": [
               "pop_groups_count"
+            ],
+            "detour_colony_monthly_serial": [
+              "handle"
             ]
           }
         },
@@ -952,6 +963,18 @@
               "handle"
             ],
             "detour_country_get_unique_species": [
+              "pop_groups_count",
+              "pop_groups_data"
+            ]
+          }
+        },
+        "opt_s7m_army": {
+          "required_fields": [
+            "pop_groups_count",
+            "pop_groups_data"
+          ],
+          "functions": {
+            "hk_colony_update_defense_armies": [
               "pop_groups_count",
               "pop_groups_data"
             ]
@@ -1018,6 +1041,7 @@
       "consumers": [
         "opt_s7m_colony",
         "opt_s7m_species_ethic",
+        "opt_s8a_popmod_lazy",
         "opt_s8c_pop_daily",
         "opt_s8d_storm_vis"
       ],
@@ -1077,11 +1101,26 @@
               "handle"
             ]
           }
+        },
+        "opt_s8a_popmod_lazy": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "materialize_popgroup_provenance_cold": [
+              "handle"
+            ],
+            "maybe_materialize_for_tooltip": [
+              "handle"
+            ],
+            "s8a_detour_rebuild_popgroup_mod": [
+              "handle"
+            ]
+          }
         }
       },
       "candidate_consumers": [
-        "opt_s7m_army",
-        "opt_s8a_popmod_lazy"
+        "opt_s7m_army"
       ]
     },
     {
@@ -1423,6 +1462,7 @@
         }
       ],
       "consumers": [
+        "opt_s7m_army",
         "opt_s7m_species_ethic",
         "opt_s8d_storm_vis"
       ],
@@ -1434,6 +1474,9 @@
           "functions": {
             "resolve_species_pool_entity": [
               "handle"
+            ],
+            "compute_unique_base_species_fast": [
+              "handle"
             ]
           }
         },
@@ -1444,13 +1487,24 @@
           "functions": {
             "resolve_species_pool_entity": [
               "handle"
+            ],
+            "detour_rules_species_has_happiness": [
+              "handle"
+            ]
+          }
+        },
+        "opt_s7m_army": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "hk_colony_update_defense_armies": [
+              "handle"
             ]
           }
         }
       },
-      "candidate_consumers": [
-        "opt_s7m_army"
-      ]
+      "candidate_consumers": []
     },
     {
       "semantic_id": "stellaris.CPopFaction",

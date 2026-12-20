@@ -7,9 +7,14 @@
 #include <intrin.h>
 #include <malloc.h>
 
+#include "mts_sdk/pop_group_view.h"
+#include "win64_v462_9281/layouts.g.h"
+
 namespace mts::s8 {
 
 namespace {
+
+using V462PopGroupConstView = ::mts::sdk::PopGroupConstView<::mts::sdk::gen::win64_v462_9281::CPopGroupLayout>;
 
 // ============================================================================
 // Audited 12-Byte Machine-Code Signatures (Stellaris v4.6.2, 0x6b12a621)
@@ -684,7 +689,7 @@ __declspec(noinline) void materialize_popgroup_provenance_cold(
 
     AcquireSRWLockExclusive(srw);
 
-    const uint32_t cur_handle = *reinterpret_cast<const uint32_t*>(pg + s8a_rva::kPopGroupHandleOff);
+    const uint32_t cur_handle = V462PopGroupConstView::from_raw(pg).handle().raw();
     const uint8_t  cur_flags  = *reinterpret_cast<const uint8_t*>(pg + s8a_rva::kPopGroupFlagsOff);
     const uint64_t cur_tag    = g_elided_slots[slot_idx].load(std::memory_order_acquire);
     const uint64_t want_tag   = kElidedFlagBit | static_cast<uint64_t>(cur_handle);
@@ -820,7 +825,7 @@ __forceinline void maybe_materialize_for_tooltip(const void* mod) noexcept {
     }
 
     // `pg` is now 100% verified to be an active CPopGroup in CEntityPool<CPopGroup>
-    const uint32_t pg_handle = *reinterpret_cast<const uint32_t*>(pg + s8a_rva::kPopGroupHandleOff);
+    const uint32_t pg_handle = V462PopGroupConstView::from_raw(pg).handle().raw();
     if ((pg_handle & 0x00FFFFFFu) != slot_idx ||
         ((*reinterpret_cast<const uint8_t*>(pg + s8a_rva::kPopGroupFlagsOff)) & 1u) != 0u)
     {
@@ -964,7 +969,7 @@ void __fastcall s8a_detour_rebuild_popgroup_mod(void* pg_ptr, void* node_ptr) {
         return;
     }
 
-    const uint32_t pg_handle = *reinterpret_cast<const uint32_t*>(pg + s8a_rva::kPopGroupHandleOff);
+    const uint32_t pg_handle = V462PopGroupConstView::from_raw(pg).handle().raw();
     const uint32_t slot_idx  = pg_handle & 0x00FFFFFFu;
     if (!ensure_elided_slot_committed(slot_idx)) {
         ++st->rebuild_passthrough;

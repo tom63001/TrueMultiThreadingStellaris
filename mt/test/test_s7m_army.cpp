@@ -11,12 +11,18 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <random>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <vector>
 #include <windows.h>
+
+#include "mts_sdk/colony_view.h"
+#include "mts_sdk/species_view.h"
+#include "win64_v462_9281/layouts.g.h"
 
 namespace {
 
@@ -1515,6 +1521,350 @@ void test_live_detours_and_shadow_verifier() {
     VirtualFree(img, 0, MEM_RELEASE);
 }
 
+// ============================================================================
+// Test 8: Phase 3F ColonyConstView + SpeciesConstView Migration (3F-026..030)
+// ============================================================================
+
+namespace mock_p3f {
+
+void*    g_shared_at      = nullptr;
+uint32_t g_best_pop_calls = 0;
+
+void* __fastcall fn_best_def_army_for_pop(void*, void*) {
+    ++g_best_pop_calls;
+    return g_shared_at;
+}
+
+uint64_t read_metric(const char* key) {
+    char buf[2048] = {};
+    size_t pos = 0;
+    mts::s7m::append_s7m_army_json(buf, sizeof(buf), &pos);
+    std::string needle = std::string("\"") + key + "\":";
+    const char* p = std::strstr(buf, needle.c_str());
+    return p ? static_cast<uint64_t>(std::strtoull(p + needle.size(), nullptr, 10)) : 0ULL;
+}
+
+} // namespace mock_p3f
+
+void test_phase3f_colony_and_species_views() {
+    using namespace mts::s7m;
+    using ColLayout = ::mts::sdk::gen::win64_v462_9281::CColonyLayout;
+    using SpLayout  = ::mts::sdk::gen::win64_v462_9281::CSpeciesLayout;
+    using ColView   = ::mts::sdk::ColonyConstView<ColLayout>;
+    using SpView    = ::mts::sdk::SpeciesConstView<SpLayout>;
+
+    static_assert(ColLayout::kPopGroupsDataOffset.bytes() == 0x20u && !ColLayout::kPopGroupsDataCanWrite);
+    static_assert(ColLayout::kPopGroupsCountOffset.bytes() == 0x2cu && !ColLayout::kPopGroupsCountCanWrite);
+    static_assert(SpLayout::kHandleOffset.bytes() == 0x10u && !SpLayout::kHandleCanWrite);
+    static_assert(std::is_trivially_copyable_v<ColView> && std::is_trivially_copyable_v<SpView>);
+    static_assert(std::is_same_v<decltype(std::declval<SpView>().handle()), ::mts::sdk::PdxRef<::mts::sdk::CSpecies>>);
+
+    constexpr size_t kImgSize = 0x03600000u;
+    auto* img = static_cast<uint8_t*>(VirtualAlloc(nullptr, kImgSize, MEM_RESERVE, PAGE_NOACCESS));
+    auto* noaccess_pg = static_cast<uint32_t*>(VirtualAlloc(nullptr, 4096u, MEM_RESERVE, PAGE_NOACCESS));
+    check(img != nullptr && noaccess_pg != nullptr, "Phase 3F: synthetic PE image + NOACCESS guard page reserved");
+    if (!img || !noaccess_pg) {
+        if (noaccess_pg) VirtualFree(noaccess_pg, 0, MEM_RELEASE);
+        if (img) VirtualFree(img, 0, MEM_RELEASE);
+        return;
+    }
+    mock_live::g_img = img;
+    mock_live::g_vtbl_scope[11] = reinterpret_cast<uintptr_t>(&mock_live::vfn_get_country_handle);
+
+    const uint32_t code_rvas[] = {
+        army_rva::kColonyUpdateDefenseArmies,
+        army_rva::kFnGetMaxDefenseArmies,
+        army_rva::kFnGetBestDefArmyForPop,
+        army_rva::kFnResolveScopeOwnerObj,
+        army_rva::kFnCanSpeciesSpawnDef,
+        army_rva::kFnArmyTypePotCountry,
+        army_rva::kFnArmyTypePotColonySp,
+    };
+    for (uint32_t r : code_rvas) mock_live::commit_rva_page(img, r, 64u, PAGE_EXECUTE_READWRITE);
+
+    const uint32_t data_rvas[] = {
+        army_rva::kGblPopGroupPool, army_rva::kGblNullPopGroup,
+        army_rva::kGblSpeciesPool,  army_rva::kGblNullSpecies,
+        army_rva::kGblCountryPool,  army_rva::kGblNullCountry,
+        army_rva::kGblArmyPool,     army_rva::kGblNullArmy,
+        army_rva::kGblRules,        army_rva::kGblArmyTypeDB,
+        army_rva::kGblNullArmyType, army_rva::kGblGameState,
+        army_rva::kGblPerfActive1,  army_rva::kGblGlobalRngCount,
+    };
+    for (uint32_t r : data_rvas) mock_live::commit_rva_page(img, r, 16u, PAGE_READWRITE);
+
+    const uint8_t p1[14] = {
+        0x44,0x88,0x44,0x24,0x18, 0x88,0x54,0x24,0x10, 0x48,0x89,0x4c,0x24,0x08
+    };
+    std::memcpy(img + army_rva::kColonyUpdateDefenseArmies, p1, 14u);
+    mock_live::write_abs_jmp(img + army_rva::kColonyUpdateDefenseArmies + 14u,
+                             reinterpret_cast<void*>(&mock_live::mock_orig_0x00a55c10));
+    mock_live::write_abs_jmp(img + army_rva::kFnGetMaxDefenseArmies,  reinterpret_cast<void*>(&mock_live::fn_get_max_def_armies));
+    mock_live::write_abs_jmp(img + army_rva::kFnGetBestDefArmyForPop, reinterpret_cast<void*>(&mock_p3f::fn_best_def_army_for_pop));
+    mock_live::write_abs_jmp(img + army_rva::kFnResolveScopeOwnerObj, reinterpret_cast<void*>(&mock_live::fn_resolve_scope));
+    mock_live::write_abs_jmp(img + army_rva::kFnCanSpeciesSpawnDef,   reinterpret_cast<void*>(&mock_live::fn_can_species_spawn));
+    mock_live::write_abs_jmp(img + army_rva::kFnArmyTypePotCountry,   reinterpret_cast<void*>(&mock_live::fn_pot_country));
+    mock_live::write_abs_jmp(img + army_rva::kFnArmyTypePotColonySp,  reinterpret_cast<void*>(&mock_live::fn_pot_colony_sp));
+    FlushInstructionCache(GetCurrentProcess(), img, kImgSize);
+
+    struct PoolSlot { uint64_t link; void* ptr; };
+    auto make_pool = [](std::vector<PoolSlot>& slots, std::vector<uint8_t>& pool_hdr) {
+        pool_hdr.assign(0x40u, 0);
+        void* p_slots = slots.data();
+        const uint32_t cap = static_cast<uint32_t>(slots.size());
+        std::memcpy(pool_hdr.data() + 0x18u, &p_slots, sizeof(p_slots));
+        std::memcpy(pool_hdr.data() + 0x20u, &cap, sizeof(cap));
+    };
+
+    // Single shared CArmyType across all species so bucketing & garrison matching depend 100% on CSpecies.handle
+    std::vector<uint8_t> null_at(0x980u, 0), at_shared(0x980u, 0);
+    *reinterpret_cast<uintptr_t**>(null_at.data())   = mock_live::g_vtbl_invalid;
+    *reinterpret_cast<uintptr_t**>(at_shared.data()) = mock_live::g_vtbl_valid;
+    at_shared[0x338u] = 1u;
+    *reinterpret_cast<int64_t*>(at_shared.data() + 0x348u) = 125000LL;
+    *reinterpret_cast<int64_t*>(at_shared.data() + 0x948u) = 100000LL;
+    mock_p3f::g_shared_at = at_shared.data();
+
+    void* db_fast[1]   = { at_shared.data() };
+    void* db_modded[1] = { at_shared.data() };
+    std::vector<uint8_t> army_db(0x80u, 0);
+    *reinterpret_cast<void***>(army_db.data() + 0x58u)  = db_fast;
+    *reinterpret_cast<int32_t*>(army_db.data() + 0x64u) = 1;
+
+    constexpr uint32_t kPoison0C = 0xDEAD0C0Cu;
+    constexpr uint32_t kPoison14 = 0xBEEF1414u;
+    constexpr uint32_t kPoison28 = 0xBAD02828u;
+    constexpr uint32_t kPoison30 = 0xBAD03030u;
+
+    auto init_poisoned_species = [&](std::vector<uint8_t>& sp, uint32_t handle, uint8_t can_spawn_flag) {
+        sp.assign(0x40u, 0xCCu);
+        std::memcpy(sp.data() + 0x0cu, &kPoison0C, sizeof(kPoison0C));
+        std::memcpy(sp.data() + 0x10u, &handle, sizeof(handle));
+        std::memcpy(sp.data() + 0x14u, &kPoison14, sizeof(kPoison14));
+        sp[0x20u] = can_spawn_flag;
+    };
+
+    constexpr uint32_t kSpA    = 0xC3000001u;
+    constexpr uint32_t kSpB    = 0xA1000002u;
+    constexpr uint32_t kSpC    = 0xB2000003u;
+    constexpr uint32_t kSpGarr = 0xD4000004u;
+
+    std::vector<uint8_t> sp_null, sp_a, sp_b, sp_c, sp_garr;
+    init_poisoned_species(sp_null, 0xFFFFFFFFu, 0u);
+    init_poisoned_species(sp_a,    kSpA,        1u);
+    init_poisoned_species(sp_b,    kSpB,        1u);
+    init_poisoned_species(sp_c,    kSpC,        1u);
+    init_poisoned_species(sp_garr, kSpGarr,     1u);
+
+    std::vector<PoolSlot> sp_slots(8, {0, nullptr});
+    sp_slots[1].ptr = sp_a.data();
+    sp_slots[2].ptr = sp_b.data();
+    sp_slots[3].ptr = sp_c.data();
+    sp_slots[4].ptr = sp_garr.data();
+    std::vector<uint8_t> sp_pool;
+    make_pool(sp_slots, sp_pool);
+
+    // 4 PopGroups: first-seen order [SpB(120), SpC(200), SpB(80), SpA(200)] -> tie 200==200==200 won by SpB, SpC
+    const uint32_t pg_sp[4]  = { kSpB, kSpC, kSpB, kSpA };
+    const int32_t  pg_sz[4]  = { 120,  200,  80,   200  };
+    std::vector<std::vector<uint8_t>> pgs(4, std::vector<uint8_t>(0x400u, 0));
+    std::vector<PoolSlot> pg_slots(8, {0, nullptr});
+    uint32_t pg_handles[4] = {};
+    for (size_t i = 0; i < 4u; ++i) {
+        const uint32_t h = 0x02000000u | static_cast<uint32_t>(i + 1u);
+        pg_handles[i] = h;
+        *reinterpret_cast<uint32_t*>(pgs[i].data() + 0x10u)  = h;
+        *reinterpret_cast<uint32_t*>(pgs[i].data() + 0x198u) = pg_sp[i];
+        *reinterpret_cast<int32_t*>(pgs[i].data() + 0x3d0u)  = pg_sz[i];
+        pg_slots[i + 1u].ptr = pgs[i].data();
+    }
+    std::vector<uint8_t> pg_null(0x400u, 0), pg_pool;
+    make_pool(pg_slots, pg_pool);
+
+    std::vector<std::vector<uint8_t>> armies(2, std::vector<uint8_t>(0x200u, 0));
+    std::vector<PoolSlot> army_slots(4, {0, nullptr});
+    uint32_t army_handles[2] = { 0x03000001u, 0x03000002u };
+    for (size_t i = 0; i < 2u; ++i) {
+        *reinterpret_cast<uint32_t*>(armies[i].data() + 0x10u)  = army_handles[i];
+        *reinterpret_cast<void**>(armies[i].data() + 0x138u)    = at_shared.data();
+        *reinterpret_cast<int64_t*>(armies[i].data() + 0x140u)  = 125000LL;
+        *reinterpret_cast<uint32_t*>(armies[i].data() + 0x168u) = (i == 0u) ? kSpC : kSpB;
+        army_slots[i + 1u].ptr = armies[i].data();
+    }
+    std::vector<uint8_t> army_null(0x200u, 0), army_pool;
+    make_pool(army_slots, army_pool);
+
+    std::vector<uint8_t> country(0x100u, 0), country_null(0x100u, 0);
+    *reinterpret_cast<uintptr_t**>(country.data() + 0x18u)      = mock_live::g_vtbl_valid;
+    *reinterpret_cast<uintptr_t**>(country_null.data() + 0x18u) = mock_live::g_vtbl_invalid;
+    *reinterpret_cast<uint32_t*>(country.data() + 0x20u)        = 0x04000001u;
+    std::vector<PoolSlot> country_slots(4, {0, nullptr});
+    country_slots[1].ptr = country.data();
+    std::vector<uint8_t> country_pool;
+    make_pool(country_slots, country_pool);
+
+    mock_live::MockScopeObj scope_obj{ mock_live::g_vtbl_scope, 0x04000001u };
+    std::vector<uint8_t> colony(0x1200u, 0), gamestate(0x2000u, 0);
+    std::memcpy(colony.data() + 0x0cu, &kPoison0C, sizeof(kPoison0C));
+    *reinterpret_cast<uint32_t*>(colony.data() + 0x10u)   = 0x05000001u;
+    std::memcpy(colony.data() + 0x14u, &kPoison14, sizeof(kPoison14));
+    std::memcpy(colony.data() + 0x28u, &kPoison28, sizeof(kPoison28));
+    std::memcpy(colony.data() + 0x30u, &kPoison30, sizeof(kPoison30));
+    *reinterpret_cast<uint32_t**>(colony.data() + 0xe8u)  = army_handles;
+    *reinterpret_cast<uint64_t*>(colony.data() + 0x10f8u) = reinterpret_cast<uintptr_t>(&scope_obj);
+    *reinterpret_cast<int32_t*>(colony.data() + 0x200u)   = 2;
+
+    *reinterpret_cast<void**>(img + army_rva::kGblPopGroupPool) = pg_pool.data();
+    *reinterpret_cast<void**>(img + army_rva::kGblNullPopGroup) = pg_null.data();
+    *reinterpret_cast<void**>(img + army_rva::kGblSpeciesPool)  = sp_pool.data();
+    *reinterpret_cast<void**>(img + army_rva::kGblNullSpecies)  = sp_null.data();
+    *reinterpret_cast<void**>(img + army_rva::kGblCountryPool)  = country_pool.data();
+    *reinterpret_cast<void**>(img + army_rva::kGblNullCountry)  = country_null.data();
+    *reinterpret_cast<void**>(img + army_rva::kGblArmyPool)     = army_pool.data();
+    *reinterpret_cast<void**>(img + army_rva::kGblNullArmy)     = army_null.data();
+    *reinterpret_cast<void**>(img + army_rva::kGblArmyTypeDB)   = army_db.data();
+    *reinterpret_cast<void**>(img + army_rva::kGblNullArmyType) = null_at.data();
+    *reinterpret_cast<void**>(img + army_rva::kGblGameState)    = gamestate.data();
+
+    SetEnvironmentVariableW(L"MTS_OPT_S7M_ARMY_ORDINAL", L"0");
+    SetEnvironmentVariableW(L"MTS_S7_MONTHLY_VERIFY", L"0");
+    mts::MtContext ctx = {};
+    ctx.exe_base = reinterpret_cast<uintptr_t>(img);
+    const mts::OptModuleResult init_res = init_s7m_army(ctx);
+    check(init_res.installed && init_res.hooks_ok == 1u, "Phase 3F: S7M3 detour installed cleanly");
+
+    using FnM3 = void (__fastcall*)(void*, uint8_t, uint8_t);
+    const auto call_m3 = reinterpret_cast<FnM3>(img + army_rva::kColonyUpdateDefenseArmies);
+
+    auto run_case = [&](uint32_t* pg_ptr, int32_t pg_cnt, int32_t def_cnt, int32_t quota,
+                        uint64_t* d_skip, uint64_t* d_fb, uint64_t* d_pg, uint64_t* d_sp, uint32_t* d_orig) {
+        *reinterpret_cast<uint32_t**>(colony.data() + 0x20u) = pg_ptr;
+        *reinterpret_cast<int32_t*>(colony.data() + 0x2cu)   = pg_cnt;
+        *reinterpret_cast<int32_t*>(colony.data() + 0xf4u)   = def_cnt;
+        *reinterpret_cast<int32_t*>(colony.data() + 0x200u)  = quota;
+        const uint64_t s0  = mock_p3f::read_metric("s7m3_steady_skips");
+        const uint64_t f0  = mock_p3f::read_metric("s7m3_fallbacks");
+        const uint64_t pg0 = mock_p3f::read_metric("s7m3_pop_groups_seen");
+        const uint64_t sp0 = mock_p3f::read_metric("s7m3_unique_species_eval");
+        const uint32_t o0  = mock_live::g_orig_m3_calls;
+        call_m3(colony.data(), 1u, 0u);
+        *d_skip = mock_p3f::read_metric("s7m3_steady_skips")      - s0;
+        *d_fb   = mock_p3f::read_metric("s7m3_fallbacks")         - f0;
+        *d_pg   = mock_p3f::read_metric("s7m3_pop_groups_seen")   - pg0;
+        *d_sp   = mock_p3f::read_metric("s7m3_unique_species_eval") - sp0;
+        *d_orig = mock_live::g_orig_m3_calls                      - o0;
+    };
+
+    uint64_t ds = 0, df = 0, dpg = 0, dsp = 0;
+    uint32_t dorig = 0;
+
+    // 1) Negative count (-1 and INT32_MIN) with NOACCESS data pointer -> safe fallback without dereference
+    run_case(noaccess_pg, -1, 0, 2, &ds, &df, &dpg, &dsp, &dorig);
+    const bool neg1_ok = (ds == 0 && df == 1 && dpg == 0 && dorig == 1);
+    run_case(noaccess_pg, std::numeric_limits<int32_t>::min(), 0, 2, &ds, &df, &dpg, &dsp, &dorig);
+    check(neg1_ok && ds == 0 && df == 1 && dpg == 0 && dorig == 1,
+          "Phase 3F (3F-026/027): negative pop_groups_count (-1, INT32_MIN) falls back safely without data deref");
+
+    // 2) Zero count (def_count==0 skips even with NOACCESS/null data; def_count>0 falls back to clear)
+    run_case(noaccess_pg, 0, 0, 2, &ds, &df, &dpg, &dsp, &dorig);
+    const bool zero_noacc_ok = (ds == 1 && df == 0 && dpg == 0 && dorig == 0);
+    run_case(nullptr, 0, 0, 2, &ds, &df, &dpg, &dsp, &dorig);
+    const bool zero_null_ok  = (ds == 1 && df == 0 && dpg == 0 && dorig == 0);
+    run_case(nullptr, 0, 1, 2, &ds, &df, &dpg, &dsp, &dorig);
+    check(zero_noacc_ok && zero_null_ok && ds == 0 && df == 1 && dpg == 0 && dorig == 1,
+          "Phase 3F (3F-026/027): zero pop_groups_count steady-skips when def==0 and falls back when def>0");
+
+    // 3) Positive count with null data -> safe fallback
+    run_case(nullptr, 4, 0, 2, &ds, &df, &dpg, &dsp, &dorig);
+    check(ds == 0 && df == 1 && dpg == 0 && dorig == 1,
+          "Phase 3F (3F-026/027): positive pop_groups_count with null pop_groups_data falls back cleanly");
+
+    // 4) 16384 vs 16385 cap boundary
+    std::vector<uint32_t> cap_handles(16385u, pg_handles[0]); // all SpB
+    *reinterpret_cast<uint32_t*>(armies[0].data() + 0x168u) = kSpB;
+    run_case(cap_handles.data(), 16384, 1, 1, &ds, &df, &dpg, &dsp, &dorig);
+    const bool cap_16384_ok = (ds == 1 && df == 0 && dpg == 16384 && dsp == 1 && dorig == 0);
+    run_case(noaccess_pg, 16385, 1, 1, &ds, &df, &dpg, &dsp, &dorig);
+    check(cap_16384_ok && ds == 0 && df == 1 && dpg == 0 && dorig == 1,
+          "Phase 3F (3F-026/027): exact 16384 cap boundary runs fast-path while 16385 falls back without deref");
+
+    // 5) Site 3F-028 (species aggregation) + Site 3F-030 (existing garrison): first-seen order & bucket weights
+    *reinterpret_cast<uint32_t*>(armies[0].data() + 0x168u) = kSpC;
+    *reinterpret_cast<uint32_t*>(armies[1].data() + 0x168u) = kSpB;
+    run_case(pg_handles, 4, 2, 2, &ds, &df, &dpg, &dsp, &dorig);
+    const bool dedup_hit = (ds == 1 && df == 0 && dpg == 4 && dsp == 3 && dorig == 0);
+
+    // Replace second-seen winner SpC with third-seen tie-loser SpA -> must reject steady-state
+    *reinterpret_cast<uint32_t*>(armies[0].data() + 0x168u) = kSpA;
+    run_case(pg_handles, 4, 2, 2, &ds, &df, &dpg, &dsp, &dorig);
+    const bool dedup_order_ok = (ds == 0 && df == 1 && dorig == 1);
+
+    // Distinct garrison-only species buffer (kSpGarr) & stale generation handle (0x99000002 -> sp_null) at 3F-030
+    *reinterpret_cast<uint32_t*>(armies[0].data() + 0x168u) = kSpGarr;
+    run_case(pg_handles, 4, 2, 2, &ds, &df, &dpg, &dsp, &dorig);
+    const bool garr_distinct_ok = (ds == 0 && df == 1 && dorig == 1);
+    *reinterpret_cast<uint32_t*>(armies[0].data() + 0x168u) = 0x99000002u;
+    run_case(pg_handles, 4, 2, 2, &ds, &df, &dpg, &dsp, &dorig);
+    const bool garr_gen_ok = (ds == 0 && df == 1 && dorig == 1);
+
+    // Bucket weight sensitivity: SpB = 120 + 79 = 199 < 200 -> {SpC, SpA} win instead of {SpB, SpC}
+    *reinterpret_cast<int32_t*>(pgs[2].data() + 0x3d0u)     = 79;
+    *reinterpret_cast<uint32_t*>(armies[0].data() + 0x168u) = kSpC;
+    *reinterpret_cast<uint32_t*>(armies[1].data() + 0x168u) = kSpB;
+    run_case(pg_handles, 4, 2, 2, &ds, &df, &dpg, &dsp, &dorig);
+    const bool dedup_wt_miss = (ds == 0 && df == 1 && dorig == 1);
+    *reinterpret_cast<uint32_t*>(armies[1].data() + 0x168u) = kSpA;
+    run_case(pg_handles, 4, 2, 2, &ds, &df, &dpg, &dsp, &dorig);
+    check(dedup_hit && dedup_order_ok && garr_distinct_ok && garr_gen_ok && dedup_wt_miss &&
+          ds == 1 && df == 0 && dorig == 0,
+          "Phase 3F (3F-028/030): species-dedup & garrison handle reads preserve first-seen order, weights & 32-bit tags");
+
+    // 6) Site 3F-029 (per-pop-group cold path when spawn_chance.modifiers > 0) + Site 3F-030
+    *reinterpret_cast<int32_t*>(pgs[2].data() + 0x3d0u)     = 80;
+    *reinterpret_cast<int32_t*>(at_shared.data() + 0x964u)  = 1;
+    *reinterpret_cast<void***>(army_db.data() + 0x58u)      = db_modded; // invalidates tls_army_db_cache
+    mock_p3f::g_best_pop_calls = 0;
+
+    *reinterpret_cast<uint32_t*>(armies[0].data() + 0x168u) = kSpC;
+    *reinterpret_cast<uint32_t*>(armies[1].data() + 0x168u) = kSpB;
+    run_case(pg_handles, 4, 2, 2, &ds, &df, &dpg, &dsp, &dorig);
+    const bool per_pg_hit = (ds == 1 && df == 0 && dpg == 4 && dsp == 4 &&
+                             mock_p3f::g_best_pop_calls == 4u && dorig == 0);
+
+    *reinterpret_cast<uint32_t*>(armies[0].data() + 0x168u) = kSpA;
+    run_case(pg_handles, 4, 2, 2, &ds, &df, &dpg, &dsp, &dorig);
+    const bool per_pg_order_ok = (ds == 0 && df == 1 && dsp == 4 && dorig == 1);
+
+    *reinterpret_cast<int32_t*>(pgs[2].data() + 0x3d0u)     = 79;
+    *reinterpret_cast<uint32_t*>(armies[0].data() + 0x168u) = kSpA;
+    *reinterpret_cast<uint32_t*>(armies[1].data() + 0x168u) = kSpC;
+    run_case(pg_handles, 4, 2, 2, &ds, &df, &dpg, &dsp, &dorig);
+    check(per_pg_hit && per_pg_order_ok && ds == 1 && df == 0 && dsp == 4 && dorig == 0,
+          "Phase 3F (3F-029/030): per-pop-group cold path preserves first-seen order & bucket weights");
+
+    // 7) Verify all neighbor poison words (+0x0c/+0x14, +0x28, +0x30) remain intact
+    auto sp_poison_intact = [&](const std::vector<uint8_t>& sp) {
+        return *reinterpret_cast<const uint32_t*>(sp.data() + 0x0cu) == kPoison0C &&
+               *reinterpret_cast<const uint32_t*>(sp.data() + 0x14u) == kPoison14;
+    };
+    const bool poison_ok =
+        *reinterpret_cast<const uint32_t*>(colony.data() + 0x0cu) == kPoison0C &&
+        *reinterpret_cast<const uint32_t*>(colony.data() + 0x14u) == kPoison14 &&
+        *reinterpret_cast<const uint32_t*>(colony.data() + 0x28u) == kPoison28 &&
+        *reinterpret_cast<const uint32_t*>(colony.data() + 0x30u) == kPoison30 &&
+        sp_poison_intact(sp_null) && sp_poison_intact(sp_a) &&
+        sp_poison_intact(sp_b)    && sp_poison_intact(sp_c) &&
+        sp_poison_intact(sp_garr);
+    check(poison_ok, "Phase 3F: neighbor poison at +0x0c/+0x14, +0x28, +0x30 completely untouched");
+
+    mts::mts_uninstall_all_detours();
+    shutdown_s7m_army(false);
+    SetEnvironmentVariableW(L"MTS_OPT_S7M_ARMY_ORDINAL", nullptr);
+    SetEnvironmentVariableW(L"MTS_S7_MONTHLY_VERIFY", nullptr);
+    VirtualFree(noaccess_pg, 0, MEM_RELEASE);
+    VirtualFree(img, 0, MEM_RELEASE);
+}
+
 } // namespace
 
 int main() {
@@ -1526,6 +1876,7 @@ int main() {
     test_s7m4a_ordinal_bitset();
     test_module_lifecycle_and_json();
     test_live_detours_and_shadow_verifier();
+    test_phase3f_colony_and_species_views();
 
     std::printf("Summary: %d passed, %d failed\n", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;

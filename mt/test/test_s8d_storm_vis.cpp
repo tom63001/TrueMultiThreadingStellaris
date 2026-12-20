@@ -18,15 +18,20 @@
 #include <random>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <vector>
 #include <windows.h>
 
+#include "mts_sdk/galactic_object_view.h"
+#include "mts_sdk/species_view.h"
 #include "win64_v462_9281/layouts.g.h"
 
 namespace {
 
 using V462RefDbHdr = ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseHeaderLayout;
 
+constexpr size_t kFixtureGalObjHandleOff        = 0x08u;
+constexpr size_t kFixtureEntityHandle10Off      = 0x10u;
 constexpr size_t kFixturePlanetPopGroupsDataOff = 0x20u;
 constexpr size_t kFixturePlanetPopGroupsCntOff  = 0x2cu;
 constexpr size_t kFixtureCountryHandleOff       = 0x20u;
@@ -101,7 +106,7 @@ struct MockGalObj {
     void init(uint32_t handle, bool valid, int64_t x, int64_t y) {
         std::memset(raw, 0, sizeof(raw));
         *reinterpret_cast<void***>(raw) = valid ? g_vtable_valid : g_vtable_invalid;
-        *reinterpret_cast<uint32_t*>(raw + s8d_rva::kGalObjHandleOff) = handle;
+        *reinterpret_cast<uint32_t*>(raw + kFixtureGalObjHandleOff) = handle;
         *reinterpret_cast<void***>(raw + s8d_rva::kGalObjCoordIfaceOff) = g_vtable_coord;
         *reinterpret_cast<int64_t*>(raw + s8d_rva::kGalObjCoordObjOff + 0x08u) = x;
         *reinterpret_cast<int64_t*>(raw + s8d_rva::kGalObjCoordObjOff + 0x10u) = y;
@@ -211,7 +216,7 @@ struct MockSpecies {
         std::memset(raw, 0, sizeof(raw));
         *reinterpret_cast<void***>(raw + s8d_rva::kEntitySubObj08Off) =
             valid ? g_vtable_valid : g_vtable_invalid;
-        *reinterpret_cast<uint32_t*>(raw + s8d_rva::kEntityHandle10Off) = handle;
+        *reinterpret_cast<uint32_t*>(raw + kFixtureEntityHandle10Off) = handle;
         happy_flag = happy;
     }
 };
@@ -221,7 +226,7 @@ struct MockPopGroup {
     void init(uint32_t handle, uint32_t species_handle, int32_t pop_amount) {
         std::memset(raw, 0, sizeof(raw));
         *reinterpret_cast<void***>(raw + s8d_rva::kEntitySubObj08Off) = g_vtable_valid;
-        *reinterpret_cast<uint32_t*>(raw + s8d_rva::kEntityHandle10Off) = handle;
+        *reinterpret_cast<uint32_t*>(raw + kFixtureEntityHandle10Off) = handle;
         *reinterpret_cast<uint32_t*>(raw + s8d_rva::kPopGroupSpeciesHandleOff) = species_handle;
         *reinterpret_cast<int32_t*>(raw + s8d_rva::kPopGroupPopAmountOff) = pop_amount;
     }
@@ -234,7 +239,7 @@ struct MockPlanet {
     void init(uint32_t handle) {
         std::memset(raw, 0, sizeof(raw));
         *reinterpret_cast<void***>(raw + s8d_rva::kEntitySubObj08Off) = g_vtable_valid;
-        *reinterpret_cast<uint32_t*>(raw + s8d_rva::kEntityHandle10Off) = handle;
+        *reinterpret_cast<uint32_t*>(raw + kFixtureEntityHandle10Off) = handle;
     }
 
     void sync() {
@@ -625,7 +630,7 @@ void __fastcall mock_orig_spatial_collect_0x00768650(void* spatial_subobj, const
         const MockGalObj* ent = &g_spatial_harness->null_gal;
         if (idx < g_spatial_harness->gal_pool.slots.size() && g_spatial_harness->gal_pool.slots[idx].ptr) {
             auto* cand = reinterpret_cast<const MockGalObj*>(g_spatial_harness->gal_pool.slots[idx].ptr);
-            if (*reinterpret_cast<const uint32_t*>(cand->raw + s8d_rva::kGalObjHandleOff) == h) {
+            if (*reinterpret_cast<const uint32_t*>(cand->raw + kFixtureGalObjHandleOff) == h) {
                 ent = cand;
             }
         }
@@ -635,7 +640,7 @@ void __fastcall mock_orig_spatial_collect_0x00768650(void* spatial_subobj, const
         const int64_t dy = sy - cy;
         const int64_t d2 = ref_fixed_mul_0x003aa8f0(dx, dx) + ref_fixed_mul_0x003aa8f0(dy, dy);
         if (d2 < r_sq) {
-            const uint32_t actual_h = *reinterpret_cast<const uint32_t*>(ent->raw + s8d_rva::kGalObjHandleOff);
+            const uint32_t actual_h = *reinterpret_cast<const uint32_t*>(ent->raw + kFixtureGalObjHandleOff);
             if (std::find(vec.begin(), vec.end(), actual_h) == vec.end()) {
                 vec.push_back(actual_h);
             }
@@ -863,7 +868,7 @@ int32_t __fastcall mock_orig_get_border_hops_0x00bbb8c0(void* borders_v, void* t
         const uint8_t* src = g_border_gal->null_gal.raw;
         if (sidx < g_border_gal->gal_pool.slots.size() && g_border_gal->gal_pool.slots[sidx].ptr) {
             auto* cand = static_cast<const uint8_t*>(g_border_gal->gal_pool.slots[sidx].ptr);
-            if (*reinterpret_cast<const uint32_t*>(cand + s8d_rva::kGalObjHandleOff) == sh) src = cand;
+            if (*reinterpret_cast<const uint32_t*>(cand + kFixtureGalObjHandleOff) == sh) src = cand;
         }
         auto is_valid = [](const uint8_t* obj) -> bool {
             if (!obj) return false;
@@ -879,8 +884,8 @@ int32_t __fastcall mock_orig_get_border_hops_0x00bbb8c0(void* borders_v, void* t
                 const bool can_bp = is_valid(country + s8d_rva::kCountryIface18Off);
                 const int32_t ub_cnt = *reinterpret_cast<const int32_t*>(country + s8d_rva::kCountryUsableBpCntOff);
                 const uint32_t* ub_arr = *reinterpret_cast<const uint32_t* const*>(country + s8d_rva::kCountryUsableBpDataOff);
-                const int32_t u0 = static_cast<int32_t>(*reinterpret_cast<const uint32_t*>(src + s8d_rva::kGalObjHandleOff) & 0x00FFFFFFu);
-                const int32_t t0 = static_cast<int32_t>(*reinterpret_cast<const uint32_t*>(target + s8d_rva::kGalObjHandleOff) & 0x00FFFFFFu);
+                const int32_t u0 = static_cast<int32_t>(*reinterpret_cast<const uint32_t*>(src + kFixtureGalObjHandleOff) & 0x00FFFFFFu);
+                const int32_t t0 = static_cast<int32_t>(*reinterpret_cast<const uint32_t*>(target + kFixtureGalObjHandleOff) & 0x00FFFFFFu);
 
                 if (can_bp && ub_cnt > 0 && ub_arr) {
                     // Single-source BFS on (hyperlanes U usable_bypasses) matching 0x0083cc10
@@ -1308,7 +1313,7 @@ int32_t __fastcall mock_orig_get_unique_species_0x007cbde0(
             uint8_t* sp = g_inner_h->null_sp.raw;
             if (sidx < g_inner_h->sp_pool.slots.size() && g_inner_h->sp_pool.slots[sidx].ptr) {
                 auto* cand = static_cast<uint8_t*>(g_inner_h->sp_pool.slots[sidx].ptr);
-                if (*reinterpret_cast<const uint32_t*>(cand + s8d_rva::kEntityHandle10Off) == sph) sp = cand;
+                if (*reinterpret_cast<const uint32_t*>(cand + kFixtureEntityHandle10Off) == sph) sp = cand;
             }
             auto* vt = *reinterpret_cast<void* const* const*>(sp + s8d_rva::kEntitySubObj08Off);
             if (!vt || vt[1] != reinterpret_cast<void*>(&mock_is_valid_true)) continue;
@@ -1903,7 +1908,7 @@ void test_phase3c_unique_species_colony_view_edge_cases() {
 
     uint32_t guarded_pgs[1] = { pg_h };
     *reinterpret_cast<void***>(guarded_pl + s8d_rva::kEntitySubObj08Off)       = g_vtable_valid;
-    *reinterpret_cast<uint32_t*>(guarded_pl + s8d_rva::kEntityHandle10Off)     = pl_h_guarded;
+    *reinterpret_cast<uint32_t*>(guarded_pl + kFixtureEntityHandle10Off)       = pl_h_guarded;
     *reinterpret_cast<uint32_t**>(guarded_pl + kFixturePlanetPopGroupsDataOff) = guarded_pgs;
     *reinterpret_cast<int32_t*>(guarded_pl + kFixturePlanetPopGroupsCntOff)    = 1;
 
@@ -2129,6 +2134,267 @@ void test_phase3d_country_view_hops_and_starbase_usage() {
     configure_s8d_test_env(nullptr);
 }
 
+struct P3FHappinessScopeCapture {
+    uint32_t calls         = 0u;
+    uint64_t sp_type       = 0ULL;
+    uint32_t sp_handle     = 0u;
+    uint64_t sp_zero_14    = 1ULL;
+    uint64_t sp_zero_1c    = 1ULL;
+    bool     links_exact   = false;
+    uint64_t pl_type       = 0ULL;
+    uint32_t pl_handle     = 0u;
+    uint64_t co_type       = 0ULL;
+    uint32_t co_handle     = 0u;
+};
+
+static P3FHappinessScopeCapture g_p3f_scope_cap{};
+
+static uint8_t __fastcall p3f_spy_rule_eval_vt2(void* /*rule_sub8*/, void* scope_v) {
+    const auto* s_sc = static_cast<const uint8_t*>(scope_v);
+    const auto* p_sc = *reinterpret_cast<const uint8_t* const*>(s_sc + 0x30u);
+    const auto* c_sc = *reinterpret_cast<const uint8_t* const*>(s_sc + 0x38u);
+    const auto* self = *reinterpret_cast<const uint8_t* const*>(s_sc + 0x40u);
+    ++g_p3f_scope_cap.calls;
+    g_p3f_scope_cap.sp_type     = *reinterpret_cast<const uint64_t*>(s_sc + 0x08u);
+    g_p3f_scope_cap.sp_handle   = *reinterpret_cast<const uint32_t*>(s_sc + 0x10u);
+    g_p3f_scope_cap.sp_zero_14  = *reinterpret_cast<const uint64_t*>(s_sc + 0x14u);
+    g_p3f_scope_cap.sp_zero_1c  = *reinterpret_cast<const uint64_t*>(s_sc + 0x1cu);
+    g_p3f_scope_cap.links_exact = (p_sc != nullptr && c_sc != nullptr && self == s_sc &&
+                                   p_sc != s_sc && c_sc != s_sc && p_sc != c_sc &&
+                                   *reinterpret_cast<const uint8_t* const*>(p_sc + 0x30u) == p_sc &&
+                                   *reinterpret_cast<const uint8_t* const*>(p_sc + 0x38u) == p_sc &&
+                                   *reinterpret_cast<const uint8_t* const*>(p_sc + 0x40u) == p_sc &&
+                                   *reinterpret_cast<const uint8_t* const*>(c_sc + 0x30u) == c_sc &&
+                                   *reinterpret_cast<const uint8_t* const*>(c_sc + 0x38u) == c_sc &&
+                                   *reinterpret_cast<const uint8_t* const*>(c_sc + 0x40u) == c_sc);
+    g_p3f_scope_cap.pl_type     = p_sc ? *reinterpret_cast<const uint64_t*>(p_sc + 0x08u) : 0ULL;
+    g_p3f_scope_cap.pl_handle   = p_sc ? *reinterpret_cast<const uint32_t*>(p_sc + 0x10u) : 0u;
+    g_p3f_scope_cap.co_type     = c_sc ? *reinterpret_cast<const uint64_t*>(c_sc + 0x08u) : 0ULL;
+    g_p3f_scope_cap.co_handle   = c_sc ? *reinterpret_cast<const uint32_t*>(c_sc + 0x10u) : 0u;
+    return ((g_p3f_scope_cap.sp_handle >> 24) == 0x9Du) ? 1u : 0u;
+}
+
+static void* g_p3f_rule_vt[4] = { nullptr, nullptr, reinterpret_cast<void*>(&p3f_spy_rule_eval_vt2), nullptr };
+static MockRuleEntry g_p3f_rule_entry{ 0ULL, g_p3f_rule_vt };
+static void* __fastcall p3f_spy_get_game_rule_entry(void* /*tbl*/, int32_t rule_id) {
+    return (rule_id == s8d_rva::kRuleIdSpeciesHasHappiness) ? &g_p3f_rule_entry : nullptr;
+}
+
+void test_phase3f_galobj_and_species_handle_views() {
+    std::printf("--- Test 12: Phase 3F GalacticObjectConstView & SpeciesConstView (3F-034..036) ---\n");
+
+    using GalLayout = ::mts::sdk::gen::win64_v462_9281::CGalacticObjectLayout;
+    using SpLayout  = ::mts::sdk::gen::win64_v462_9281::CSpeciesLayout;
+    using GalView   = ::mts::sdk::GalacticObjectConstView<GalLayout>;
+    using SpView    = ::mts::sdk::SpeciesConstView<SpLayout>;
+
+    static_assert(GalLayout::kHandleCanRead && !GalLayout::kHandleCanWrite && GalLayout::kHandleOffset.bytes() == 0x08u);
+    static_assert(SpLayout::kHandleCanRead && !SpLayout::kHandleCanWrite && SpLayout::kHandleOffset.bytes() == 0x10u);
+    static_assert(std::is_same_v<decltype(std::declval<GalView>().handle()), ::mts::sdk::PdxRef<::mts::sdk::CGalacticObject>>);
+    static_assert(std::is_same_v<decltype(std::declval<SpView>().handle()), ::mts::sdk::PdxRef<::mts::sdk::CSpecies>>);
+    static_assert(std::is_trivially_copyable_v<GalView> && std::is_trivially_copyable_v<SpView>);
+
+    uint8_t raw_gal[0x20]{};
+    uint8_t raw_sp[0x28]{};
+    *reinterpret_cast<uint32_t*>(raw_gal + 0x04u) = 0xFEEDFACEu;
+    *reinterpret_cast<uint32_t*>(raw_gal + 0x08u) = 0xAB12CD34u;
+    *reinterpret_cast<uint32_t*>(raw_gal + 0x0cu) = 0xDEADBEEFu;
+    *reinterpret_cast<uint32_t*>(raw_sp + 0x0cu)  = 0xBAADF00Du;
+    *reinterpret_cast<uint32_t*>(raw_sp + 0x10u)  = 0x9D000057u;
+    *reinterpret_cast<uint32_t*>(raw_sp + 0x14u)  = 0xCAFEBABEu;
+    check(GalView::from_raw(nullptr).is_null() && SpView::from_raw(nullptr).is_null() &&
+              GalView::from_raw(raw_gal).handle().raw() == 0xAB12CD34u &&
+              SpView::from_raw(raw_sp).handle().raw() == 0x9D000057u,
+          "Phase 3F: GalacticObjectConstView (+0x08) & SpeciesConstView (+0x10) ignore +0x04/+0x0c and +0x0c/+0x14 poison");
+
+    // Allocate high-address vtable page so +0x04 of CGalacticObject (vt @ +0x00) and +0x0c of CSpecies (vt @ +0x08)
+    // carry live non-zero high-32-bit neighbor poison (e.g. 0x00000BEE) during actual virtual IsValid() calls.
+    uint8_t* hi_vt_page = nullptr;
+    for (uintptr_t hint : { 0x00000BEE00000000ULL, 0x00000BAD00000000ULL, 0x0000135700000000ULL, 0x0000246800000000ULL }) {
+        hi_vt_page = static_cast<uint8_t*>(
+            VirtualAlloc(reinterpret_cast<void*>(hint), 0x1000u, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+        if (hi_vt_page) break;
+    }
+    if (!hi_vt_page) {
+        hi_vt_page = static_cast<uint8_t*>(VirtualAlloc(nullptr, 0x1000u, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+    }
+    check(hi_vt_page != nullptr, "Phase 3F: allocated high-address vtable page for +0x04/+0x0c live neighbor poison");
+    if (!hi_vt_page) return;
+
+    auto** vt_hi_valid   = reinterpret_cast<void**>(hi_vt_page + 0x100u);
+    auto** vt_hi_invalid = reinterpret_cast<void**>(hi_vt_page + 0x200u);
+    vt_hi_valid[0]   = nullptr; vt_hi_valid[1]   = reinterpret_cast<void*>(&mock_is_valid_true);
+    vt_hi_invalid[0] = nullptr; vt_hi_invalid[1] = reinterpret_cast<void*>(&mock_is_valid_false);
+
+    auto poison_gal = [&](MockGalObj& g, bool valid, uint32_t poison_0c) {
+        *reinterpret_cast<void***>(g.raw)         = valid ? vt_hi_valid : vt_hi_invalid;
+        *reinterpret_cast<uint32_t*>(g.raw + 0x0cu) = poison_0c;
+    };
+
+    // 1. 3F-034: Sparse star-coord snapshot (slots 19, 247, 487 + stale hole -> null_gal 0xFFFFFFFF) with +0x04/+0x0c poison
+    MockEntityPool sparse_gal_pool{};
+    MockGalObj     null_gal{}, st_19{}, st_247{}, st_487{};
+    sparse_gal_pool.init(512u, 487);
+    null_gal.init(0xFFFFFFFFu, false, 100000LL, 100000LL); // inside radius when resolved via stale sys handle!
+    st_19.init(0x7A000013u,  true,  200000LL, -100000LL);  // inside radius
+    st_247.init(0x850000F7u, true,  9000000LL, 9000000LL); // outside radius
+    st_487.init(0xCE0001E7u, true, -150000LL,  250000LL);  // inside radius
+    poison_gal(null_gal, false, 0xDEADBEEFu);
+    poison_gal(st_19,    true,  0xDEADBEEFu);
+    poison_gal(st_247,   true,  0x01000013u);
+    poison_gal(st_487,   true,  0xDEADBEEFu);
+    sparse_gal_pool.bind(19u,  st_19.raw);
+    sparse_gal_pool.bind(100u, null_gal.raw); // interior sentinel hole
+    sparse_gal_pool.bind(247u, st_247.raw);
+    sparse_gal_pool.bind(487u, st_487.raw);
+
+    uint32_t sparse_sys_list[4] = {
+        0x7A000013u,
+        0x02000063u, // nullptr hole @ slot 99 -> resolves to null_gal (actual_h == 0xFFFFFFFFu)
+        0x850000F7u,
+        0xCE0001E7u,
+    };
+    uint8_t gs[0x600]{};
+    *reinterpret_cast<int32_t*>(gs + s8d_rva::kGameStateDateTicksOff) = 7770;
+    *reinterpret_cast<uint32_t**>(gs + s8d_rva::kGameStateSysDataOff) = sparse_sys_list;
+    *reinterpret_cast<int32_t*>(gs + s8d_rva::kGameStateSysCntOff)    = 4;
+
+    S8DTestEnv env{};
+    env.game_state_ptr          = gs;
+    env.gal_obj_pool_ptr        = sparse_gal_pool.raw;
+    env.null_gal_obj_ptr        = null_gal.raw;
+    env.fn_pdx_insert_range_u32 = &mock_pdx_insert_range_u32;
+    configure_s8d_test_env(&env, 1u);
+    reset_s8d_storm_vis_stats_for_test();
+
+    uint8_t spatial_obj[0x180]{};
+    auto* sp_arr = reinterpret_cast<TestPdxU32Arr*>(spatial_obj + s8d_rva::kSpatialSysArrOff);
+    // Pre-seed exact 0x7A000013 (must dedup) and same-slot stale-gen 0x020001E7 (must keep both 0x020001E7 and 0xCE0001E7)
+    const uint32_t seed_handles[2] = { 0x7A000013u, 0x020001E7u };
+    mock_pdx_insert_range_u32(sp_arr, 0, seed_handles, 2);
+
+    uint8_t coord[0x30]{};
+    *reinterpret_cast<int64_t*>(coord + 0x08u) = 0LL;
+    *reinterpret_cast<int64_t*>(coord + 0x10u) = 0LL;
+    test_invoke_spatial_collect_radius(spatial_obj, coord, 1000000LL);
+
+    check(sp_arr->size == 4 && sp_arr->data != nullptr &&
+              sp_arr->data[0] == 0x7A000013u &&
+              sp_arr->data[1] == 0x020001E7u &&
+              sp_arr->data[2] == 0xFFFFFFFFu &&
+              sp_arr->data[3] == 0xCE0001E7u,
+          "Phase 3F (3F-034): sparse star-coord snapshot preserves full 32-bit handles, null_gal sentinel & slot-index dedup under +0x04/+0x0c poison");
+    if (sp_arr->data) std::free(sp_arr->data);
+
+    // 2. 3F-035: detour_get_border_distance_in_hops null target fallback, sentinel/OOB target fallback & index mask under +0x04/+0x0c poison
+    MockEntityPool hops_gal_pool{}, bp_pool{};
+    MockGalObj     hs0{}, hs1{}, hs2{}, hs_oob{};
+    MockBypass     null_bp{};
+    null_bp.init(0xFFFFFFFFu, false, 0xFFFFFFFFu);
+    hs0.init(0x01000000u,    true, 0,      0);
+    hs1.init(0x01000001u,    true, 100000, 0);
+    hs2.init(0xEC000002u,    true, 200000, 0); // high-byte generation tag 0xEC on slot 2
+    hs_oob.init(0xFFFFFFFFu, true, 300000, 0); // valid vtable, sentinel handle -> target_idx 0x00FFFFFF >= num_nodes
+    poison_gal(hs0,    true, 0xDEADBEEFu);
+    poison_gal(hs1,    true, 0xDEADBEEFu);
+    poison_gal(hs2,    true, 0xDEADBEEFu); // +0x0c OOB poison
+    poison_gal(hs_oob, true, 0x01000001u); // +0x0c in-bounds poison must NOT mask OOB +0x08 handle!
+
+    MockHyperlane hl01{}, hl10{}, hl12{}, hl21{};
+    hl01.set_target(0x01000001u); hl10.set_target(0x01000000u);
+    hl12.set_target(0xEC000002u); hl21.set_target(0x01000001u);
+    hs0.hyperlanes = { hl01 };
+    hs1.hyperlanes = { hl10, hl12 };
+    hs2.hyperlanes = { hl21 };
+    hs0.sync_arrays(); hs1.sync_arrays(); hs2.sync_arrays(); hs_oob.sync_arrays();
+
+    hops_gal_pool.init(8u, 2);
+    hops_gal_pool.bind(0u, hs0.raw);
+    hops_gal_pool.bind(1u, hs1.raw);
+    hops_gal_pool.bind(2u, hs2.raw);
+    bp_pool.init(4u, -1);
+
+    uint32_t hop_ro[2]   = { 0u, 2u };
+    uint16_t hop_vals[3] = { 1u, 2u, 1u };
+    uint8_t  hop_mat[0x40]{};
+    *reinterpret_cast<uint16_t**>(hop_mat + s8d_rva::kTriMatValuesDataOff) = hop_vals;
+    *reinterpret_cast<int32_t*>(hop_mat + s8d_rva::kTriMatValuesSizeOff)   = 3;
+    *reinterpret_cast<uint32_t**>(hop_mat + s8d_rva::kTriMatRowOffDataOff) = hop_ro;
+    *reinterpret_cast<int32_t*>(hop_mat + s8d_rva::kTriMatRowOffSizeOff)   = 2;
+
+    uint32_t hops_sys_list[3] = { 0x01000000u, 0x01000001u, 0xEC000002u };
+    *reinterpret_cast<int32_t*>(gs + s8d_rva::kGameStateDateTicksOff) = 8880;
+    *reinterpret_cast<uint32_t**>(gs + s8d_rva::kGameStateSysDataOff) = hops_sys_list;
+    *reinterpret_cast<int32_t*>(gs + s8d_rva::kGameStateSysCntOff)    = 3;
+
+    MockCountry emp{};
+    emp.init(0x03000005u, false);
+    emp.border_list1 = { 0x01000000u };
+    emp.sync_arrays();
+
+    env.gal_obj_pool_ptr      = hops_gal_pool.raw;
+    env.bypass_pool_ptr       = bp_pool.raw;
+    env.null_bypass_ptr       = null_bp.raw;
+    env.global_hop_matrix_ptr = hop_mat;
+    env.orig_get_border_hops  = &p3d_stub_orig_border_hops;
+    configure_s8d_test_env(&env, 1u);
+    reset_s8d_storm_vis_stats_for_test();
+    g_p3d_orig_hops_calls.store(0u, std::memory_order_relaxed);
+
+    const int32_t h_null_ptr = test_invoke_get_border_distance_in_hops(emp.borders_ptr(), nullptr, nullptr, 0u);
+    const int32_t h_null_obj = test_invoke_get_border_distance_in_hops(emp.borders_ptr(), null_gal.raw, nullptr, 0u);
+    const int32_t h_high_gen = test_invoke_get_border_distance_in_hops(emp.borders_ptr(), hs2.raw, nullptr, 0u);
+    const int32_t h_oob_tgt  = test_invoke_get_border_distance_in_hops(emp.borders_ptr(), hs_oob.raw, nullptr, 0u);
+    const S8DStormVisStats st_hops = get_s8d_storm_vis_stats();
+
+    check(h_null_ptr == 0xFFFF && h_null_obj == 0xFFFF && h_high_gen == 2 && h_oob_tgt == 42424 &&
+              st_hops.border_hops_fast == 3u && st_hops.border_hops_fallbacks == 1u &&
+              g_p3d_orig_hops_calls.load(std::memory_order_relaxed) == 1u,
+          "Phase 3F (3F-035): nullptr/null_gal target returns 0xFFFF, high-gen target masks low-24 index, sentinel/OOB target falls back under +0x04/+0x0c poison");
+
+    // 3. 3F-036: detour_rules_species_has_happiness exact species_scope (+0x10) output bytes under +0x0c/+0x14 poison
+    MockSpecies sp_happy{}, sp_sentinel{};
+    sp_happy.init(0x9D000057u, true, 1u);
+    sp_sentinel.init(0xFFFFFFFFu, true, 0u);
+    *reinterpret_cast<void***>(sp_happy.raw + s8d_rva::kEntitySubObj08Off)    = vt_hi_valid; // +0x0c non-zero high-32-bit poison
+    *reinterpret_cast<uint32_t*>(sp_happy.raw + 0x14u)                        = 0xCAFEBABEu; // +0x14 neighbor poison
+    *reinterpret_cast<void***>(sp_sentinel.raw + s8d_rva::kEntitySubObj08Off) = vt_hi_valid; // +0x0c non-zero high-32-bit poison
+    *reinterpret_cast<uint32_t*>(sp_sentinel.raw + 0x14u)                     = 0x9D000057u; // +0x14 poison carries happy tag!
+
+    env.fn_event_scope_ctor    = &mock_event_scope_ctor;
+    env.fn_scope_vec_dtor      = &mock_scope_vec_dtor;
+    env.fn_scope_extra_free    = &mock_scope_extra_free;
+    env.fn_get_game_rule_entry = &p3f_spy_get_game_rule_entry;
+    configure_s8d_test_env(&env, 1u);
+
+    // Stamp distinct tbl_data at +0x30+0xd2e8 so TLS rule cache never collides if heap reuses Test 8's 0xd400 address.
+    std::vector<uint8_t> rule_mgr_buf(0xd400, 0u);
+    *reinterpret_cast<const void**>(rule_mgr_buf.data() + s8d_rva::kRuleMgrTableOff + 0xd2e8u) = &g_p3f_rule_entry;
+    g_p3f_scope_cap = {};
+    const uint8_t r_happy = test_invoke_rules_species_has_happiness(
+        rule_mgr_buf.data(), sp_happy.raw, 0x12000034u, 0x56000078u, 0u);
+    const P3FHappinessScopeCapture cap1 = g_p3f_scope_cap;
+
+    const uint8_t r_sent = test_invoke_rules_species_has_happiness(
+        rule_mgr_buf.data(), sp_sentinel.raw, 0xAB0000CDu, 0xFFFFFFFFu, 0u);
+    const P3FHappinessScopeCapture cap2 = g_p3f_scope_cap;
+
+    check(r_happy == 1u && cap1.calls == 1u &&
+              cap1.sp_type == 0x800ULL && cap1.sp_handle == 0x9D000057u &&
+              cap1.sp_zero_14 == 0ULL && cap1.sp_zero_1c == 0ULL && cap1.links_exact &&
+              cap1.pl_type == 0x20ULL && cap1.pl_handle == 0x56000078u &&
+              cap1.co_type == 0x04ULL && cap1.co_handle == 0x12000034u &&
+              r_sent == 0u && cap2.calls == 2u &&
+              cap2.sp_type == 0x800ULL && cap2.sp_handle == 0xFFFFFFFFu &&
+              cap2.sp_zero_14 == 0ULL && cap2.sp_zero_1c == 0ULL && cap2.links_exact &&
+              cap2.pl_type == 0x20ULL && cap2.pl_handle == 0xFFFFFFFFu &&
+              cap2.co_type == 0x04ULL && cap2.co_handle == 0xAB0000CDu,
+          "Phase 3F (3F-036): species_scope +0x10 output bytes match exact 32-bit CSpecies.handle under +0x0c/+0x14 poison");
+
+    configure_s8d_test_env(nullptr);
+    VirtualFree(hi_vt_page, 0, MEM_RELEASE);
+}
+
 } // namespace
 
 int main() {
@@ -2146,6 +2412,7 @@ int main() {
     test_phase2d_sparse_base_graph_and_true_starbase_recycling();
     test_phase3c_unique_species_colony_view_edge_cases();
     test_phase3d_country_view_hops_and_starbase_usage();
+    test_phase3f_galobj_and_species_handle_views();
 
     const int passed = g_pass.load();
     const int failed = g_fail.load();

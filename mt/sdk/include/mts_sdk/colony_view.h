@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <type_traits>
 
+#include "mts_sdk/pdx_ref.h"
 #include "mts_sdk/units.h"
 
 namespace mts::sdk {
@@ -34,6 +35,14 @@ public:
 
     [[nodiscard]] explicit constexpr operator bool() const noexcept {
         return base_ != nullptr;
+    }
+
+    [[nodiscard]] PdxRef<CColony> handle() const noexcept {
+        static_assert(LayoutT::kHandleCanRead &&
+                      std::is_same_v<typename LayoutT::HandleValueType, std::uint32_t>,
+                      "LayoutT::HandleValueType must be readable std::uint32_t");
+        const std::uint32_t raw_h = read_field<std::uint32_t>(base_, LayoutT::kHandleOffset);
+        return PdxRef<CColony>::from_raw(raw_h);
     }
 
     [[nodiscard]] std::int32_t pop_groups_count() const noexcept {

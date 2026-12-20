@@ -15,9 +15,16 @@
 #include <limits>
 #include <vector>
 
+#include "mts_sdk/colony_view.h"
+#include "mts_sdk/species_view.h"
+#include "win64_v462_9281/layouts.g.h"
+
 namespace mts::s7m {
 
 namespace {
+
+using V462ColonyConstView  = ::mts::sdk::ColonyConstView<::mts::sdk::gen::win64_v462_9281::CColonyLayout>;
+using V462SpeciesConstView = ::mts::sdk::SpeciesConstView<::mts::sdk::gen::win64_v462_9281::CSpeciesLayout>;
 
 // ============================================================================
 // Audited 12-Byte Prologue Signatures (Stellaris v4.6.2 9281, TS=0x6b12a621)
@@ -589,8 +596,8 @@ void __fastcall hk_colony_update_defense_armies(void* colony, uint8_t can_spawn,
         return;
     }
 
-    const int32_t pg_count = *reinterpret_cast<const int32_t*>(col + 0x2cu);
-    const uint32_t* const pg_handles = *reinterpret_cast<const uint32_t* const*>(col + 0x20u);
+    const int32_t pg_count = V462ColonyConstView::from_raw(col).pop_groups_count();
+    const uint32_t* const pg_handles = V462ColonyConstView::from_raw(col).pop_groups_data();
     if (pg_count < 0 || (pg_count > 0 && !pg_handles) || pg_count > 16384) {
         g_s7m3_fallbacks.fetch_add(1u, std::memory_order_relaxed);
         g_orig_colony_update_def_armies(colony, can_spawn, arg2);
@@ -727,8 +734,7 @@ void __fastcall hk_colony_update_defense_armies(void* colony, uint8_t can_spawn,
             if (!call_vfn_is_valid(best_at)) {
                 continue;
             }
-            const uint32_t sp_id = *reinterpret_cast<const uint32_t*>(
-                static_cast<const uint8_t*>(sp) + 0x10u);
+            const uint32_t sp_id = V462SpeciesConstView::from_raw(sp).handle().raw();
             add_to_bucket(best_at, sp_id, sp_arr[u].total_pop_size);
         }
     } else {
@@ -748,8 +754,7 @@ void __fastcall hk_colony_update_defense_armies(void* colony, uint8_t can_spawn,
             if (!call_vfn_is_valid(best_at)) {
                 continue;
             }
-            const uint32_t sp_id = *reinterpret_cast<const uint32_t*>(
-                static_cast<const uint8_t*>(sp) + 0x10u);
+            const uint32_t sp_id = V462SpeciesConstView::from_raw(sp).handle().raw();
             const int32_t pop_sz = *reinterpret_cast<const int32_t*>(pg_bytes + 0x3d0u);
             add_to_bucket(best_at, sp_id, pop_sz);
         }
@@ -790,7 +795,7 @@ void __fastcall hk_colony_update_defense_armies(void* colony, uint8_t can_spawn,
         const uint32_t army_sp_h = *reinterpret_cast<const uint32_t*>(army_bytes + 0x168u);
         const auto* army_sp = static_cast<const uint8_t*>(resolve_entity_pool_handle(
             army_rva::kGblSpeciesPool, army_rva::kGblNullSpecies, army_sp_h, 0x10u));
-        const uint32_t army_sp_id = *reinterpret_cast<const uint32_t*>(army_sp + 0x10u);
+        const uint32_t army_sp_id = V462SpeciesConstView::from_raw(army_sp).handle().raw();
         existing_ptr[j] = S7mExistingArmySlot{ at, army_sp_id };
     }
 

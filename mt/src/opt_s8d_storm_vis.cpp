@@ -19,7 +19,9 @@
 
 #include "mts_sdk/colony_view.h"
 #include "mts_sdk/country_view.h"
+#include "mts_sdk/galactic_object_view.h"
 #include "mts_sdk/ref_database_view.h"
+#include "mts_sdk/species_view.h"
 #include "win64_v462_9281/layouts.g.h"
 
 namespace mts::s8 {
@@ -568,6 +570,8 @@ using V462MegastructureRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
     V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CMegastructureLayout>;
 using V462ColonyConstView  = ::mts::sdk::ColonyConstView<::mts::sdk::gen::win64_v462_9281::CColonyLayout>;
 using V462CountryConstView = ::mts::sdk::CountryConstView<::mts::sdk::gen::win64_v462_9281::CCountryLayout>;
+using V462GalObjConstView  = ::mts::sdk::GalacticObjectConstView<::mts::sdk::gen::win64_v462_9281::CGalacticObjectLayout>;
+using V462SpeciesConstView = ::mts::sdk::SpeciesConstView<::mts::sdk::gen::win64_v462_9281::CSpeciesLayout>;
 
 inline uint8_t* resolve_galobj_pool_entity(
     const uint8_t*                                  pool,
@@ -905,7 +909,7 @@ std::shared_ptr<const S8DStarCoordSnapshot> get_or_build_star_coord_snapshot() {
             ReleaseSRWLockExclusive(&g_s8d.star_coord_lock);
             return nullptr;
         }
-        const uint32_t actual_h = *reinterpret_cast<const uint32_t*>(ent + s8d_rva::kGalObjHandleOff);
+        const uint32_t actual_h = V462GalObjConstView::from_raw(ent).handle().raw();
         fresh->stars.push_back({ actual_h, actual_h & 0x00FFFFFFu, sx, sy });
     }
 
@@ -1333,7 +1337,7 @@ int32_t __fastcall detour_get_border_distance_in_hops(void* borders, void* targe
         return g_s8d.orig_get_border_hops ? g_s8d.orig_get_border_hops(borders, target_sys, r8, mode_flag) : INT32_MAX;
     }
 
-    const uint32_t target_h   = *reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(target_sys) + s8d_rva::kGalObjHandleOff);
+    const uint32_t target_h   = V462GalObjConstView::from_raw(target_sys).handle().raw();
     const int32_t  target_idx = static_cast<int32_t>(target_h & 0x00FFFFFFu);
     if (target_idx < 0 || target_idx >= base->num_nodes) {
         ++st->border_hops_fallbacks;
@@ -2048,7 +2052,7 @@ uint8_t __fastcall detour_rules_species_has_happiness(
     // Populate species_scope (0x0062dd0a..0x0062dd36: root = &planet_scope, prev = &country_scope)
     uint8_t* const s_sc = t_scopes.species_scope;
     *reinterpret_cast<uint64_t*>(s_sc + 0x08u) = 0x800ULL;
-    *reinterpret_cast<uint32_t*>(s_sc + 0x10u) = *reinterpret_cast<const uint32_t*>(sp_bytes + s8d_rva::kEntityHandle10Off);
+    *reinterpret_cast<uint32_t*>(s_sc + 0x10u) = V462SpeciesConstView::from_raw(sp_bytes).handle().raw();
     *reinterpret_cast<uint64_t*>(s_sc + 0x14u) = 0ULL;
     *reinterpret_cast<uint64_t*>(s_sc + 0x1cu) = 0ULL;
     *reinterpret_cast<uint8_t**>(s_sc + 0x30u) = p_sc;

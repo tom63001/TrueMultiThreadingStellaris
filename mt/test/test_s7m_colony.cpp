@@ -25,6 +25,7 @@ namespace {
 
 // Independent raw Win64 v4.6.2 (9281) CColony fixture byte offsets
 // (deliberately decoupled from both CColonyLayout and opt_s7m_colony.h constants).
+constexpr size_t kFixtureColonyHandleOff         = 0x10u;
 constexpr size_t kFixtureColonyPopGroupsDataOff  = 0x20u;
 constexpr size_t kFixtureColonyPopGroupsCountOff = 0x2cu;
 constexpr size_t kFixturePopGroupColonyHandleOff = 0x1a8u;
@@ -885,7 +886,7 @@ uint8_t __fastcall mock_orig_pop_growth(void* colony_raw, void* scratch_raw) {
 
             // Scenario B: OnAction script on Colony #5 mutates Country #1 modifiers AND spawns an
             // enslaved Xeno pop group onto Colony #22 mid-way through Stage 2!
-            const uint32_t col_h = *reinterpret_cast<const uint32_t*>(col + colony_rva::kColonyHandleOff);
+            const uint32_t col_h = *reinterpret_cast<const uint32_t*>(col + kFixtureColonyHandleOff);
             if (g_active_world->enable_mid_stage2_mutation && (col_h & 0xFFFFu) == 10u) {
                 // 1) Mutate Country #1's modifier value (invalidating OCC on all Country #1 colonies!)
                 g_active_world->country_mod_vals[1][0] += 35000LL;
@@ -954,7 +955,7 @@ uint8_t __fastcall mock_orig_pop_decline(void* /*colony_raw*/, void* scratch_raw
 void __fastcall mock_orig_colony_serial(void* colony_raw, void* scratch_raw, const uint32_t* /*rand_arr*/) {
     using namespace mts::s7m;
     auto* col = static_cast<uint8_t*>(colony_raw);
-    const uint32_t col_h = *reinterpret_cast<const uint32_t*>(col + colony_rva::kColonyHandleOff);
+    const uint32_t col_h = *reinterpret_cast<const uint32_t*>(col + kFixtureColonyHandleOff);
     g_active_world->committed_colony_order.push_back(col_h);
 
     test_invoke_colony_migration(colony_raw);
@@ -977,7 +978,7 @@ void __fastcall mock_orig_colony_mgr_monthly(void* mgr_raw, const uint32_t* /*p_
         if (slot >= g_active_world->colony_slots.size()) continue;
         auto* col = static_cast<uint8_t*>(g_active_world->colony_slots[slot].ptr);
         if (!col) continue;
-        if (*reinterpret_cast<const uint32_t*>(col + colony_rva::kColonyHandleOff) != h) continue;
+        if (*reinterpret_cast<const uint32_t*>(col + kFixtureColonyHandleOff) != h) continue;
         const auto* vt = *reinterpret_cast<const uintptr_t* const*>(col + colony_rva::kColonyVtableSubObjOff);
         if (!vt || reinterpret_cast<uint8_t(__fastcall*)(const void*)>(vt[1])(col + colony_rva::kColonyVtableSubObjOff) == 0u) {
             continue;
@@ -1106,7 +1107,7 @@ void build_synthetic_world(SyntheticWorld& w, bool enable_mid_mutation) {
 
         w.colonies[i].assign(0x1220, 0u);
         *reinterpret_cast<const uintptr_t**>(w.colonies[i].data() + colony_rva::kColonyVtableSubObjOff) = w.vt_valid;
-        *reinterpret_cast<uint32_t*>(w.colonies[i].data() + colony_rva::kColonyHandleOff) = col_h;
+        *reinterpret_cast<uint32_t*>(w.colonies[i].data() + kFixtureColonyHandleOff) = col_h;
         *reinterpret_cast<SyntheticWorld::MockPlanet**>(w.colonies[i].data() + colony_rva::kColonyCoordPtrOff) = &w.planets[i];
         *reinterpret_cast<int32_t*>(w.colonies[i].data() + colony_rva::kColonyBuildingsCountOff) = 4 + (i % 5);
         *reinterpret_cast<int32_t*>(w.colonies[i].data() + colony_rva::kColonyDistrictsCountOff) = 8 + (i % 6);
@@ -1776,10 +1777,10 @@ void test_phase2c_ref_database_view_and_colony_pools() {
     alignas(16) uint8_t col_5_v1[64]          = {};
     alignas(16) uint8_t col_5_v2[64]          = {};
     alignas(16) uint8_t col_msb[64]           = {};
-    *reinterpret_cast<uint32_t*>(col_0    + colony_rva::kColonyHandleOff) = 0x00000000u;
-    *reinterpret_cast<uint32_t*>(col_5_v1 + colony_rva::kColonyHandleOff) = 0x01000005u;
-    *reinterpret_cast<uint32_t*>(col_5_v2 + colony_rva::kColonyHandleOff) = 0x02000005u;
-    *reinterpret_cast<uint32_t*>(col_msb  + colony_rva::kColonyHandleOff) = 0x80000005u;
+    *reinterpret_cast<uint32_t*>(col_0    + kFixtureColonyHandleOff) = 0x00000000u;
+    *reinterpret_cast<uint32_t*>(col_5_v1 + kFixtureColonyHandleOff) = 0x01000005u;
+    *reinterpret_cast<uint32_t*>(col_5_v2 + kFixtureColonyHandleOff) = 0x02000005u;
+    *reinterpret_cast<uint32_t*>(col_msb  + kFixtureColonyHandleOff) = 0x80000005u;
 
     auto make_pool_buf = [](const SyntheticWorld::PoolSlot* slots, uint32_t cap, int32_t max_id) {
         std::vector<uint8_t> buf(0x40u, 0u);
@@ -1912,7 +1913,7 @@ void test_phase2c_ref_database_view_and_colony_pools() {
         check(tot1 > 0 && fb_before == 0u, "Phase 2C: live colony handle resolves cleanly in detour_calc_pop_ethic_weights");
 
         // Recycle colony 0's slot (slot 0: 0x02000000 -> 0x05000000) without updating pg0->colony_handle -> must invalidate and fallback!
-        *reinterpret_cast<uint32_t*>(w.colonies[0].data() + colony_rva::kColonyHandleOff) = 0x05000000u;
+        *reinterpret_cast<uint32_t*>(w.colonies[0].data() + kFixtureColonyHandleOff) = 0x05000000u;
         test_invoke_calc_pop_ethic_weights(pg0, &out2, &tot2, 1u);
         const uint64_t fb_after = get_s7m_colony_stats().ethic_fallbacks;
         check(fb_after == fb_before + 1u,
@@ -2084,7 +2085,7 @@ void test_phase3a_colony_pop_groups_view() {
     constexpr uint32_t kTracedColHandle = 0x02000000u;
     std::memset(col_buf, 0u, 0x1220u);
     *reinterpret_cast<const uintptr_t**>(col_buf + colony_rva::kColonyVtableSubObjOff) = w.vt_valid;
-    *reinterpret_cast<uint32_t*>(col_buf + colony_rva::kColonyHandleOff) = kTracedColHandle;
+    *reinterpret_cast<uint32_t*>(col_buf + kFixtureColonyHandleOff) = kTracedColHandle;
     *reinterpret_cast<SyntheticWorld::MockPlanet**>(col_buf + colony_rva::kColonyCoordPtrOff) = &w.planets[0];
     *reinterpret_cast<int32_t*>(col_buf + colony_rva::kColonyBuildingsCountOff) = 3;
     *reinterpret_cast<int32_t*>(col_buf + colony_rva::kColonyDistrictsCountOff) = 5;
@@ -2442,7 +2443,7 @@ void test_phase3c_pop_group_const_view() {
 
     // 3. Slot reuse: bump slot 0 to 0x80000000u; stale pg handle falls back, new handle misses (distinct key!)
     const uint32_t kReused = 0x80000000u;
-    std::memcpy(col0 + colony_rva::kColonyHandleOff, &kReused, sizeof(kReused));
+    std::memcpy(col0 + kFixtureColonyHandleOff, &kReused, sizeof(kReused));
     const uint32_t kStale = 0x02000000u;
     std::memcpy(pg0 + kFixturePopGroupColonyHandleOff, &kStale, sizeof(kStale));
     call_pg0();
@@ -2469,6 +2470,277 @@ void test_phase3c_pop_group_const_view() {
     g_active_world = nullptr;
 }
 
+// ============================================================================
+// 9. Phase 3F: ColonyConstView::handle() Traits, Neighbor Poison, Prewarm
+//    Toggle, Same-Slot Generation Change & Snapshot Invalidation Fallback
+// ============================================================================
+struct P3fBatchCtx {
+    std::vector<uint8_t*> col_ptrs;
+    uint8_t*              scr_base                         = nullptr;
+    bool                  poison_col1_neighbors_stage2     = false;
+    bool                  bump_col2_same_slot_gen_stage2   = false;
+    bool                  invalidate_col4_snapshot_stage2  = false;
+    bool                  col1_poison_preserved            = false;
+};
+
+static P3fBatchCtx* g_p3f_ctx            = nullptr;
+static uint32_t     g_p3f_ethic_fb_calls = 0u;
+
+static void __fastcall p3f_orig_colony_serial_noop(void*, void*, const uint32_t*) {}
+
+static void __fastcall p3f_orig_calc_ethic_noop(void*, void*, int64_t* out_total, uint8_t) {
+    if (out_total) *out_total = -777LL;
+    ++g_p3f_ethic_fb_calls;
+}
+
+static void __fastcall p3f_orig_colony_mgr_batch(void*, const uint32_t*, const uint32_t* rand_arr) {
+    using namespace mts::s7m;
+    if (!g_p3f_ctx) return;
+    constexpr uint32_t kPoison0c = 0xDEADBEEFu;
+    constexpr uint32_t kPoison14 = 0xCAFEBABEu;
+
+    const int32_t n = static_cast<int32_t>(g_p3f_ctx->col_ptrs.size());
+    for (int32_t i = 0; i < n; ++i) {
+        uint8_t* const col = g_p3f_ctx->col_ptrs[static_cast<size_t>(i)];
+        uint8_t* const scr = g_p3f_ctx->scr_base + static_cast<size_t>(i) * colony_rva::kColonyScratchStride;
+
+        if (i == 1 && g_p3f_ctx->poison_col1_neighbors_stage2) {
+            uintptr_t saved_vt = 0u;
+            std::memcpy(&saved_vt, col + colony_rva::kColonyVtableSubObjOff, sizeof(saved_vt));
+            std::memcpy(col + 0x0cu, &kPoison0c, sizeof(kPoison0c));
+            std::memcpy(col + 0x14u, &kPoison14, sizeof(kPoison14));
+            test_invoke_colony_monthly_serial(col, scr, rand_arr);
+            uint32_t after0c = 0u, after14 = 0u;
+            std::memcpy(&after0c, col + 0x0cu, sizeof(after0c));
+            std::memcpy(&after14, col + 0x14u, sizeof(after14));
+            g_p3f_ctx->col1_poison_preserved = (after0c == kPoison0c && after14 == kPoison14);
+            std::memcpy(col + colony_rva::kColonyVtableSubObjOff, &saved_vt, sizeof(saved_vt));
+            continue;
+        }
+
+        if (i == 2 && g_p3f_ctx->bump_col2_same_slot_gen_stage2) {
+            uintptr_t saved_vt = 0u;
+            std::memcpy(&saved_vt, col + colony_rva::kColonyVtableSubObjOff, sizeof(saved_vt));
+            std::memcpy(col + 0x0cu, &kPoison0c, sizeof(kPoison0c));
+            std::memcpy(col + 0x14u, &kPoison14, sizeof(kPoison14));
+            const uint32_t kNewGenSameSlot = 0x82000004u; // slot 4: 0x02000004 -> 0x82000004
+            std::memcpy(col + kFixtureColonyHandleOff, &kNewGenSameSlot, sizeof(kNewGenSameSlot));
+            test_invoke_colony_monthly_serial(col, scr, rand_arr);
+            std::memcpy(col + colony_rva::kColonyVtableSubObjOff, &saved_vt, sizeof(saved_vt));
+            continue;
+        }
+
+        if (i == 4 && g_p3f_ctx->invalidate_col4_snapshot_stage2) {
+            void* const null_coord = nullptr;
+            std::memcpy(col + colony_rva::kColonyCoordPtrOff, &null_coord, sizeof(null_coord));
+        }
+
+        test_invoke_colony_monthly_serial(col, scr, rand_arr);
+    }
+}
+
+void test_phase3f_colony_handle_view() {
+    using namespace mts::s7m;
+    namespace v462   = ::mts::sdk::gen::win64_v462_9281;
+    using ColonyLay  = v462::CColonyLayout;
+    using ColonyView = ::mts::sdk::ColonyConstView<ColonyLay>;
+
+    // 1. Compile-time ColonyConstView::handle() traits & direct neighbor-poisoned round-trip
+    static_assert(ColonyLay::kHandleCanRead && !ColonyLay::kHandleCanWrite,
+                  "CColonyLayout::handle must be strictly read-only");
+    static_assert(ColonyLay::kHandleOffset.bytes() == 0x10u &&
+                  ColonyLay::kHandleOffset.bytes() == kFixtureColonyHandleOff,
+                  "CColonyLayout::kHandleOffset must equal 0x10");
+    static_assert(std::is_same_v<decltype(std::declval<ColonyView>().handle()),
+                                 ::mts::sdk::PdxRef<::mts::sdk::CColony>>,
+                  "ColonyConstView::handle() must return PdxRef<CColony>");
+    static_assert(std::is_trivially_copyable_v<ColonyView>,
+                  "ColonyConstView must remain trivially copyable");
+
+    {
+        constexpr uint32_t kPoison0c = 0xDEADBEEFu;
+        constexpr uint32_t kPoison14 = 0xCAFEBABEu;
+        alignas(16) uint8_t raw_col[64];
+        std::memset(raw_col, 0xA5, sizeof(raw_col));
+        std::memcpy(raw_col + 0x0cu, &kPoison0c, sizeof(kPoison0c));
+        std::memcpy(raw_col + 0x14u, &kPoison14, sizeof(kPoison14));
+
+        const uint32_t kSamples[] = { 0x00000000u, 0x02000005u, 0x80000005u, 0xFFFFFFFFu };
+        bool direct_ok = true;
+        for (uint32_t sample : kSamples) {
+            std::memcpy(raw_col + kFixtureColonyHandleOff, &sample, sizeof(sample));
+            const auto ref = ColonyView::from_raw(raw_col).handle();
+            uint32_t p0c = 0u, p14 = 0u;
+            std::memcpy(&p0c, raw_col + 0x0cu, sizeof(p0c));
+            std::memcpy(&p14, raw_col + 0x14u, sizeof(p14));
+            if (ref.raw() != sample || p0c != kPoison0c || p14 != kPoison14) {
+                direct_ok = false;
+            }
+        }
+        check(direct_ok,
+              "Phase 3F: ColonyConstView::handle() round-trips 32-bit handles verbatim with +0x0c/+0x14 poisoned");
+    }
+
+    // 2. Build 65-colony batch (n_active == 65 > 64 disables prewarm_all so prewarm toggles per colony)
+    SyntheticWorld w;
+    build_synthetic_world(w, false);
+    g_active_world = &w;
+
+    constexpr int32_t  kBatchCols = 65;
+    constexpr int32_t  kExtraCols = kBatchCols - 48;
+    constexpr uint32_t kPoison14  = 0xCAFEBABEu;
+
+    std::vector<std::vector<uint8_t>> extra_cols(static_cast<size_t>(kExtraCols),
+                                                 std::vector<uint8_t>(0x1220u, 0u));
+    std::vector<SyntheticWorld::PoolSlot> slots256(256u);
+    for (size_t s = 0; s < w.colony_slots.size(); ++s) {
+        slots256[s] = w.colony_slots[s];
+    }
+
+    P3fBatchCtx batch_ctx{};
+    batch_ctx.col_ptrs.reserve(static_cast<size_t>(kBatchCols));
+    std::vector<uint32_t> handles65(static_cast<size_t>(kBatchCols), 0u);
+
+    for (int32_t i = 0; i < 48; ++i) {
+        uint8_t* const col = w.colonies[static_cast<size_t>(i)].data();
+        *reinterpret_cast<int32_t*>(col + colony_rva::kColonyMigrationCountOff) = 0;
+        std::memcpy(col + 0x14u, &kPoison14, sizeof(kPoison14));
+        handles65[static_cast<size_t>(i)] = w.mgr_handles[static_cast<size_t>(i)];
+        batch_ctx.col_ptrs.push_back(col);
+    }
+    for (int32_t k = 0; k < kExtraCols; ++k) {
+        const int32_t  idx   = 48 + k;
+        const uint32_t cslot = static_cast<uint32_t>(idx * 2);
+        const uint32_t col_h = 0x02000000u | cslot;
+        uint8_t* const col   = extra_cols[static_cast<size_t>(k)].data();
+        *reinterpret_cast<const uintptr_t**>(col + colony_rva::kColonyVtableSubObjOff) = w.vt_valid;
+        std::memcpy(col + kFixtureColonyHandleOff, &col_h, sizeof(col_h));
+        std::memcpy(col + 0x14u, &kPoison14, sizeof(kPoison14));
+        *reinterpret_cast<SyntheticWorld::MockPlanet**>(col + colony_rva::kColonyCoordPtrOff) =
+            &w.planets[static_cast<size_t>(k)];
+        slots256[cslot].ptr                 = col;
+        handles65[static_cast<size_t>(idx)] = col_h;
+        batch_ctx.col_ptrs.push_back(col);
+    }
+
+    {
+        using HeaderLayout = v462::CPdxRefDatabaseHeaderLayout;
+        SyntheticWorld::PoolSlot* const slots_ptr = slots256.data();
+        const uint32_t                  cap_val   = static_cast<uint32_t>(slots256.size());
+        const int32_t                   max_val   = 128;
+        std::memcpy(w.colony_pool.data() + HeaderLayout::kSlotsOffset.bytes(), &slots_ptr, sizeof(slots_ptr));
+        std::memcpy(w.colony_pool.data() + HeaderLayout::kCapacityOffset.bytes(), &cap_val, sizeof(cap_val));
+        std::memcpy(w.colony_pool.data() + HeaderLayout::kMaxIdOffset.bytes(), &max_val, sizeof(max_val));
+    }
+
+    std::vector<uint8_t> scratch65(static_cast<size_t>(kBatchCols) * colony_rva::kColonyScratchStride, 0u);
+    auto set_all_scratch_stagnant = [&]() {
+        std::fill(scratch65.begin(), scratch65.end(), static_cast<uint8_t>(0u));
+        for (int32_t i = 0; i < kBatchCols; ++i) {
+            uint8_t* const scr = scratch65.data() + static_cast<size_t>(i) * colony_rva::kColonyScratchStride;
+            *reinterpret_cast<int32_t*>(scr + colony_rva::kScratchAssemblySpeciesOff) = -1;
+            *reinterpret_cast<int32_t*>(scr + colony_rva::kScratchAssemblyCountOff)   = 0;
+        }
+    };
+    set_all_scratch_stagnant();
+    int32_t scratch_cnt65 = kBatchCols;
+    batch_ctx.scr_base    = scratch65.data();
+
+    *reinterpret_cast<uint32_t**>(w.colony_mgr.data() + colony_rva::kColonyMgrDataOff) = handles65.data();
+    *reinterpret_cast<int32_t*>(w.colony_mgr.data() + colony_rva::kColonyMgrCountOff)  = kBatchCols;
+
+    ScopedColonyPhase2cReset reset_guard;
+    g_p3f_ctx = &batch_ctx;
+
+    S7ColonyTestEnv env = make_test_env(w, 1u, 0u);
+    env.colony_scratch_base     = scratch65.data();
+    env.colony_scratch_cnt_ptr  = &scratch_cnt65;
+    env.orig_colony_mgr_monthly = &p3f_orig_colony_mgr_batch;
+    env.orig_colony_serial      = &p3f_orig_colony_serial_noop;
+    env.orig_calc_ethic_weights = &p3f_orig_calc_ethic_noop;
+    configure_s7m_colony_test_env(&env);
+
+    const uint32_t date_ticks = 240000u;
+
+    // 2A. Prewarm OFF (all 65 stagnant) + Stage-2 neighbor poison (+0x0c/+0x14) on colony 1
+    batch_ctx.poison_col1_neighbors_stage2 = true;
+    test_invoke_colony_mgr_monthly(w.colony_mgr.data(), &date_ticks, w.rand_arr_1000);
+    auto st = get_s7m_colony_stats();
+    check(batch_ctx.col1_poison_preserved &&
+          st.stage1_colonies_inspected == 65u &&
+          st.stage1_ethic_prewarmed == 0u &&
+          st.stage2_occ_valid_colonies == 65u &&
+          st.stage2_occ_invalidated_colonies == 0u,
+          "Phase 3F: 65-colony stagnant batch skips prewarm (0 prewarmed) and validates Stage-2 OCC with +0x0c/+0x14 poisoned");
+
+    // 2B. Prewarm ON toggled for colonies 0, 2, 4 + mid-Stage-2 same-slot gen change (col2) + snapshot invalidation (col4)
+    reset_s7m_colony_state_for_test();
+    g_p3f_ethic_fb_calls = 0u;
+    for (int32_t active_idx : { 0, 2, 4 }) {
+        uint8_t* const scr = scratch65.data() + static_cast<size_t>(active_idx) * colony_rva::kColonyScratchStride;
+        *reinterpret_cast<int32_t*>(scr + colony_rva::kScratchAssemblySpeciesOff) = 1;
+        *reinterpret_cast<int32_t*>(scr + colony_rva::kScratchAssemblyCountOff)   = 1;
+    }
+    batch_ctx.col1_poison_preserved           = false;
+    batch_ctx.poison_col1_neighbors_stage2    = true;
+    batch_ctx.bump_col2_same_slot_gen_stage2  = true;
+    batch_ctx.invalidate_col4_snapshot_stage2 = true;
+
+    test_invoke_colony_mgr_monthly(w.colony_mgr.data(), &date_ticks, w.rand_arr_1000);
+    st = get_s7m_colony_stats();
+    check(batch_ctx.col1_poison_preserved &&
+          st.stage1_colonies_inspected == 65u &&
+          st.stage1_ethic_prewarmed == 9u &&
+          st.stage2_occ_valid_colonies == 63u &&
+          st.stage2_occ_invalidated_colonies == 2u,
+          "Phase 3F: prewarm toggle prewarms 3 active colonies (9 classes), while same-slot gen change & snapshot invalidation trigger 2 Stage-2 OCC invalidations");
+
+    auto eval_pg = [](uint8_t* pg, int64_t* out_tot) {
+        struct RawArr { void* vt; int64_t* data; int32_t cap; int32_t sz; } arr{};
+        *out_tot = 0;
+        test_invoke_calc_pop_ethic_weights(pg, &arr, out_tot, 1u);
+        std::free(arr.data);
+    };
+
+    // Colony 0 (valid snapshot, prewarmed): immediate O(1) cache hit, 0 misses, 0 fallbacks
+    int64_t tot = 0;
+    eval_pg(w.pop_groups[0].data(), &tot);
+    st = get_s7m_colony_stats();
+    check(tot > 0 && st.ethic_cache_hits == 1u && st.ethic_cache_misses == 0u && st.ethic_fallbacks == 0u,
+          "Phase 3F: prewarmed colony 0 hits Stage-1 OCC cache with 0 misses");
+
+    // Colony 2 (same-slot gen changed 0x02000004 -> 0x82000004):
+    //   - stale pop group handle (0x02000004) triggers clean fallback (does NOT hit prewarmed 0x02000004 entry)
+    //   - updated pop group handle (0x82000004) misses old generation, publishes new 0x82000004 entry, then hits
+    uint8_t* const pg_col2 = w.pop_groups[2 * 4].data();
+    eval_pg(pg_col2, &tot);
+    st = get_s7m_colony_stats();
+    const bool stale_gen_fb_ok = (tot == -777LL && g_p3f_ethic_fb_calls == 1u &&
+                                  st.ethic_fallbacks == 1u && st.ethic_cache_hits == 1u);
+
+    const uint32_t kCol2NewGen = 0x82000004u;
+    std::memcpy(pg_col2 + kFixturePopGroupColonyHandleOff, &kCol2NewGen, sizeof(kCol2NewGen));
+    eval_pg(pg_col2, &tot);
+    const int64_t tot_new_gen = tot;
+    eval_pg(pg_col2, &tot);
+    st = get_s7m_colony_stats();
+    check(stale_gen_fb_ok && tot_new_gen > 0 && tot == tot_new_gen &&
+          st.ethic_cache_misses == 1u && st.ethic_cache_hits == 2u && st.ethic_fallbacks == 1u,
+          "Phase 3F: same-slot generation bump rejects stale handle via fallback and isolates new generation cache key");
+
+    // Colony 4 (snapshot invalidated mid-Stage-2 via nulled coord_ptr despite matching handle 0x02000008):
+    //   must NOT serve stale Stage-1 prewarmed cache entry; must fall back cleanly to orig_calc_ethic_weights!
+    uint8_t* const pg_col4 = w.pop_groups[4 * 4].data();
+    eval_pg(pg_col4, &tot);
+    st = get_s7m_colony_stats();
+    check(tot == -777LL && g_p3f_ethic_fb_calls == 2u &&
+          st.ethic_fallbacks == 2u && st.ethic_cache_hits == 2u,
+          "Phase 3F: invalidated colony snapshot falls back cleanly without serving prewarmed cache entry");
+
+    g_p3f_ctx      = nullptr;
+    g_active_world = nullptr;
+}
+
 } // namespace
 
 int main() {
@@ -2487,10 +2759,12 @@ int main() {
     test_end_to_end_2stage_occ_prng_and_verify();
     std::printf("[6/6] test_phase2c_ref_database_view_and_colony_pools...\n"); std::fflush(stdout);
     test_phase2c_ref_database_view_and_colony_pools();
-    std::printf("[7/8] test_phase3a_colony_pop_groups_view...\n"); std::fflush(stdout);
+    std::printf("[7/9] test_phase3a_colony_pop_groups_view...\n"); std::fflush(stdout);
     test_phase3a_colony_pop_groups_view();
-    std::printf("[8/8] test_phase3c_pop_group_const_view...\n"); std::fflush(stdout);
+    std::printf("[8/9] test_phase3c_pop_group_const_view...\n"); std::fflush(stdout);
     test_phase3c_pop_group_const_view();
+    std::printf("[9/9] test_phase3f_colony_handle_view...\n"); std::fflush(stdout);
+    test_phase3f_colony_handle_view();
 
     std::printf("=== Summary: %d passed, %d failed ===\n", g_pass, g_fail);
     std::fflush(stdout);

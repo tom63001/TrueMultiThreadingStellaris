@@ -14,6 +14,7 @@
 
 #include "mts_sdk/colony_view.h"
 #include "mts_sdk/ref_database_view.h"
+#include "mts_sdk/species_view.h"
 #include "win64_v462_9281/layouts.g.h"
 
 namespace mts::s7m {
@@ -166,7 +167,8 @@ using V462PopGroupRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
     V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CPopGroupLayout>;
 using V462SpeciesRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
     V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CSpeciesLayout>;
-using V462ColonyConstView = ::mts::sdk::ColonyConstView<::mts::sdk::gen::win64_v462_9281::CColonyLayout>;
+using V462ColonyConstView  = ::mts::sdk::ColonyConstView<::mts::sdk::gen::win64_v462_9281::CColonyLayout>;
+using V462SpeciesConstView = ::mts::sdk::SpeciesConstView<::mts::sdk::gen::win64_v462_9281::CSpeciesLayout>;
 
 inline uint8_t* resolve_colony_pool_entity(
     const uint8_t*                           pool,
@@ -342,7 +344,7 @@ int32_t compute_unique_base_species_fast(
             uint8_t* sp = resolve_species_pool_entity(
                 sp_pool, null_sp, ::mts::sdk::PdxRef<::mts::sdk::CSpecies>::from_raw(sp_h));
             if (sp_idx < tbl_sz && sp != null_sp &&
-                *reinterpret_cast<const uint32_t*>(sp + rva::kEntityHandleOff) == sp_h)
+                V462SpeciesConstView::from_raw(sp).handle().raw() == sp_h)
             {
                 seen_sp_gen[sp_idx] = gen;
                 seen_sp_h[sp_idx]   = sp_h;
@@ -355,7 +357,7 @@ int32_t compute_unique_base_species_fast(
             uint8_t* base_sp = get_base_species_exact(sp, sp_pool, null_sp);
             if (!base_sp) continue;
 
-            const uint32_t base_idx = (*reinterpret_cast<const uint32_t*>(base_sp + rva::kEntityHandleOff)) & 0x00FFFFFFu;
+            const uint32_t base_idx = V462SpeciesConstView::from_raw(base_sp).handle().raw() & 0x00FFFFFFu;
             bool already_seen = false;
             if (base_idx < tbl_sz) {
                 if (seen_base_gen[base_idx] != gen) {

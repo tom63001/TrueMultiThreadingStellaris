@@ -156,7 +156,6 @@ inline constexpr size_t   kSpatialCoordB1Off         = 0x165u;
 inline constexpr size_t   kSpatialRadiusOff          = 0x168u;
 
 // CGalacticObject
-inline constexpr size_t   kGalObjHandleOff           = 0x08u;
 inline constexpr size_t   kGalObjCoordIfaceOff       = 0x28u;
 inline constexpr size_t   kGalObjCoordObjOff         = 0x4c8u; // +0x08 x, +0x10 y
 inline constexpr size_t   kGalObjStationsDataOff     = 0x5d0u;
@@ -204,7 +203,6 @@ inline constexpr size_t   kCountryUsableBpCntOff     = 0x3984u;
 inline constexpr size_t   kCountryTempUsableBpCntOff = 0x399cu;
 
 // CPlanet / CPopGroup / CSpecies
-inline constexpr size_t   kEntityHandle10Off         = 0x10u;
 inline constexpr size_t   kEntitySubObj08Off         = 0x08u;
 inline constexpr size_t   kPopGroupSpeciesHandleOff  = 0x198u;
 inline constexpr size_t   kPopGroupPopAmountOff      = 0x3d0u;

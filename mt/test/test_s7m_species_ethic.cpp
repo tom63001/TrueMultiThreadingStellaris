@@ -13,9 +13,11 @@
 #include <cstring>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <vector>
 #include <windows.h>
 
+#include "mts_sdk/species_view.h"
 #include "win64_v462_9281/layouts.g.h"
 
 namespace {
@@ -1599,6 +1601,188 @@ void test_phase3b_colony_const_view_contract() {
     VirtualFree(col_buf, 0, MEM_RELEASE);
 }
 
+// ============================================================================
+// Test 9: Phase 3F SpeciesConstView<CSpeciesLayout> Contract & S7M1 Handle Sites
+// ============================================================================
+std::atomic<uint32_t> g_p3f_valid_calls{0};
+uint8_t __fastcall p3f_counted_is_valid_true(const void*) {
+    g_p3f_valid_calls.fetch_add(1u, std::memory_order_relaxed);
+    return 1u;
+}
+void* g_p3f_vtable_counted_valid[4] = {
+    nullptr, reinterpret_cast<void*>(&p3f_counted_is_valid_true), nullptr, nullptr
+};
+
+void test_phase3f_species_const_view_contract() {
+    using SpeciesLayout = ::mts::sdk::gen::win64_v462_9281::CSpeciesLayout;
+    using SpeciesView   = ::mts::sdk::SpeciesConstView<SpeciesLayout>;
+    using SpeciesRef    = ::mts::sdk::PdxRef<::mts::sdk::CSpecies>;
+
+    static_assert(SpeciesLayout::kHandleCanRead, "CSpeciesLayout::handle must be readable");
+    static_assert(!SpeciesLayout::kHandleCanWrite, "CSpeciesLayout::handle must not be writable");
+    static_assert(SpeciesLayout::kHandleOffset.bytes() == 0x10u, "CSpeciesLayout::kHandleOffset must be 0x10");
+    static_assert(SpeciesLayout::kHandleSize == 4u, "CSpeciesLayout::kHandleSize must be 4");
+    static_assert(std::is_same_v<typename SpeciesLayout::HandleValueType, std::uint32_t>,
+                  "CSpeciesLayout::HandleValueType must be uint32_t");
+    static_assert(std::is_same_v<decltype(std::declval<const SpeciesView&>().handle()), SpeciesRef>,
+                  "SpeciesConstView::handle() must return PdxRef<CSpecies>");
+    static_assert(std::is_trivially_copyable_v<SpeciesView>,
+                  "SpeciesConstView<CSpeciesLayout> must be trivially copyable");
+    static_assert(SpeciesView::from_raw(nullptr).is_null() && !static_cast<bool>(SpeciesView::from_raw(nullptr)),
+                  "SpeciesConstView::from_raw(nullptr) must be null");
+
+    // 1. Verbatim 32-bit round-trip & neighbor poison (+0x0c / +0x14) on raw SpeciesConstView
+    alignas(8) uint8_t raw_sp[0x40];
+    std::memset(raw_sp, 0xA5, sizeof(raw_sp));
+    constexpr uint32_t kPoison0C = 0xDEAD000Cu;
+    constexpr uint32_t kPoison14 = 0xBEEF0014u;
+    std::memcpy(raw_sp + 0x0cu, &kPoison0C, sizeof(kPoison0C));
+    std::memcpy(raw_sp + 0x14u, &kPoison14, sizeof(kPoison14));
+    const uint32_t samples[] = { 0x00000000u, 0x00000001u, 0x07000005u, 0x80ABCDEFu, 0xFFFFFFFFu };
+    bool roundtrip_ok = true;
+    for (uint32_t expected : samples) {
+        std::memcpy(raw_sp + 0x10u, &expected, sizeof(expected));
+        const SpeciesView v = SpeciesView::from_raw(raw_sp);
+        uint32_t c0 = 0, c14 = 0;
+        std::memcpy(&c0,  raw_sp + 0x0cu, sizeof(c0));
+        std::memcpy(&c14, raw_sp + 0x14u, sizeof(c14));
+        roundtrip_ok &= (!v.is_null() && static_cast<bool>(v) &&
+                         v.handle() == SpeciesRef::from_raw(expected) &&
+                         v.handle().raw() == expected &&
+                         c0 == kPoison0C && c14 == kPoison14);
+    }
+    check(roundtrip_ok, "Phase 3F: SpeciesConstView<CSpeciesLayout> verbatim 32-bit round-trip with +0x0c/+0x14 poison");
+
+    // 2. S7M1 3F-024 & 3F-025: distinct sp vs base_sp, invalid sentinel, full 32-bit sp_h cache, neighbor poison
+    RefWorld world;
+    g_ref_world = &world;
+    world.planet_pool.init(4u, 3);
+    world.pg_pool.init(16u, 15);
+    world.sp_pool.init(16u, 15);
+    world.null_planet.init(0xFFFFFFFFu);
+    world.null_pg.init(0xFFFFFFFFu, 0xFFFFFFFFu, 0xDEAD0000ULL);
+    world.null_sp.init(0xFFFFFFFFu, false, 0xFFFFFFFFu);
+
+    constexpr uint32_t kBaseH = 0x04000002u; // slot 2
+    constexpr uint32_t kSubAH = 0x07000005u; // slot 5 -> base slot 2 (distinct sp vs base_sp)
+    constexpr uint32_t kSubBH = 0x0B000009u; // slot 9 -> base slot 2
+    constexpr uint32_t kDeadH = 0x03000006u; // slot 6, invalid
+    MockSpecies sp_base, sp_sub_a, sp_sub_b, sp_dead;
+    sp_base.init(kBaseH, true, 0xFFFFFFFFu);
+    sp_sub_a.init(kSubAH, true, kBaseH);
+    *reinterpret_cast<void***>(sp_sub_a.raw + mts::s7m::rva::kEntityVtableSubObjOff) = g_p3f_vtable_counted_valid;
+    sp_sub_b.init(kSubBH, true, kBaseH);
+    sp_dead.init(kDeadH, false, kBaseH);
+
+    auto poison_sp14 = [&](MockSpecies& s) {
+        std::memcpy(s.raw + 0x14u, &kPoison14, sizeof(kPoison14));
+    };
+    poison_sp14(world.null_sp);
+    poison_sp14(sp_base);
+    poison_sp14(sp_sub_a);
+    poison_sp14(sp_sub_b);
+    poison_sp14(sp_dead);
+    uint32_t orig_sub_a_0c = 0;
+    std::memcpy(&orig_sub_a_0c, sp_sub_a.raw + 0x0cu, sizeof(orig_sub_a_0c));
+
+    world.sp_pool.bind(2u, sp_base.raw);
+    world.sp_pool.bind(5u, sp_sub_a.raw);
+    world.sp_pool.bind(9u, sp_sub_b.raw);
+    world.sp_pool.bind(6u, sp_dead.raw);
+
+    MockColony col;
+    col.init(0x01000001u);
+    world.planet_pool.bind(1u, col.raw);
+    const uint32_t pg_sp_seq[] = {
+        0xFFFFFFFFu, // invalid sentinel species handle
+        0x99000005u, // stale gen tag on slot 5 (must not poison 3F-024 cache for kSubAH)
+        kDeadH,      // invalid species object
+        kSubAH,      // first live hit (sp=sp_sub_a != base_sp=sp_base)
+        kSubAH,      // duplicate kSubAH -> skipped by 3F-024 exact 32-bit handle cache
+        kSubBH,      // distinct sub-species sharing base_sp -> deduplicated by 3F-025 base_idx
+    };
+    std::vector<MockPopGroup> pgs(6);
+    for (uint32_t i = 0; i < 6u; ++i) {
+        const uint32_t pgh = (2u << 24) | (i + 1u);
+        pgs[i].init(pgh, pg_sp_seq[i], 0x3000ULL + i);
+        world.pg_pool.bind(i + 1u, pgs[i].raw);
+        col.pg_handles.push_back(pgh);
+    }
+    col.sync_array();
+
+    MockCountry country;
+    country.init();
+    country.colony_handles = { 0x01000001u };
+    country.sync_array();
+
+    mts::s7m::S7MTestEnv env{};
+    env.planet_pool_ptr         = world.planet_pool.raw;
+    env.null_planet_ptr         = world.null_planet.raw;
+    env.pop_group_pool_ptr      = world.pg_pool.raw;
+    env.null_pop_group_ptr      = world.null_pg.raw;
+    env.species_pool_ptr        = world.sp_pool.raw;
+    env.null_species_ptr        = world.null_sp.raw;
+    env.orig_get_unique_species = &ref_get_unique_base_species;
+
+    // Verify 3F-024 full 32-bit handle cache skips second kSubAH before IsValid() (verify_mode=false)
+    env.verify_mode = false;
+    mts::s7m::configure_s7m_test_env(&env);
+    g_p3f_valid_calls.store(0u, std::memory_order_relaxed);
+    void* out_sp[4] = {};
+    const int32_t cnt_fast = mts::s7m::test_invoke_get_unique_base_species(country.raw, 4, out_sp);
+    check(cnt_fast == 1 && out_sp[0] == sp_sub_a.raw && g_p3f_valid_calls.load() == 1u,
+          "Phase 3F: 3F-024/3F-025 distinct sp vs base_sp, invalid sentinel & full 32-bit sp_h cache hit");
+
+    // Cross-check against reference shadow verifier (verify_mode=true) and verify neighbor words untouched
+    env.verify_mode = true;
+    mts::s7m::configure_s7m_test_env(&env);
+    mts::s7m::reset_s7m_species_ethic_stats_for_test();
+    out_sp[0] = nullptr;
+    const int32_t cnt_ver = mts::s7m::test_invoke_get_unique_base_species(country.raw, 4, out_sp);
+    uint32_t after_0c = 0, after_sub_14 = 0, after_base_14 = 0;
+    std::memcpy(&after_0c,      sp_sub_a.raw + 0x0cu, sizeof(after_0c));
+    std::memcpy(&after_sub_14,  sp_sub_a.raw + 0x14u, sizeof(after_sub_14));
+    std::memcpy(&after_base_14, sp_base.raw  + 0x14u, sizeof(after_base_14));
+    check(cnt_ver == 1 && out_sp[0] == sp_sub_a.raw &&
+          after_0c == orig_sub_a_0c && after_sub_14 == kPoison14 && after_base_14 == kPoison14 &&
+          mts::s7m::get_s7m_species_ethic_stats().verify_mismatches == 0u,
+          "Phase 3F: S7M1 shadow-verified parity with neighbor +0x0c/+0x14 untouched");
+
+    // 3. Same-slot different-pointer overflow path in 3F-025 (two distinct base_sp* with base_idx == 2)
+    sp_base.set_base_handle(kBaseH);
+    world.null_sp.init(0xFE000002u, true, 0xFFFFFFFFu); // low-24 slot == 2, distinct pointer from sp_base.raw
+    poison_sp14(world.null_sp);
+
+    const uint32_t ov_sp_seq[] = {
+        kBaseH,      // base_sp = sp_base.raw   (base_idx == 2 -> seen_base_ptr[2] = sp_base.raw)
+        0x99000002u, // base_sp = world.null_sp (base_idx == 2, ptr != sp_base.raw -> overflow_base_ptrs insert!)
+        0x88000002u, // base_sp = world.null_sp (base_idx == 2, ptr != sp_base.raw -> overflow_base_ptrs dedup!)
+        kSubBH,      // base_sp = sp_base.raw   (base_idx == 2, ptr == sp_base.raw -> primary slot dedup!)
+    };
+    col.pg_handles.clear();
+    for (uint32_t i = 0; i < 4u; ++i) {
+        const uint32_t pgh = (2u << 24) | (10u + i);
+        pgs[i].init(pgh, ov_sp_seq[i], 0x4000ULL + i);
+        world.pg_pool.bind(10u + i, pgs[i].raw);
+        col.pg_handles.push_back(pgh);
+    }
+    col.sync_array();
+    mts::s7m::configure_s7m_test_env(&env);
+    mts::s7m::reset_s7m_species_ethic_stats_for_test();
+
+    void* ov_out[4] = {};
+    const int32_t ov_cnt = mts::s7m::test_invoke_get_unique_base_species(country.raw, 4, ov_out);
+    uint32_t ov_null_14 = 0;
+    std::memcpy(&ov_null_14, world.null_sp.raw + 0x14u, sizeof(ov_null_14));
+    check(ov_cnt == 2 && ov_out[0] == sp_base.raw && ov_out[1] == world.null_sp.raw &&
+          ov_null_14 == kPoison14 &&
+          mts::s7m::get_s7m_species_ethic_stats().verify_mismatches == 0u,
+          "Phase 3F: 3F-025 same-slot different-pointer overflow path inserts once and deduplicates");
+
+    mts::s7m::configure_s7m_test_env(nullptr);
+    g_ref_world = nullptr;
+}
+
 } // namespace
 
 int main() {
@@ -1611,6 +1795,7 @@ int main() {
     test_multithreaded_stress_and_lifecycle();
     test_phase2d_sparse_species_colony_popgroup_pools();
     test_phase3b_colony_const_view_contract();
+    test_phase3f_species_const_view_contract();
 
     const int passed = g_pass.load();
     const int failed = g_fail.load();

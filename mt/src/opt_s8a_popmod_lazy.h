@@ -95,7 +95,6 @@ inline constexpr uint32_t kS8aPopGroupNullPtr      = 0x03358888u; // CPopGroup* 
 inline constexpr uint32_t kS8aPopGroupPoolPtr      = 0x0335a1d0u; // CEntityPool<CPopGroup>* global
 
 // Audited struct offsets (Stellaris v4.6.2)
-inline constexpr size_t   kPopGroupHandleOff       = 0x10u;       // uint32_t handle (low 24b = slot, high 8b = gen)
 inline constexpr size_t   kPopGroupModNodeOff      = 0x18u;       // embedded CModifierNode (size 0x168)
 inline constexpr size_t   kPopGroupModOff          = 0x68u;       // embedded CModifier (pg + 0x18 + 0x50)
 inline constexpr size_t   kPopGroupFlagsOff        = 0x188u;      // bit 0 = inactive/dead flag

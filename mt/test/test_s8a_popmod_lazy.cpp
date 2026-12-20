@@ -10,14 +10,21 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <type_traits>
+#include <utility>
 #include <vector>
 #include <windows.h>
+
+#include "mts_sdk/pop_group_view.h"
+#include "win64_v462_9281/layouts.g.h"
 
 #ifdef _MSC_VER
 #pragma warning(disable : 4324) // structure padded due to alignas specifier in mock structs
 #endif
 
 namespace {
+
+constexpr size_t kFixturePopGroupHandleOff = 0x10u;
 
 int g_pass = 0;
 int g_fail = 0;
@@ -115,7 +122,7 @@ struct alignas(64) MockCPopGroup {
         sim_bonus_factor = bonus;
         base_mod_seed    = seed;
 
-        *reinterpret_cast<uint32_t*>(raw + mts::s8::s8a_rva::kPopGroupHandleOff) = handle;
+        *reinterpret_cast<uint32_t*>(raw + kFixturePopGroupHandleOff) = handle;
         uint8_t* mod = mod_bytes();
         *reinterpret_cast<int32_t**>(mod + mts::s8::s8a_rva::kModIdsDataOff)             = ids_storage;
         *reinterpret_cast<int32_t*>(mod + mts::s8::s8a_rva::kModIdsCapOff)               = kCap;
@@ -1213,6 +1220,148 @@ void test_16_thread_concurrent_stress() {
     delete S;
 }
 
+// ============================================================================
+// Suite 9: Phase 3F PopGroupConstView::handle() Traits, Neighbor Poison &
+//          Cross-Lock Same-Slot Generation Reuse Guard
+// ============================================================================
+
+struct CrossLockTooltipArg {
+    const void* mod_ptr;
+    int         dummy_out;
+};
+
+DWORD WINAPI cross_lock_tooltip_reader_proc(LPVOID param) {
+    auto* arg = static_cast<CrossLockTooltipArg*>(param);
+    mts::s8::s8a_detour_mod_get_tooltip(arg->mod_ptr, &arg->dummy_out, nullptr);
+    return 0;
+}
+
+void wait_for_srw_exclusive_waiter(PSRWLOCK srw) noexcept {
+    const auto* raw_ptr = reinterpret_cast<const volatile uintptr_t*>(srw);
+    for (int spin = 0; spin < 200 && *raw_ptr == 1u; ++spin) {
+        Sleep(1);
+    }
+}
+
+void test_phase3f_popgroup_const_view_handle() {
+    using Layout = ::mts::sdk::gen::win64_v462_9281::CPopGroupLayout;
+    using View   = ::mts::sdk::PopGroupConstView<Layout>;
+
+    static_assert(std::is_same_v<decltype(std::declval<const View&>().handle()),
+                                 ::mts::sdk::PdxRef<::mts::sdk::CPopGroup>>,
+                  "PopGroupConstView::handle() must return PdxRef<CPopGroup>");
+    static_assert(Layout::kHandleCanRead && !Layout::kHandleCanWrite,
+                  "CPopGroupLayout.handle must be read-only");
+    static_assert(Layout::kHandleOffset.bytes() == 0x10u && Layout::kHandleSize == 4u,
+                  "CPopGroupLayout.handle must be 4B at +0x10");
+
+    check(Layout::kHandleCanRead && !Layout::kHandleCanWrite &&
+          Layout::kHandleOffset.bytes() == 0x10u &&
+          View::from_raw(nullptr).is_null(),
+          "Phase 3F PopGroupConstView::handle() read-only PdxRef<CPopGroup> traits at +0x10 verified");
+
+    MockEntityPool pool{};
+    pool.init(32u);
+    MockCPopGroup sentinel{};
+    sentinel.init(0xFF000000u, 0);
+
+    constexpr uint32_t kSlot     = 9u;
+    constexpr uint32_t kGen1H    = 0x81000000u | kSlot; // high-bit generation 0x81
+    constexpr uint32_t kGen2H    = 0x82000000u | kSlot; // same slot 9, generation 0x82
+    constexpr uint32_t kPoisonLo = 0xDEADBEEFu;         // +0x0c neighbor before +0x10
+    constexpr uint32_t kPoisonHi = 0xCAFEBABEu;         // +0x14 neighbor after +0x10
+
+    MockCPopGroup pg{};
+    pg.init(kGen1H, 37);
+    *reinterpret_cast<uint32_t*>(pg.raw + 0x0cu) = kPoisonLo;
+    *reinterpret_cast<uint32_t*>(pg.raw + 0x14u) = kPoisonHi;
+    pool.set_slot(kSlot, &pg);
+
+    check(View::from_raw(pg.raw).handle().raw() == kGen1H,
+          "Phase 3F PopGroupConstView::handle() reads exact 32-bit handle under +0x0c/+0x14 poison");
+
+    auto cfg = make_base_harness_cfg(&pool, &sentinel);
+    check(mts::s8::s8a_configure_test_harness(cfg), "Phase 3F configure_test_harness");
+
+    // 1. Elide generation 1 via 3F-033 (`s8a_detour_rebuild_popgroup_mod`)
+    mts::s8::s8a_detour_rebuild_popgroup_mod(&pg, pg.node_bytes());
+    check(pg.children_size() == 0 &&
+          mts::s8::s8a_is_popgroup_handle_elided_for_test(kGen1H),
+          "Phase 3F 3F-033 elides slot 9 gen 0x81 under +0x0c/+0x14 neighbor poison");
+
+    // 2. Cross-lock invalid flag (`cur_flags & 1u`): reader passes 3F-032, blocks on SRWLOCK,
+    //    slot becomes inactive/dead before lock handoff -> 3F-031 rejects materialization.
+    CrossLockTooltipArg reader_arg{ pg.mod_bytes(), 0 };
+    AcquireSRWLockExclusive(pg.srw_lock());
+    HANDLE h1 = CreateThread(nullptr, 0, &cross_lock_tooltip_reader_proc, &reader_arg, 0, nullptr);
+    wait_for_srw_exclusive_waiter(pg.srw_lock());
+    pg.raw[mts::s8::s8a_rva::kPopGroupFlagsOff] = 1u;
+    ReleaseSRWLockExclusive(pg.srw_lock());
+    WaitForSingleObject(h1, INFINITE);
+    CloseHandle(h1);
+
+    auto st = mts::s8::get_s8a_popmod_lazy_stats();
+    check(pg.children_size() == 0 &&
+          st.tooltip_materialized == 0u &&
+          st.tooltip_already_materialized == 1u &&
+          mts::s8::s8a_is_popgroup_handle_elided_for_test(kGen1H),
+          "Phase 3F 3F-031 cross-lock invalid flag aborts stale tooltip materialization");
+
+    // 3. Cross-lock same-slot generation reuse (`want_tag != expected_tag` & `cur_tag != expected_tag`):
+    //    (a) Handle bumped to gen 0x82 under lock while elided tag still carries gen 0x81 -> caught by cur_handle (`want_tag != expected_tag`).
+    pg.raw[mts::s8::s8a_rva::kPopGroupFlagsOff] = 0u;
+    AcquireSRWLockExclusive(pg.srw_lock());
+    HANDLE h2 = CreateThread(nullptr, 0, &cross_lock_tooltip_reader_proc, &reader_arg, 0, nullptr);
+    wait_for_srw_exclusive_waiter(pg.srw_lock());
+    *reinterpret_cast<uint32_t*>(pg.raw + kFixturePopGroupHandleOff) = kGen2H;
+    ReleaseSRWLockExclusive(pg.srw_lock());
+    WaitForSingleObject(h2, INFINITE);
+    CloseHandle(h2);
+
+    st = mts::s8::get_s8a_popmod_lazy_stats();
+    check(pg.children_size() == 0 &&
+          st.tooltip_materialized == 0u &&
+          st.tooltip_already_materialized == 2u,
+          "Phase 3F 3F-031 cross-lock same-slot handle generation bump rejected via cur_handle");
+
+    //    (b) Reader enters on gen 0x81, then under lock slot 9 is recycled & rebuilt as gen 0x82
+    //        (updating full tag in g_elided_slots[9]) -> stale gen 0x81 reader aborts, gen 0x82 stays elided.
+    *reinterpret_cast<uint32_t*>(pg.raw + kFixturePopGroupHandleOff) = kGen1H;
+    AcquireSRWLockExclusive(pg.srw_lock());
+    HANDLE h3 = CreateThread(nullptr, 0, &cross_lock_tooltip_reader_proc, &reader_arg, 0, nullptr);
+    wait_for_srw_exclusive_waiter(pg.srw_lock());
+    *reinterpret_cast<uint32_t*>(pg.raw + kFixturePopGroupHandleOff) = kGen2H;
+    mock_clear_mod(pg.mod_bytes(), nullptr);
+    mts::s8::s8a_detour_rebuild_popgroup_mod(&pg, pg.node_bytes());
+    ReleaseSRWLockExclusive(pg.srw_lock());
+    WaitForSingleObject(h3, INFINITE);
+    CloseHandle(h3);
+
+    st = mts::s8::get_s8a_popmod_lazy_stats();
+    check(pg.children_size() == 0 &&
+          st.tooltip_materialized == 0u &&
+          st.tooltip_already_materialized == 3u &&
+          !mts::s8::s8a_is_popgroup_handle_elided_for_test(kGen1H) &&
+          mts::s8::s8a_is_popgroup_handle_elided_for_test(kGen2H),
+          "Phase 3F cross-lock same-slot gen 0x82 rebuild preserves new full elision tag against stale gen 0x81 reader");
+
+    // 4. Fresh tooltip query on active gen 0x82 materializes provenance cleanly while preserving neighbor poison
+    int dummy_out = 0;
+    mts::s8::s8a_detour_mod_get_tooltip(pg.mod_bytes(), &dummy_out, nullptr);
+    st = mts::s8::get_s8a_popmod_lazy_stats();
+    check(pg.children_size() == 6 &&
+          st.tooltip_materialized == 1u &&
+          !mts::s8::s8a_is_popgroup_handle_elided_for_test(kGen2H) &&
+          *reinterpret_cast<const uint32_t*>(pg.raw + 0x0cu) == kPoisonLo &&
+          *reinterpret_cast<const uint32_t*>(pg.raw + 0x14u) == kPoisonHi,
+          "Phase 3F 3F-032/3F-031 fresh gen 0x82 tooltip materializes 6 children with +0x0c/+0x14 poison intact");
+
+    pg.destroy();
+    sentinel.destroy();
+    mts::s8::s8a_reset_test_harness();
+    mts::s8::shutdown_s8a_popmod_lazy(false);
+}
+
 } // namespace
 
 int main() {
@@ -1226,7 +1375,8 @@ int main() {
     test_s8a9_and_s8a10_fast_paths();
     test_detour_engine_env_gating_and_json();
     test_16_thread_concurrent_stress();
+    test_phase3f_popgroup_const_view_handle();
 
-    std::printf("[test_s8a_popmod_lazy] Passed: %d | Failed: %d\n", g_pass, g_fail);
+    std::printf("[test_s8a_popmod_lazy] %d passed, %d failed\n", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;
 }

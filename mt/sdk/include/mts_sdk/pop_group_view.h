@@ -37,6 +37,14 @@ public:
         return base_ != nullptr;
     }
 
+    [[nodiscard]] PdxRef<CPopGroup> handle() const noexcept {
+        static_assert(LayoutT::kHandleCanRead &&
+                      std::is_same_v<typename LayoutT::HandleValueType, std::uint32_t>,
+                      "LayoutT::HandleValueType must be readable std::uint32_t");
+        const std::uint32_t raw_h = read_field<std::uint32_t>(base_, LayoutT::kHandleOffset);
+        return PdxRef<CPopGroup>::from_raw(raw_h);
+    }
+
     [[nodiscard]] PdxRef<CColony> colony_handle() const noexcept {
         static_assert(LayoutT::kColonyHandleCanRead &&
                       std::is_same_v<typename LayoutT::ColonyHandleValueType, std::uint32_t>,

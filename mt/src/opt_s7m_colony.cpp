@@ -777,7 +777,7 @@ bool compute_colony_occ_fingerprint(
 
     const uint32_t date_ticks = *reinterpret_cast<const uint32_t*>(gs + colony_rva::kGameStateDateTicksOff);
     const uint32_t rand_c4    = *reinterpret_cast<const uint32_t*>(gs + colony_rva::kGameStateRandSeedC4Off);
-    const uint32_t col_h      = *reinterpret_cast<const uint32_t*>(colony + colony_rva::kColonyHandleOff);
+    const uint32_t col_h      = V462ColonyConstView::from_raw(colony).handle().raw();
     const auto     colony_view = V462ColonyConstView::from_raw(colony);
     const int32_t  pg_cnt     = colony_view.pop_groups_count();
     const uint32_t* pg_handles= colony_view.pop_groups_data();
@@ -1210,7 +1210,7 @@ void __fastcall detour_colony_monthly_serial(
         // Stage-2 OCC Invalidation Guard check against Stage-1 snapshot
         if (colony && !g_s7c.stage1_items.empty()) {
             const auto* cb = static_cast<const uint8_t*>(colony);
-            const uint32_t col_h = *reinterpret_cast<const uint32_t*>(cb + colony_rva::kColonyHandleOff);
+            const uint32_t col_h = V462ColonyConstView::from_raw(cb).handle().raw();
             const uint32_t slot  = col_h & 0x00FFFFFFu;
             if (slot < g_s7c.handle_to_stage1_idx.size()) {
                 const int32_t idx = g_s7c.handle_to_stage1_idx[slot];
