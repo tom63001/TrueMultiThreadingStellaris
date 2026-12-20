@@ -207,11 +207,9 @@ inline constexpr size_t   kCountryVisFleetsOff        = 0x1f70u;
 inline constexpr size_t   kCountryBlockedDataOff      = 0x2c10u;
 inline constexpr size_t   kCountryBlockedCountOff     = 0x2c1cu;
 inline constexpr size_t   kCountryTypePtrOff          = 0x2f28u;
-inline constexpr size_t   kCountryRelDataOff          = 0x3058u;
 inline constexpr size_t   kCountryRelCountOff         = 0x3064u;
 inline constexpr size_t   kCountryPlayerCountOff      = 0x361cu;
 inline constexpr size_t   kCountryNewlyVisFleetsOff   = 0x3788u;
-inline constexpr size_t   kCountryExtraVis1DataOff    = 0x3a68u;
 inline constexpr size_t   kCountryExtraVis1CountOff   = 0x3a74u;
 
 inline constexpr size_t   kFleetModDirtyFlagsOff      = 0x2a0u;

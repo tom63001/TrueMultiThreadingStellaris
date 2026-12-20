@@ -167,7 +167,6 @@ inline constexpr size_t   kFleetOwnerHandleOff            = 0x448u;
 inline constexpr size_t   kFleetControllerHandleOff       = 0x44cu;
 inline constexpr size_t   kFleetCurSysHandleOff           = 0x5a8u;
 inline constexpr size_t   kFleetMoveStateOff              = 0x690u;
-inline constexpr size_t   kFleetCombatCompOff             = 0x798u;
 inline constexpr size_t   kFleetCombatEnemiesDataOff      = 0x7a8u;
 inline constexpr size_t   kFleetCombatEnemiesCntOff       = 0x7b4u;
 inline constexpr size_t   kFleetCombatPtrOff              = 0x810u;

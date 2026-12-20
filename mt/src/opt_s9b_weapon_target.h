@@ -121,11 +121,8 @@ inline constexpr size_t   kFleetStrikeCraftSizeOff    = 0x094cu;     // int32_t 
 inline constexpr size_t   kFleetCombatFlagsOff        = 0x1268u;     // uint32_t fleet combat flags (bit 10 = in combat)
 
 inline constexpr size_t   kProjHandleOff              = 0x0008u;     // uint32_t CMissile / CStrikeCraft handle
-inline constexpr size_t   kProjAltShipHandleOff       = 0x0010u;     // uint32_t handle when targetable_type == 0
 inline constexpr size_t   kProjTargetableOff          = 0x0018u;     // ITargetable subobject (+0x08 = int32_t type)
 
-inline constexpr size_t   kWeaponCurTargetTypeOff     = 0x0018u;     // int32_t current sticky target type
-inline constexpr size_t   kWeaponCurTargetIdOff       = 0x001cu;     // uint32_t current sticky target handle
 inline constexpr size_t   kWeaponTemplateOff          = 0x0050u;     // CComponentTemplate*
 inline constexpr size_t   kWeaponSectionOff           = 0x0058u;     // CShipSection* (+0x78 = int64_t heading_offset)
 inline constexpr size_t   kWeaponShipRefOff           = 0x0060u;     // owner ref (+0x80 = uint32_t owner_ship_handle)

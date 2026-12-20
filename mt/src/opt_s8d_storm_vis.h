@@ -134,9 +134,7 @@ inline constexpr size_t   kGameStateAllBpDataOff     = 0x578u;
 inline constexpr size_t   kGameStateAllBpCntOff      = 0x584u;
 
 // Storm managers (CCosmicStormManager, InfluenceFieldMgr, AftermathMgr)
-inline constexpr size_t   kStormMgrActiveDataOff     = 0x40u;
 inline constexpr size_t   kStormMgrActiveCntOff      = 0x4cu;
-inline constexpr size_t   kStormMgrTempDataOff       = 0x58u;
 inline constexpr size_t   kStormMgrTempCntOff        = 0x64u;
 
 // App -> GfxStormManager chain (0x00f42ea7..0x00f42eb9 -> 0x014fbd20)

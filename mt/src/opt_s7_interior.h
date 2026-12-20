@@ -138,14 +138,11 @@ inline constexpr size_t   kPlanetDistrictsDataOff    = 0x88u;       // const uin
 inline constexpr size_t   kPlanetDistrictsCntOff     = 0x94u;       // int32_t
 inline constexpr size_t   kPlanetOwnerRefOff         = 0x10f8u;     // uint64_t encoded owner ref for 0x00deb860
 
-inline constexpr size_t   kDistrictHandleOff         = 0x08u;       // uint32_t
 inline constexpr size_t   kDistrictZonesDataOff      = 0x30u;       // const uint32_t*
 inline constexpr size_t   kDistrictZonesCntOff       = 0x3cu;       // int32_t
 
-inline constexpr size_t   kZoneLinkHandleOff         = 0x10u;       // uint32_t (verified @ 0x00f807df)
 inline constexpr size_t   kZoneLinkSlotHandleOff     = 0x20u;       // uint32_t (verified @ 0x00f807f8)
 
-inline constexpr size_t   kZoneSlotHandleOff         = 0x08u;       // uint32_t (verified @ 0x00f80818)
 inline constexpr size_t   kZoneSlotBldgsCntOff       = 0x1b4u;      // int32_t ([zone_slot+0x1a0+0x14], verified @ 0x00eec6be..0x00eec6e7)
 
 inline constexpr size_t   kAiBuildCtxTypesArrPtrOff  = 0x10u;       // const CPdxArray<CBuildingType*>*

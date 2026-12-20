@@ -133,7 +133,6 @@ inline constexpr size_t   kShipCurHullOff           = 0xb00u;
 inline constexpr size_t   kShipFleetHandleOff       = 0xa58u;
 inline constexpr size_t   kShipMaxHullOff           = 0xfb8u;
 inline constexpr size_t   kShipHullRegenOff         = 0x1028u;
-inline constexpr size_t   kShipDirtyFlagOff         = 0x132au;
 
 inline constexpr size_t   kFleetHandleOff           = 0x30u;
 inline constexpr size_t   kFleetPowerOff            = 0x308u;

@@ -141,11 +141,6 @@ inline constexpr size_t   kPeTlsOpinionInitOff         = 0x10620u;
 inline constexpr size_t   kPeTlsOpinionUseGlobOff      = 0x10624u;
 inline constexpr size_t   kPeTlsOpinionCachePtrOff     = 0x10628u;
 
-// Verified CPdxArray offsets
-inline constexpr size_t   kPdxArrayDataOff             = 0x08u;
-inline constexpr size_t   kPdxArrayCapOff              = 0x10u;
-inline constexpr size_t   kPdxArraySizeOff             = 0x14u;
-
 // Verified CGameState offsets
 inline constexpr size_t   kGameStateDateTicksOff       = 0x0c0u; // uint32_t
 inline constexpr size_t   kGameStateRandSeedC4Off      = 0x0c4u; // uint32_t
