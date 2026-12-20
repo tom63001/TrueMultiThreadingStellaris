@@ -99,10 +99,6 @@ inline constexpr uint32_t kSpreadTargetMultGlobal     = 0x03397e10u; // int64_t 
 inline constexpr size_t   kGameStateSubtickOff        = 0x0008u;     // uint32_t m_nSubTick (incremented every subtick @ 0x002ee34e)
 inline constexpr size_t   kGameStateDateTicksOff      = 0x00c0u;     // uint32_t m_DateTicks
 
-inline constexpr size_t   kPoolSlotsPtrOff            = 0x0018u;     // 16B slots: { uint64_t meta, T* ptr }
-inline constexpr size_t   kPoolCapacityOff            = 0x0020u;     // uint32_t capacity
-
-inline constexpr size_t   kShipHandleOff              = 0x0018u;     // uint32_t CShip::m_Handle
 inline constexpr size_t   kShipTargetableOff          = 0x0020u;     // ITargetable / CMovable subobject
 inline constexpr size_t   kShipFlags510Off            = 0x0510u;     // uint32_t flags (bit5/bit8 focus reject, bit15 spread)
 inline constexpr size_t   kShipSectionMgrOff          = 0x0518u;     // section list provider (vfn[2] @ +0x10)

@@ -68,9 +68,6 @@ inline constexpr uint32_t kGlobalHopMatrix              = 0x02a7dac8u;
 inline constexpr uint32_t kPreallocPtrArrayVtable       = 0x02536868u;
 
 // Verified struct field offsets
-inline constexpr size_t   kPoolSlotsOffset              = 0x18u;
-inline constexpr size_t   kPoolCapacityOffset           = 0x20u;
-inline constexpr size_t   kPoolMaxIdOffset              = 0x24u;
 inline constexpr size_t   kGalObjHyperlanesDataOffset   = 0x650u;
 inline constexpr size_t   kGalObjHyperlanesCountOffset  = 0x65cu;
 inline constexpr size_t   kHyperlaneStride              = 0x20u;

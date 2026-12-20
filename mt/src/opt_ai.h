@@ -82,13 +82,7 @@ inline constexpr size_t   kAppInMidTickOffset     = 0x5d0u;      // uint8_t  1 =
 inline constexpr size_t   kAppMinimizedOffset     = 0xaf0u;      // uint8_t  != 0 when window minimized/inactive-skip
 inline constexpr size_t   kTaskPoolNormalCntOff   = 0x6c8u;      // int32_t  normal worker thread count in CPdxTaskPool
 
-// Verified CEntityPool offsets
-inline constexpr size_t   kPoolSlotsOffset        = 0x18u;       // SlotEntry* (stride 16, ptr at +8)
-inline constexpr size_t   kPoolCapacityOffset     = 0x20u;       // uint32_t
-inline constexpr size_t   kPoolMaxIdOffset        = 0x24u;       // int32_t
-
 // Verified CGalacticObject offsets
-inline constexpr size_t   kGalObjHandleOffset     = 0x08u;       // uint32_t
 inline constexpr size_t   kGalObjHyperDataOffset  = 0x650u;      // SHyperlane* (stride 0x20)
 inline constexpr size_t   kGalObjHyperCntOffset   = 0x65cu;      // int32_t
 inline constexpr size_t   kHyperlaneStride        = 0x20u;
@@ -98,7 +92,6 @@ inline constexpr size_t   kGalObjBpDataOffset     = 0x670u;      // uint32_t* by
 inline constexpr size_t   kGalObjBpCntOffset      = 0x67cu;      // int32_t
 
 // Verified CBypass & CBypassType offsets (from 0x0084e08e, 0x008541ee, 0x0084e3c0)
-inline constexpr size_t   kBypassHandleOffset     = 0x08u;       // uint32_t
 inline constexpr size_t   kBypassConnDataOffset   = 0x40u;       // uint32_t* connected bypass handles (CPdxArray at +0x38)
 inline constexpr size_t   kBypassConnCntOffset    = 0x4cu;       // int32_t
 inline constexpr size_t   kBypassTypePtrOffset    = 0x50u;       // CBypassType*
@@ -113,7 +106,6 @@ inline constexpr size_t   kGameStateAllBpCntOff   = 0x584u;      // int32_t
 
 // Verified CCountry & CAICountry offsets (from 0x00c81c40, 0x00ccea06, 0x00c81c8d, 0x00d1a771, 0x0083c94c)
 inline constexpr size_t   kAiCountryHandleOffset  = 0x3a0u;      // uint32_t country handle in CAICountry
-inline constexpr size_t   kCountryHandleOffset    = 0x20u;       // uint32_t handle in CCountry
 inline constexpr size_t   kCountryColoniesCntOff  = 0x2b8cu;     // int32_t owned planets count (CPdxArray at +0x2b78)
 inline constexpr size_t   kCountryWarsCntOffset   = 0x307cu;     // int32_t active wars count
 inline constexpr size_t   kCountryFleetsCntOff    = 0x316cu;     // int32_t owned fleets count (CPdxArray at +0x3158)
