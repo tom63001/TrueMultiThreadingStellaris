@@ -6,7 +6,9 @@
 #include "mt_module.h"
 #include "opt_daily.h"
 #include "mts_sdk/country_view.h"
+#include "mts_sdk/galactic_object_view.h"
 #include "mts_sdk/ref_database_view.h"
+#include "mts_sdk/ship_view.h"
 #include "win64_v462_9281/layouts.g.h"
 
 #include <algorithm>
@@ -28,6 +30,8 @@
 
 namespace {
 
+constexpr size_t kFixtureGalObjHandleOff  = 0x08u;
+constexpr size_t kFixtureShipHandleOff    = 0x18u;
 constexpr size_t kFixtureCountryHandleOff = 0x20u;
 
 int g_pass = 0;
@@ -100,7 +104,7 @@ struct MockGalObj {
 
     void init(uint32_t handle, uint32_t owner, uint32_t sector) {
         std::memset(bytes, 0, sizeof(bytes));
-        *reinterpret_cast<uint32_t*>(bytes + mts::daily_rva::kGalObjHandleOff)      = handle;
+        *reinterpret_cast<uint32_t*>(bytes + kFixtureGalObjHandleOff)               = handle;
         *reinterpret_cast<uint32_t*>(bytes + mts::daily_rva::kGalObjSectorOff)      = sector;
         *reinterpret_cast<uint32_t*>(bytes + mts::daily_rva::kGalObjOwnerHandleOff) = owner;
     }
@@ -142,7 +146,7 @@ uint16_t vanilla_sector_astar_ref(
 {
     using Hdr = ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseHeaderLayout;
     const int32_t num_sys = *reinterpret_cast<const int32_t*>(env.gal_pool + Hdr::kMaxIdOffset.bytes()) + 1;
-    const uint32_t src_h  = *reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(src) + mts::daily_rva::kGalObjHandleOff);
+    const uint32_t src_h  = *reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(src) + kFixtureGalObjHandleOff);
     const uint32_t src_i  = src_h & 0x00FFFFFFu;
     if (static_cast<int32_t>(src_i) >= num_sys) {
         *out_err = 0xFFFFu;
@@ -751,7 +755,7 @@ struct MockD2Ship {
     void init(void* const* vtbl, uint32_t ship_handle, uint32_t fleet_handle) {
         std::memset(bytes, 0, sizeof(bytes));
         *reinterpret_cast<void* const**>(bytes)                                       = vtbl;
-        *reinterpret_cast<uint32_t*>(bytes + mts::daily_rva::kShipHandleOff)          = ship_handle;
+        *reinterpret_cast<uint32_t*>(bytes + kFixtureShipHandleOff)                   = ship_handle;
         *reinterpret_cast<uint32_t*>(bytes + mts::daily_rva::kShipFleetHandleOff)     = fleet_handle;
     }
 
@@ -760,7 +764,7 @@ struct MockD2Ship {
     }
 
     void set_handle(uint32_t ship_handle) {
-        *reinterpret_cast<uint32_t*>(bytes + mts::daily_rva::kShipHandleOff) = ship_handle;
+        *reinterpret_cast<uint32_t*>(bytes + kFixtureShipHandleOff) = ship_handle;
     }
 };
 
@@ -2151,10 +2155,10 @@ void test_phase2c_ref_database_view_and_daily_pools() {
     alignas(16) uint8_t ship_ent_5_v1[64]     = {};
     alignas(16) uint8_t ship_ent_5_v2[64]     = {};
     alignas(16) uint8_t ship_ent_msb[64]      = {};
-    *reinterpret_cast<uint32_t*>(ship_ent_0    + mts::daily_rva::kShipHandleOff) = 0x00000000u;
-    *reinterpret_cast<uint32_t*>(ship_ent_5_v1 + mts::daily_rva::kShipHandleOff) = 0x01000005u;
-    *reinterpret_cast<uint32_t*>(ship_ent_5_v2 + mts::daily_rva::kShipHandleOff) = 0x02000005u;
-    *reinterpret_cast<uint32_t*>(ship_ent_msb  + mts::daily_rva::kShipHandleOff) = 0x80000005u;
+    *reinterpret_cast<uint32_t*>(ship_ent_0    + kFixtureShipHandleOff) = 0x00000000u;
+    *reinterpret_cast<uint32_t*>(ship_ent_5_v1 + kFixtureShipHandleOff) = 0x01000005u;
+    *reinterpret_cast<uint32_t*>(ship_ent_5_v2 + kFixtureShipHandleOff) = 0x02000005u;
+    *reinterpret_cast<uint32_t*>(ship_ent_msb  + kFixtureShipHandleOff) = 0x80000005u;
 
     // 1. Null pool pointer (with non-null sentinel AND nullptr sentinel)
     {
@@ -2262,7 +2266,7 @@ void test_phase2c_ref_database_view_and_daily_pools() {
               "MSB-set handle 0x80000005 resolves verbatim while stale 0x01000005 fails");
 
         // Engine destruction & slot reuse invalidation (0x0033e811: handle |= 0x00FFFFFF, slot cleared, then reused by v2)
-        *reinterpret_cast<uint32_t*>(ship_ent_5_v1 + mts::daily_rva::kShipHandleOff) = 0x01FFFFFFu;
+        *reinterpret_cast<uint32_t*>(ship_ent_5_v1 + kFixtureShipHandleOff) = 0x01FFFFFFu;
         slots[5].ptr = nullptr;
         CHECK(view.resolve_or_null_object(ShipRef::from_raw(0x01000005u), readable_sentinel) == readable_sentinel &&
               view.try_resolve(ShipRef::from_raw(0x01000005u), readable_sentinel) == nullptr,
@@ -2297,7 +2301,7 @@ void test_phase2c_ref_database_view_and_daily_pools() {
             CHECK(tail_page != nullptr, "Committed single 4 KB tail page covering slot 0x00FFFFFF");
             if (tail_page) {
                 alignas(16) uint8_t ship_ff[64] = {};
-                *reinterpret_cast<uint32_t*>(ship_ff + mts::daily_rva::kShipHandleOff) = 0xFFFFFFFFu;
+                *reinterpret_cast<uint32_t*>(ship_ff + kFixtureShipHandleOff) = 0xFFFFFFFFu;
                 auto* const slots_typed = reinterpret_cast<MockPoolSlot*>(sparse_slots);
                 slots_typed[0x00FFFFFFu] = MockPoolSlot{0u, ship_ff};
 
@@ -2443,7 +2447,7 @@ void test_phase2c_ref_database_view_and_daily_pools() {
         // Valid & null sentinels with real mock vtables (IsValid -> 0 on null sentinels, 1 on live entities)
         std::vector<uint8_t> null_gal(0x1600u, 0u);
         *reinterpret_cast<void* const**>(null_gal.data()) = kMockP2cGalInvalidVtbl;
-        *reinterpret_cast<uint32_t*>(null_gal.data() + mts::daily_rva::kGalObjHandleOff) = 0xFFFFFFFFu;
+        *reinterpret_cast<uint32_t*>(null_gal.data() + kFixtureGalObjHandleOff) = 0xFFFFFFFFu;
 
         std::vector<uint8_t> null_fleet(0x1400u, 0u);
         *reinterpret_cast<void* const**>(null_fleet.data() + 0x18u) = kMockP2cFleetInvalidVtbl;
@@ -2508,7 +2512,7 @@ void test_phase2c_ref_database_view_and_daily_pools() {
                                 const uint32_t* farr, int32_t fcnt) {
             s.assign(0x1600u, 0u);
             *reinterpret_cast<void* const**>(s.data())                                           = kMockP2cGalValidVtbl;
-            *reinterpret_cast<uint32_t*>(s.data() + mts::daily_rva::kGalObjHandleOff)            = sh;
+            *reinterpret_cast<uint32_t*>(s.data() + kFixtureGalObjHandleOff)                     = sh;
             *reinterpret_cast<uint32_t*>(s.data() + mts::daily_rva::kGalObjOwnerHandleOff)       = owner_h;
             *reinterpret_cast<uint32_t*>(s.data() + mts::daily_rva::kGalObjStarbaseHandleOff)    = sb_h;
             *reinterpret_cast<const uint32_t**>(s.data() + mts::daily_rva::kGalObjFleetsDataOff) = farr;
@@ -2970,6 +2974,448 @@ void test_phase3d_country_const_view_and_d5_focus_handle() {
           "Phase 3D D5 multi-card finished: preserves trigger -> scope_vec_dtor -> orig_focus_daily call order");
 }
 
+uint32_t g_p3g_cloak_seen_handles[8] = {};
+uint32_t g_p3g_cloak_seen_count      = 0u;
+uint8_t* g_p3g_sys5_repair_ptr       = nullptr;
+
+extern void* const kMockP3gGalValidVtbl[4];
+
+uint8_t __fastcall mock_p3g_galobj_valid_true(void* sys) {
+    if (g_p3g_sys5_repair_ptr != nullptr) {
+        *reinterpret_cast<void* const**>(g_p3g_sys5_repair_ptr) = kMockP3gGalValidVtbl;
+        g_p3g_sys5_repair_ptr = nullptr;
+    }
+    // Poison +0x04 right after vtable dispatch so 3G-040 (s_bytes handle read at +0x08) sees +0x04=0xDEADBEEF & +0x0c=0xCAFEBABE!
+    *reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(sys) + 0x04u) = 0xDEADBEEFu;
+    return 1u;
+}
+
+void* const kMockP3gGalValidVtbl[4] = {
+    nullptr, reinterpret_cast<void*>(&mock_p3g_galobj_valid_true), nullptr, nullptr
+};
+
+int32_t __fastcall mock_p3g_d4_cloak_det(void* /*cloak_mgr*/, uint32_t sys_h) {
+    if (g_p3g_cloak_seen_count < 8u) {
+        g_p3g_cloak_seen_handles[g_p3g_cloak_seen_count] = sys_h;
+    }
+    ++g_p3g_cloak_seen_count;
+    return 0;
+}
+
+uint8_t __fastcall mock_p3g_d4_vis_all3(void* /*country*/, void* /*sys*/) {
+    return 3u;
+}
+
+void test_phase3g_ship_and_galobj_handle_views() {
+    std::printf("[Test 12] Phase 3G ShipConstView / GalacticObjectConstView & D1/D2/D4 handle reads...\n");
+
+    using ShipLayout   = ::mts::sdk::gen::win64_v462_9281::CShipLayout;
+    using ShipView     = ::mts::sdk::ShipConstView<ShipLayout>;
+    using ShipRef      = ::mts::sdk::PdxRef<::mts::sdk::CShip>;
+    using GalObjLayout = ::mts::sdk::gen::win64_v462_9281::CGalacticObjectLayout;
+    using GalObjView   = ::mts::sdk::GalacticObjectConstView<GalObjLayout>;
+    using GalObjRef    = ::mts::sdk::PdxRef<::mts::sdk::CGalacticObject>;
+
+    // 12A: Shared ShipConstView<CShipLayout> & GalacticObjectConstView<CGalacticObjectLayout> traits + verbatim round-trip
+    static_assert(ShipLayout::kHandleCanRead && !ShipLayout::kHandleCanWrite);
+    static_assert(ShipLayout::kHandleOffset.bytes() == 0x18u && ShipLayout::kHandleSize == 4u);
+    static_assert(std::is_same_v<ShipLayout::HandleValueType, uint32_t>);
+    static_assert(std::is_same_v<decltype(std::declval<const ShipView&>().handle()), ShipRef>);
+    static_assert(std::is_trivially_copyable_v<ShipView> && sizeof(ShipView) == sizeof(const void*));
+
+    static_assert(GalObjLayout::kHandleCanRead && !GalObjLayout::kHandleCanWrite);
+    static_assert(GalObjLayout::kHandleOffset.bytes() == 0x08u && GalObjLayout::kHandleSize == 4u);
+    static_assert(std::is_same_v<GalObjLayout::HandleValueType, uint32_t>);
+    static_assert(std::is_same_v<decltype(std::declval<const GalObjView&>().handle()), GalObjRef>);
+    static_assert(std::is_trivially_copyable_v<GalObjView> && sizeof(GalObjView) == sizeof(const void*));
+
+    constexpr ShipView   kNullShipView{};
+    constexpr GalObjView kNullGalView{};
+    static_assert(kNullShipView.is_null() && !static_cast<bool>(kNullShipView));
+    static_assert(kNullGalView.is_null() && !static_cast<bool>(kNullGalView));
+    CHECK(ShipView::from_raw(nullptr).is_null() && !static_cast<bool>(ShipView::from_raw(nullptr)) &&
+          GalObjView::from_raw(nullptr).is_null() && !static_cast<bool>(GalObjView::from_raw(nullptr)),
+          "Phase 3G ShipConstView & GalacticObjectConstView: default and from_raw(nullptr) yield null views");
+
+    alignas(16) uint8_t raw_ship[0x40];
+    alignas(16) uint8_t raw_gal[0x20];
+    std::memset(raw_ship, 0xA5, sizeof(raw_ship));
+    std::memset(raw_gal,  0x5A, sizeof(raw_gal));
+    *reinterpret_cast<uint32_t*>(raw_ship + 0x14u) = 0xDEADBEEFu;
+    *reinterpret_cast<uint32_t*>(raw_ship + 0x1cu) = 0xCAFEBABEu;
+    *reinterpret_cast<uint32_t*>(raw_gal  + 0x04u) = 0xDEADBEEFu;
+    *reinterpret_cast<uint32_t*>(raw_gal  + 0x0cu) = 0xCAFEBABEu;
+
+    const uint32_t kPatterns[] = { 0x00000000u, 0x0100002Au, 0x7F007FFFu, 0x80008000u, 0xFFFFFFFFu };
+    bool views_roundtrip_ok = true;
+    for (uint32_t pat : kPatterns) {
+        std::memcpy(raw_ship + kFixtureShipHandleOff,   &pat, sizeof(pat));
+        std::memcpy(raw_gal  + kFixtureGalObjHandleOff, &pat, sizeof(pat));
+        const ShipView   sv = ShipView::from_raw(raw_ship);
+        const GalObjView gv = GalObjView::from_raw(raw_gal);
+        if (sv.is_null() || !static_cast<bool>(sv) || sv.handle() != ShipRef::from_raw(pat) || sv.handle().raw() != pat ||
+            gv.is_null() || !static_cast<bool>(gv) || gv.handle() != GalObjRef::from_raw(pat) || gv.handle().raw() != pat ||
+            *reinterpret_cast<const uint32_t*>(raw_ship + 0x14u) != 0xDEADBEEFu ||
+            *reinterpret_cast<const uint32_t*>(raw_ship + 0x1cu) != 0xCAFEBABEu ||
+            *reinterpret_cast<const uint32_t*>(raw_gal  + 0x04u) != 0xDEADBEEFu ||
+            *reinterpret_cast<const uint32_t*>(raw_gal  + 0x0cu) != 0xCAFEBABEu)
+        {
+            views_roundtrip_ok = false;
+        }
+    }
+    CHECK(views_roundtrip_ok,
+          "Phase 3G ShipConstView (+0x18) & GalacticObjectConstView (+0x08): verbatim 32-bit round-trip isolated from +0x14/+0x1c & +0x04/+0x0c poison");
+
+    // 12B: D1 sector_hop_bfs_core (3G-041 src_b low-24 unsigned vs 3G-042 dst_b low-16 signed 0x7fff/0x8000 boundary + +0x04/+0x0c poison)
+    {
+        constexpr uint32_t kCountry  = 0x04000009u;
+        constexpr uint32_t kSector   = 0x02000003u;
+        constexpr uint32_t kPoolCap  = 0x8004u;
+        constexpr int32_t  kMaxId    = 0x8001; // num_sys = 0x8002 (32770)
+
+        auto poison_gal_neighbors = [](MockGalObj& g) noexcept {
+            *reinterpret_cast<uint32_t*>(g.bytes + 0x04u) = 0xDEADBEEFu;
+            *reinterpret_cast<uint32_t*>(g.bytes + 0x0cu) = 0xCAFEBABEu;
+        };
+
+        MockGalObj null_gal{}, src_3{}, sys_7fff{}, sys_8000{}, src_oob{};
+        null_gal.init(0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu);
+        src_3.init(0x11000003u,    kCountry, kSector);
+        sys_7fff.init(0x22007FFFu, kCountry, kSector); // dst_s16 = +32767 (upper signed int16 valid boundary)
+        sys_8000.init(0x33008000u, kCountry, kSector); // src_idx = 0x8000 (< num_sys), dst_s16 = -32768 (< 0 -> rejected as dst!)
+        src_oob.init(0x44008002u,  kCountry, kSector); // src_idx = 0x8002 == num_sys -> rejected as src!
+        poison_gal_neighbors(null_gal);
+        poison_gal_neighbors(src_3);
+        poison_gal_neighbors(sys_7fff);
+        poison_gal_neighbors(sys_8000);
+        poison_gal_neighbors(src_oob);
+
+        MockHyperlane e_to_7fff{};
+        e_to_7fff.target_handle = 0x22007FFFu;
+        MockHyperlane e_3[2]{};
+        e_3[0].target_handle = 0x33008000u;
+        e_3[1].target_handle = 0x22007FFFu;
+        src_3.set_edges(e_3, 2);
+        sys_8000.set_edges(&e_to_7fff, 1);
+
+        std::vector<MockPoolSlot> slots(kPoolCap, MockPoolSlot{0u, nullptr});
+        slots[0x0003u].ptr = src_3.bytes;
+        slots[0x7FFFu].ptr = sys_7fff.bytes;
+        slots[0x8000u].ptr = sys_8000.bytes;
+        MockEntityPool gal_pool{};
+        gal_pool.init(slots.data(), kPoolCap, kMaxId);
+
+        mts::SectorBfsEnv env{gal_pool.bytes, null_gal.bytes, nullptr, nullptr, 0};
+
+        // src=0x0003 -> dst=0x7fff (+32767 signed dst boundary accepted, 1 hop)
+        uint16_t err = 0x4321u;
+        uint64_t pred_rej = 0u, bfs_runs = 0u;
+        const uint16_t d_to_7fff = mts::sector_hop_bfs_core(
+            env, src_3.bytes, sys_7fff.bytes, &err, kCountry, kSector, 2u, false,
+            nullptr, &pred_rej, nullptr, &bfs_runs, nullptr);
+        CHECK(d_to_7fff == 1u && err == 0x4321u && pred_rej == 0u && bfs_runs == 1u,
+              "Phase 3G D1 (3G-041/042): dst at 0x7fff (+32767 signed boundary) accepted with +0x04/+0x0c poison (1 hop)");
+
+        // src=0x8000 (low-24 unsigned 0x8000 < num_sys) -> dst=0x7fff (+32767): proves 3G-041 reads src_b with low-24 mask (not dst_b / signed-16)!
+        err = 0x5432u;
+        pred_rej = bfs_runs = 0u;
+        const uint16_t d_from_8000 = mts::sector_hop_bfs_core(
+            env, sys_8000.bytes, sys_7fff.bytes, &err, kCountry, kSector, 2u, false,
+            nullptr, &pred_rej, nullptr, &bfs_runs, nullptr);
+        CHECK(d_from_8000 == 1u && err == 0x5432u && pred_rej == 0u && bfs_runs == 1u,
+              "Phase 3G D1 (3G-041/042): src at 0x8000 (unsigned low-24) -> dst at 0x7fff succeeds (proves distinct src_b vs dst_b)");
+
+        // src=0x0003 -> dst=0x8000 (-32768 signed 16-bit dst boundary rejected in O(1) at 3G-042!)
+        err = 0x1111u;
+        pred_rej = bfs_runs = 0u;
+        const uint16_t d_to_8000 = mts::sector_hop_bfs_core(
+            env, src_3.bytes, sys_8000.bytes, &err, kCountry, kSector, 2u, false,
+            nullptr, &pred_rej, nullptr, &bfs_runs, nullptr);
+        CHECK(d_to_8000 == 0xFFFFu && err == 0xFFFFu && pred_rej == 1u && bfs_runs == 0u,
+              "Phase 3G D1 (3G-042): dst at 0x8000 (int16_t -32768 < 0) rejected in O(1) before BFS");
+
+        // src=0x8002 (src_idx == num_sys) -> dst=0x7fff: rejected at 3G-041 before pred_reject!
+        err = 0x2222u;
+        pred_rej = bfs_runs = 0u;
+        const uint16_t d_src_oob = mts::sector_hop_bfs_core(
+            env, src_oob.bytes, sys_7fff.bytes, &err, kCountry, kSector, 2u, false,
+            nullptr, &pred_rej, nullptr, &bfs_runs, nullptr);
+        CHECK(d_src_oob == 0xFFFFu && err == 0xFFFFu && pred_rej == 0u && bfs_runs == 0u,
+              "Phase 3G D1 (3G-041): src_idx == num_sys rejected immediately at src_b bounds check");
+    }
+
+    // 12C & 12D: D2 queue order (3G-037 + +0x14/+0x1c poison) & D4 two access tables w/ distinct stale gens (3G-038..040 + +0x04/+0x0c poison)
+    constexpr size_t kMockPeSpan = 0x03500000u;
+    ScopedVirtualAlloc mock_pe_alloc(
+        VirtualAlloc(nullptr, kMockPeSpan, MEM_RESERVE, PAGE_NOACCESS));
+    uint8_t* const mock_pe = mock_pe_alloc.get();
+    CHECK(mock_pe != nullptr, "Phase 3G D2/D4: reserved sparse mock PE image");
+    if (!mock_pe) return;
+
+    auto commit_page = [&](uint32_t rva, DWORD prot) -> bool {
+        const uintptr_t page = (reinterpret_cast<uintptr_t>(mock_pe) + rva) & ~uintptr_t{0xFFFu};
+        return VirtualAlloc(reinterpret_cast<void*>(page), 0x2000u, MEM_COMMIT, prot) != nullptr;
+    };
+    const bool code_ok =
+        commit_page(mts::daily_rva::kRetAddrShipDailyRecalc - 0x20u, PAGE_EXECUTE_READWRITE) &&
+        commit_page(mts::daily_rva::kRetAddrShipLoopEnd     - 0x20u, PAGE_EXECUTE_READWRITE);
+    const uint32_t kDataRvas[] = {
+        mts::daily_rva::kGameStatePtr,
+        mts::daily_rva::kGalObjPoolPtr,
+        mts::daily_rva::kNullGalObjPtr,
+        mts::daily_rva::kFleetPoolPtr,
+        mts::daily_rva::kNullFleetPtr,
+        mts::daily_rva::kShipPoolPtr,
+        mts::daily_rva::kNullShipPtr,
+        mts::daily_rva::kCountryPoolPtr,
+        mts::daily_rva::kNullCountryPtr,
+        mts::daily_rva::kStarbasePoolPtr,
+        mts::daily_rva::kNullStarbasePtr,
+        mts::daily_rva::kGlobalFowFlag,
+        mts::daily_rva::kGlobalAiObserveFlag,
+    };
+    bool pages_ok = code_ok;
+    for (uint32_t rva : kDataRvas) {
+        if (!commit_page(rva, PAGE_READWRITE)) pages_ok = false;
+    }
+    CHECK(pages_ok, "Phase 3G D2/D4: committed mock PE code & data pages");
+    if (!pages_ok) return;
+
+    const uintptr_t mock_base = reinterpret_cast<uintptr_t>(mock_pe);
+
+    // 12C: D2 detour_ship_recalc (3G-037) full PdxRef<CShip> FIFO queue order & +0x14/+0x1c neighbor poison
+    {
+        using CallRecalcAtRvaFn    = void (__fastcall*)(void* ship, uint8_t autogen, mts::DailyShipRecalcStatsTestFn fn);
+        using CallPostFlushAtRvaFn = void (__fastcall*)(void* arr, mts::DailyShipPostLoopFlushTestFn fn);
+
+        uint8_t* const p_rec = mock_pe + mts::daily_rva::kRetAddrShipDailyRecalc - 7u;
+        const uint8_t rec_code[12] = { 0x48, 0x83, 0xEC, 0x28, 0x41, 0xFF, 0xD0, 0x48, 0x83, 0xC4, 0x28, 0xC3 };
+        std::memcpy(p_rec, rec_code, sizeof(rec_code));
+        const auto call_recalc_daily = reinterpret_cast<CallRecalcAtRvaFn>(p_rec);
+
+        uint8_t* const p_fl = mock_pe + mts::daily_rva::kRetAddrShipLoopEnd - 6u;
+        const uint8_t fl_code[11] = { 0x48, 0x83, 0xEC, 0x28, 0xFF, 0xD2, 0x48, 0x83, 0xC4, 0x28, 0xC3 };
+        std::memcpy(p_fl, fl_code, sizeof(fl_code));
+        const auto call_flush_end = reinterpret_cast<CallPostFlushAtRvaFn>(p_fl);
+        FlushInstructionCache(GetCurrentProcess(), mock_pe, kMockPeSpan);
+
+        constexpr uint32_t kFleetH = 0x01000001u;
+        MockD2Fleet null_flt{}, live_flt{};
+        null_flt.init(0xFFFFFFFFu, 0u);
+        live_flt.init(kFleetH, 0u);
+        std::vector<MockPoolSlot> flt_slots(4u, MockPoolSlot{0u, nullptr});
+        flt_slots[1].ptr = &live_flt;
+        MockEntityPool flt_pool{};
+        flt_pool.init(flt_slots.data(), 4u, 1);
+
+        auto init_poisoned_ship = [&](MockD2Ship& s, uint32_t sh) {
+            std::memset(s.bytes, 0xA5, sizeof(s.bytes));
+            *reinterpret_cast<void* const**>(s.bytes)                                   = kMockD2ValidShipVtbl;
+            *reinterpret_cast<uint32_t*>(s.bytes + 0x14u)                               = 0xDEADBEEFu;
+            *reinterpret_cast<uint32_t*>(s.bytes + kFixtureShipHandleOff)               = sh;
+            *reinterpret_cast<uint32_t*>(s.bytes + 0x1cu)                               = 0xCAFEBABEu;
+            *reinterpret_cast<uint32_t*>(s.bytes + mts::daily_rva::kShipFleetHandleOff) = kFleetH;
+        };
+
+        MockD2Ship null_ship{}, ship_0{}, ship_5_live{}, ship_5_stale_msb{}, ship_ff{};
+        init_poisoned_ship(null_ship,        0xFFFFFFFFu);
+        init_poisoned_ship(ship_0,           0x00000000u);
+        init_poisoned_ship(ship_5_live,      0x03000005u);
+        init_poisoned_ship(ship_5_stale_msb, 0x80000005u); // same slot 5, distinct high-8 generation (0x80 != 0x03)
+        init_poisoned_ship(ship_ff,          0xFFFFFFFFu);
+
+        std::vector<MockPoolSlot> shp_slots(8u, MockPoolSlot{0u, nullptr});
+        shp_slots[0].ptr = &ship_0;
+        shp_slots[5].ptr = &ship_5_live;
+        MockEntityPool shp_pool{};
+        shp_pool.init(shp_slots.data(), 8u, 5);
+
+        *reinterpret_cast<uint8_t**>(mock_pe + mts::daily_rva::kFleetPoolPtr) = flt_pool.bytes;
+        *reinterpret_cast<void**>(mock_pe + mts::daily_rva::kNullFleetPtr)    = &null_flt;
+        *reinterpret_cast<uint8_t**>(mock_pe + mts::daily_rva::kShipPoolPtr)  = shp_pool.bytes;
+        *reinterpret_cast<void**>(mock_pe + mts::daily_rva::kNullShipPtr)     = &null_ship;
+
+        reset_d2_call_log();
+        mts::configure_opt_daily_d2_for_test(
+            mock_base, &mock_orig_ship_pfor_pre, &mock_orig_ship_recalc, &mock_orig_ship_post_flush, 1u);
+        const auto detour_recalc     = mts::get_opt_daily_ship_recalc_detour_for_test();
+        const auto detour_post_flush = mts::get_opt_daily_ship_post_flush_detour_for_test();
+
+        mts::invoke_opt_daily_ship_pfor_pre_for_test(nullptr, 0u, 8u, 0u);
+        call_recalc_daily(&ship_5_live,      0u, detour_recalc);
+        call_recalc_daily(&ship_0,           0u, detour_recalc);
+        call_recalc_daily(&ship_5_stale_msb, 0u, detour_recalc);
+        call_recalc_daily(&ship_ff,          0u, detour_recalc);
+        call_recalc_daily(&ship_5_live,      0u, detour_recalc);
+
+        ShipRef q[8] = {};
+        const size_t qn = mts::copy_opt_daily_deferred_ship_handles_for_test(q, _countof(q));
+        CHECK(qn == 5u &&
+              q[0] == ShipRef::from_raw(0x03000005u) &&
+              q[1] == ShipRef::from_raw(0x00000000u) &&
+              q[2] == ShipRef::from_raw(0x80000005u) &&
+              q[3] == ShipRef::from_raw(0xFFFFFFFFu) &&
+              q[4] == ShipRef::from_raw(0x03000005u),
+              "Phase 3G D2 (3G-037): detour_ship_recalc enqueues exact full PdxRef<CShip> FIFO sequence ignoring +0x14/+0x1c poison");
+
+        call_flush_end(nullptr, detour_post_flush);
+        CHECK(g_d2_recalc_calls.size() == 3u &&
+              g_d2_recalc_calls[0].ship == &ship_5_live &&
+              g_d2_recalc_calls[1].ship == &ship_0 &&
+              g_d2_recalc_calls[2].ship == &ship_5_live &&
+              *reinterpret_cast<const uint32_t*>(ship_5_live.bytes + 0x14u) == 0xDEADBEEFu &&
+              *reinterpret_cast<const uint32_t*>(ship_5_live.bytes + 0x1cu) == 0xCAFEBABEu,
+              "Phase 3G D2 (3G-037): flush preserves [ship5, ship0, ship5] FIFO order while filtering stale 0x80000005 & 0xFFFFFFFF");
+        mts::reset_opt_daily_d2_for_test();
+    }
+
+    // 12D: D4 detour_country_sys_access (3G-038 blocked table, 3G-039 restricted table w/ distinct stale gens, 3G-040 s_bytes + +0x04/+0x0c poison)
+    {
+        ScopedDailyPhase2cReset reset_guard;
+
+        std::vector<uint8_t> gamestate(0x900u, 0u);
+        std::vector<uint8_t> gal_mgr(0x1200u, 0u);
+        *reinterpret_cast<uint8_t**>(gamestate.data() + 0x750u) = gal_mgr.data();
+        *reinterpret_cast<int32_t*>(gal_mgr.data() + 0x10dcu)   = 5; // dim = 6 (indices 0..5)
+
+        // Slot 4 is empty -> resolves to null_gal; set null_gal handle to 0x99000004u and put 0x99000004u in both lists
+        // to verify `obj != null_gal` short-circuits before matching handle!
+        // Note: CGalacticObject +0x00..+0x07 is the 64-bit vtable pointer (whose high dword at +0x04 is non-zero on Win64);
+        // slot 5 (`sys5_preidx_only`) is omitted from `sys_handles` so `galobj_is_valid` never dereferences its vtable,
+        // allowing explicit `0xDEADBEEFu` at `+0x04` and `0xCAFEBABEu` at `+0x0c` in 3G-038/039 as well!
+        constexpr uint32_t kNullGalMatchingH = 0x99000004u;
+        std::vector<uint8_t> null_gal(0x1600u, 0xCCu);
+        *reinterpret_cast<void* const**>(null_gal.data())                       = kMockP2cGalInvalidVtbl;
+        *reinterpret_cast<uint32_t*>(null_gal.data() + kFixtureGalObjHandleOff) = kNullGalMatchingH;
+        *reinterpret_cast<uint32_t*>(null_gal.data() + 0x0cu)                   = 0xCAFEBABEu;
+
+        std::vector<uint8_t> null_fleet(0x1400u, 0u);
+        *reinterpret_cast<void* const**>(null_fleet.data() + 0x18u) = kMockP2cFleetInvalidVtbl;
+        *reinterpret_cast<uint32_t*>(null_fleet.data() + mts::daily_rva::kFleetHandleOff) = 0xFFFFFFFFu;
+
+        std::vector<uint8_t> null_country(0x3700u, 0u);
+        *reinterpret_cast<uint32_t*>(null_country.data() + kFixtureCountryHandleOff) = 0xFFFFFFFFu;
+
+        std::vector<uint8_t> null_sb(0x400u, 0u);
+        *reinterpret_cast<uint32_t*>(null_sb.data() + 0x20u) = 0xFFFFFFFFu;
+        *reinterpret_cast<void**>(null_sb.data() + 0x338u)   = nullptr;
+
+        constexpr uint32_t kSelfH    = 0x01000001u;
+        constexpr uint32_t kForeignH = 0x02000002u;
+        std::vector<uint8_t> self_country(0x3700u, 0u);
+        std::vector<uint8_t> foreign_country(0x3700u, 0u);
+        *reinterpret_cast<uint32_t*>(self_country.data()    + kFixtureCountryHandleOff) = kSelfH;
+        *reinterpret_cast<uint32_t*>(foreign_country.data() + kFixtureCountryHandleOff) = kForeignH;
+        *reinterpret_cast<int32_t*>(self_country.data()     + mts::daily_rva::kCountrySensorCountOff) = 1;
+        g_p2c_d4_hostile_country = nullptr;
+        g_p2c_d4_rel3_country    = foreign_country.data();
+
+        constexpr uint32_t kSys0H = 0x11000000u; // blocked=match(0x11), restricted=stale(0x21) -> bit0=1, bit3=0
+        constexpr uint32_t kSys1H = 0x33000001u; // blocked=stale(0x43), restricted=match(0x33) -> bit0=0, bit3=1
+        constexpr uint32_t kSys2H = 0x85000002u; // blocked=stale(0x05), restricted=stale(0xF5) -> bit0=0, bit3=0 (MSB gen 0x85)
+        constexpr uint32_t kSys3H = 0x77000003u; // blocked=match(0x77), restricted=match(0x77) -> bit0=1, bit3=1
+        constexpr uint32_t kSys5H = 0x66000005u; // starts w/ +0x04=0xDEADBEEF & +0x0c=0xCAFEBABE during 3G-038/039, vtable repaired before i==5
+
+        auto init_poisoned_sys = [](std::vector<uint8_t>& s, uint32_t sh, uint32_t owner_h) {
+            s.assign(0x1600u, 0u);
+            *reinterpret_cast<void* const**>(s.data())                                        = kMockP3gGalValidVtbl;
+            *reinterpret_cast<uint32_t*>(s.data() + kFixtureGalObjHandleOff)                  = sh;
+            *reinterpret_cast<uint32_t*>(s.data() + 0x0cu)                                    = 0xCAFEBABEu;
+            *reinterpret_cast<uint32_t*>(s.data() + mts::daily_rva::kGalObjOwnerHandleOff)    = owner_h;
+            *reinterpret_cast<uint32_t*>(s.data() + mts::daily_rva::kGalObjStarbaseHandleOff) = 0xFFFFFFFFu;
+        };
+        std::vector<uint8_t> sys0, sys1, sys2, sys3, sys5;
+        init_poisoned_sys(sys0, kSys0H, kForeignH);
+        init_poisoned_sys(sys1, kSys1H, kForeignH);
+        init_poisoned_sys(sys2, kSys2H, kForeignH);
+        init_poisoned_sys(sys3, kSys3H, kForeignH);
+        init_poisoned_sys(sys5, kSys5H, kForeignH);
+        *reinterpret_cast<uint32_t*>(sys5.data() + 0x04u) = 0xDEADBEEFu;
+        g_p3g_sys5_repair_ptr = sys5.data();
+
+        // Distinct stale generations in blocked vs restricted tables!
+        uint32_t blocked_list[6]  = { kSys0H, 0x43000001u, 0x05000002u, kSys3H, kNullGalMatchingH, kSys5H };
+        uint32_t restrict_list[6] = { 0x21000000u, kSys1H, 0xF5000002u, kSys3H, kNullGalMatchingH, 0x76000005u };
+        *reinterpret_cast<uint32_t**>(self_country.data() + mts::daily_rva::kCountryBlockedDataOff)   = blocked_list;
+        *reinterpret_cast<int32_t*>(self_country.data()   + mts::daily_rva::kCountryBlockedCountOff)  = 6;
+        *reinterpret_cast<uint32_t**>(self_country.data() + mts::daily_rva::kCountryRestrictDataOff)  = restrict_list;
+        *reinterpret_cast<int32_t*>(self_country.data()   + mts::daily_rva::kCountryRestrictCountOff) = 6;
+
+        uint32_t sys_handles[6] = { kSys0H, kSys1H, kSys2H, kSys3H, kNullGalMatchingH, kSys5H };
+        *reinterpret_cast<uint32_t**>(gamestate.data() + 0x380u) = sys_handles;
+        *reinterpret_cast<int32_t*>(gamestate.data()   + 0x38cu) = 6;
+
+        std::vector<MockPoolSlot> gal_slots(8u, MockPoolSlot{0u, nullptr});
+        gal_slots[0].ptr = sys0.data();
+        gal_slots[1].ptr = sys1.data();
+        gal_slots[2].ptr = sys2.data();
+        gal_slots[3].ptr = sys3.data(); // slot 4 intentionally nullptr -> resolves to null_gal
+        gal_slots[5].ptr = sys5.data();
+        MockEntityPool gal_pool{};
+        gal_pool.init(gal_slots.data(), 8u, 5);
+
+        MockEntityPool empty_fleet_pool{};
+        empty_fleet_pool.init(nullptr, 0u, -1);
+        MockP2cDerivedPool empty_sb_pool{};
+        empty_sb_pool.init(nullptr, 0u, -1);
+
+        std::vector<MockPoolSlot> country_slots(4u, MockPoolSlot{0u, nullptr});
+        country_slots[1].ptr = self_country.data();
+        country_slots[2].ptr = foreign_country.data();
+        MockEntityPool country_pool{};
+        country_pool.init(country_slots.data(), 4u, 2);
+
+        *reinterpret_cast<void**>(mock_pe + mts::daily_rva::kGameStatePtr)          = gamestate.data();
+        *reinterpret_cast<void**>(mock_pe + mts::daily_rva::kGalObjPoolPtr)         = gal_pool.bytes;
+        *reinterpret_cast<void**>(mock_pe + mts::daily_rva::kNullGalObjPtr)         = null_gal.data();
+        *reinterpret_cast<void**>(mock_pe + mts::daily_rva::kFleetPoolPtr)          = empty_fleet_pool.bytes;
+        *reinterpret_cast<void**>(mock_pe + mts::daily_rva::kNullFleetPtr)          = null_fleet.data();
+        *reinterpret_cast<void**>(mock_pe + mts::daily_rva::kCountryPoolPtr)        = country_pool.bytes;
+        *reinterpret_cast<void**>(mock_pe + mts::daily_rva::kNullCountryPtr)        = null_country.data();
+        *reinterpret_cast<void**>(mock_pe + mts::daily_rva::kStarbasePoolPtr)       = empty_sb_pool.bytes;
+        *reinterpret_cast<void**>(mock_pe + mts::daily_rva::kNullStarbasePtr)       = null_sb.data();
+        *reinterpret_cast<int32_t*>(mock_pe + mts::daily_rva::kGlobalFowFlag)       = 0;
+        *reinterpret_cast<uint8_t*>(mock_pe + mts::daily_rva::kGlobalAiObserveFlag) = 1u;
+
+        mts::DailyD4TestCallbacks d4_cb{};
+        d4_cb.orig_country_access   = &mock_p2c_d4_orig_access;
+        d4_cb.fn_reserve_u16        = &mock_p2c_d4_reserve_u16;
+        d4_cb.fn_country_vis        = &mock_p3g_d4_vis_all3;
+        d4_cb.fn_country_cloak_det  = &mock_p3g_d4_cloak_det;
+        d4_cb.fn_fleet_cloaked      = &mock_p2c_d4_fleet_cloaked;
+        d4_cb.fn_country_hostile    = &mock_p2c_d4_country_hostile;
+        d4_cb.fn_country_ally       = &mock_p2c_d4_country_ally;
+        d4_cb.fn_country_rel_type   = &mock_p2c_d4_country_rel_type;
+        d4_cb.fn_galobj_owner       = &mock_p2c_d4_galobj_owner;
+        d4_cb.fn_country_intel      = &mock_p2c_d4_country_intel;
+        d4_cb.fn_country_has_access = &mock_p2c_d4_country_has_access;
+        mts::configure_opt_daily_d4_for_test(mock_base, d4_cb);
+
+        std::memset(g_p3g_cloak_seen_handles, 0, sizeof(g_p3g_cloak_seen_handles));
+        g_p3g_cloak_seen_count = 0u;
+        g_p2c_d4_orig_calls    = 0u;
+        mts::invoke_opt_daily_country_sys_access_for_test(self_country.data());
+
+        const auto* out_arr = reinterpret_cast<const MockP2cU16Array*>(
+            self_country.data() + mts::daily_rva::kCountrySysAccessArrOff);
+        CHECK(g_p2c_d4_orig_calls == 0u && out_arr->size == 6 && out_arr->data != nullptr &&
+              out_arr->data[0] == 0x2A01u && // blocked only
+              out_arr->data[1] == 0x2A08u && // restricted only
+              out_arr->data[2] == 0x2A00u && // both stale (0x05 vs 0x85, 0xF5 vs 0x85) -> neither bit0 nor bit3
+              out_arr->data[3] == 0x2A09u && // both matching -> bit0 | bit3
+              out_arr->data[4] == 0x0000u && // obj == null_gal rejected even when handle matches
+              out_arr->data[5] == 0x2A01u,   // sys5 had +0x04=0xDEADBEEF & +0x0c=0xCAFEBABE during 3G-038/039 + 3G-040
+              "Phase 3G D4 (3G-038/039): blocked & restricted tables reject distinct stale generations & null_gal independently under +0x04/+0x0c poison");
+        CHECK(g_p3g_cloak_seen_count == 5u &&
+              g_p3g_cloak_seen_handles[0] == kSys0H &&
+              g_p3g_cloak_seen_handles[1] == kSys1H &&
+              g_p3g_cloak_seen_handles[2] == kSys2H &&
+              g_p3g_cloak_seen_handles[3] == kSys3H &&
+              g_p3g_cloak_seen_handles[4] == kSys5H,
+              "Phase 3G D4 (3G-040): s_bytes handle read forwards exact full 32-bit CGalacticObject.handle (incl. MSB 0x85000002) under +0x04/+0x0c poison");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -2985,6 +3431,7 @@ int main() {
     test_phase2c_ref_database_view_and_daily_pools();
     test_phase2d_hoisted_sparse_bfs_and_slots_view();
     test_phase3d_country_const_view_and_d5_focus_handle();
+    test_phase3g_ship_and_galobj_handle_views();
 
     std::printf("\n=== Summary: %d PASS, %d FAIL ===\n", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;

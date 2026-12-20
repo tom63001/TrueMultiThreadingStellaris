@@ -20,7 +20,10 @@
 #include <vector>
 
 #include "mts_sdk/country_view.h"
+#include "mts_sdk/fleet_view.h"
+#include "mts_sdk/galactic_object_view.h"
 #include "mts_sdk/ref_database_view.h"
+#include "mts_sdk/ship_view.h"
 #include "win64_v462_9281/layouts.g.h"
 
 namespace mts {
@@ -691,6 +694,9 @@ using V462CountryRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
 using V462CosmicStormRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
     V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CCosmicStormLayout>;
 using V462CountryConstView = ::mts::sdk::CountryConstView<::mts::sdk::gen::win64_v462_9281::CCountryLayout>;
+using V462ShipConstView    = ::mts::sdk::ShipConstView<::mts::sdk::gen::win64_v462_9281::CShipLayout>;
+using V462FleetConstView   = ::mts::sdk::FleetConstView<::mts::sdk::gen::win64_v462_9281::CFleetLayout>;
+using V462GalObjConstView  = ::mts::sdk::GalacticObjectConstView<::mts::sdk::gen::win64_v462_9281::CGalacticObjectLayout>;
 
 __forceinline void* resolve_galobj_pool_obj(
     const uint8_t*                                  pool,
@@ -940,7 +946,7 @@ void __fastcall detour_ship_daily_regen(void* ship) {
 
     // Active regen/repair/starvation: invalidate S5C3 ship recalc dedup entry for this ship
     if (g_s5.ship_recalc_epoch) {
-        const uint32_t sh = *reinterpret_cast<const uint32_t*>(sb + s5_daily_rva::kShipHandleOff);
+        const uint32_t sh = V462ShipConstView::from_raw(sb).handle().raw();
         g_s5.ship_recalc_epoch[sh & (kShipRecalcEpochCap - 1u)].store(0u, std::memory_order_relaxed);
     }
     ++st->ship_regen_active_runs;
@@ -1569,7 +1575,7 @@ int64_t* __fastcall detour_ship_calc_power(int64_t* out, void* ship) {
 
         // Stamp ship recalc epoch for S5C3 (duplicate CShip::RecalculateStats dedup)
         if (g_s5.ship_recalc_epoch) {
-            const uint32_t sh  = *reinterpret_cast<const uint32_t*>(sb + s5_daily_rva::kShipHandleOff);
+            const uint32_t sh  = V462ShipConstView::from_raw(sb).handle().raw();
             const uint32_t ep  = g_s5.mod_epoch.load(std::memory_order_relaxed);
             const uint32_t tag = (ep << 8) | ((sh >> 24) & 0xFFu);
             g_s5.ship_recalc_epoch[sh & (kShipRecalcEpochCap - 1u)].store(tag, std::memory_order_release);
@@ -1898,7 +1904,7 @@ void __fastcall detour_fleet_update_ship_stats(void* fleet, uint8_t skip_recalc,
             ++(*reinterpret_cast<uint32_t*>(fb + 0x134cu));
         }
 
-        const uint32_t sh  = *reinterpret_cast<const uint32_t*>(sb + s5_daily_rva::kShipHandleOff);
+        const uint32_t sh  = V462ShipConstView::from_raw(sb).handle().raw();
         const uint32_t tag = (cur_ep << 8) | ((sh >> 24) & 0xFFu);
         const bool already_done =
             (g_s5.ship_recalc_epoch[sh & (kShipRecalcEpochCap - 1u)].load(std::memory_order_acquire) == tag) &&
@@ -2745,7 +2751,7 @@ void build_pass2_snapshot() {
 
             const uint32_t rec_idx = static_cast<uint32_t>(snap.fleets.size());
             S5VisFleetRec rec{};
-            rec.handle       = *reinterpret_cast<const uint32_t*>(fb + s5_daily_rva::kFleetHandleOff);
+            rec.handle       = V462FleetConstView::from_raw(fb).handle().raw();
             rec.fleet_idx    = rec.handle & 0x00FFFFFFu;
             rec.owner_idx    = oidx;
             rec.sys_idx      = sidx;
@@ -3156,7 +3162,7 @@ bool build_pass4_snapshot(int32_t* out_dim) {
         if (!sys || !galobj_is_valid(sys)) continue;
 
         const auto* sb = static_cast<const uint8_t*>(sys);
-        const uint32_t sysh = *reinterpret_cast<const uint32_t*>(sb + s5_daily_rva::kGalObjHandleOff);
+        const uint32_t sysh = V462GalObjConstView::from_raw(sb).handle().raw();
         const int32_t  sidx = static_cast<int32_t>(sysh & 0x00FFFFFFu);
         if (sidx < 0 || sidx >= dim) continue;
 
@@ -3295,8 +3301,7 @@ void compute_country_sys_access_from_snap(void* country, int32_t dim) {
             if (static_cast<int32_t>(idx) < dim) {
                 void* obj = resolve_galobj_pool_obj(
                     gpool, nullg, ::mts::sdk::PdxRef<::mts::sdk::CGalacticObject>::from_raw(h));
-                if (obj != nullg && *reinterpret_cast<const uint32_t*>(
-                        static_cast<const uint8_t*>(obj) + s5_daily_rva::kGalObjHandleOff) == h) {
+                if (obj != nullg && V462GalObjConstView::from_raw(obj).handle().raw() == h) {
                     t_blk_gen[idx] = gen;
                 }
             }
@@ -3312,8 +3317,7 @@ void compute_country_sys_access_from_snap(void* country, int32_t dim) {
             if (static_cast<int32_t>(idx) < dim) {
                 void* obj = resolve_galobj_pool_obj(
                     gpool, nullg, ::mts::sdk::PdxRef<::mts::sdk::CGalacticObject>::from_raw(h));
-                if (obj != nullg && *reinterpret_cast<const uint32_t*>(
-                        static_cast<const uint8_t*>(obj) + s5_daily_rva::kGalObjHandleOff) == h) {
+                if (obj != nullg && V462GalObjConstView::from_raw(obj).handle().raw() == h) {
                     t_res_gen[idx] = gen;
                 }
             }
@@ -4399,6 +4403,76 @@ void s5_daily_test_invoke_pass2_dispatch(void* range_ctx, void* ctx_ptr, void* t
 
 void s5_daily_test_invoke_update_visible_fleets(void* country) {
     detour_update_visible_fleets(country);
+}
+
+void s5_daily_test_configure_phase3g_env(const S5DailyPhase3GTestEnv* env) {
+    delete[] g_s5.ship_recalc_epoch;
+    g_s5.ship_recalc_epoch = nullptr;
+    g_s5.pass4_sys.clear();
+    g_s5.pass4_fleets.clear();
+    t_s5_hsa_carry = S5TlsHsaCarry{};
+
+    if (!env) {
+        g_s5.exe_base              = 0;
+        g_s5.verify_enabled        = false;
+        g_s5.mod_epoch.store(1u, std::memory_order_release);
+        g_s5.in_daily_fleet_par.store(false, std::memory_order_release);
+        g_s5.orig_ship_daily_regen = nullptr;
+        g_s5.fn_ship_recalc        = nullptr;
+        g_s5.fn_fleet_home_dist    = nullptr;
+        g_s5.fn_ship_calc_dps      = nullptr;
+        g_s5.fn_size_power_flag    = nullptr;
+        g_s5.fn_combine_power      = nullptr;
+        g_s5.fn_reserve_u16        = nullptr;
+        g_s5.fn_cloak_det          = nullptr;
+        g_s5.fn_fleet_cloaked_to   = nullptr;
+        g_s5.fn_is_hostile         = nullptr;
+        g_s5.fn_is_ally            = nullptr;
+        g_s5.fn_has_access         = nullptr;
+        return;
+    }
+
+    g_s5.ship_recalc_epoch = new std::atomic<uint32_t>[kShipRecalcEpochCap];
+    for (size_t i = 0; i < kShipRecalcEpochCap; ++i) {
+        g_s5.ship_recalc_epoch[i].store(0u, std::memory_order_relaxed);
+    }
+    g_s5.exe_base              = env->exe_base;
+    g_s5.verify_enabled        = false;
+    g_s5.has_avx2              = s5_daily_cpu_supports_avx2();
+    g_s5.mod_epoch.store(env->mod_epoch, std::memory_order_release);
+    g_s5.in_daily_fleet_par.store(env->in_daily_fleet_par, std::memory_order_release);
+    g_s5.orig_ship_daily_regen = env->orig_ship_daily_regen;
+    g_s5.fn_ship_recalc        = env->fn_ship_recalc;
+    g_s5.fn_fleet_home_dist    = env->fn_fleet_home_dist;
+    g_s5.fn_ship_calc_dps      = env->fn_ship_calc_dps;
+    g_s5.fn_size_power_flag    = env->fn_size_power_flag;
+    g_s5.fn_combine_power      = env->fn_combine_power;
+    g_s5.fn_reserve_u16        = env->fn_reserve_u16;
+    g_s5.fn_cloak_det          = env->fn_cloak_det;
+    g_s5.fn_fleet_cloaked_to   = env->fn_fleet_cloaked_to;
+    g_s5.fn_is_hostile         = env->fn_is_hostile;
+    g_s5.fn_is_ally            = env->fn_is_ally;
+    g_s5.fn_has_access         = env->fn_has_access;
+}
+
+S5DailyCalcPowerDetourFn s5_daily_test_get_calc_power_detour() noexcept {
+    return &detour_ship_calc_power;
+}
+
+void s5_daily_test_invoke_ship_daily_regen(void* ship) {
+    detour_ship_daily_regen(ship);
+}
+
+void s5_daily_test_invoke_fleet_update_ship_stats(void* fleet, uint8_t skip_recalc, uint8_t r8b) {
+    detour_fleet_update_ship_stats(fleet, skip_recalc, r8b);
+}
+
+bool s5_daily_test_invoke_build_pass4_snapshot(int32_t* out_dim) {
+    return build_pass4_snapshot(out_dim);
+}
+
+void s5_daily_test_invoke_compute_sys_access(void* country, int32_t dim) {
+    compute_country_sys_access_from_snap(country, dim);
 }
 
 } // namespace mts

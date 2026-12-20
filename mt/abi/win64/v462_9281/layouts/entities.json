@@ -60,6 +60,9 @@
             ],
             "sector_hop_bfs_core": [
               "handle"
+            ],
+            "detour_country_sys_access": [
+              "handle"
             ]
           }
         },
@@ -104,6 +107,12 @@
           ],
           "functions": {
             "resolve_galobj_pool_obj": [
+              "handle"
+            ],
+            "build_pass4_snapshot": [
+              "handle"
+            ],
+            "compute_country_sys_access_from_snap": [
               "handle"
             ]
           }
@@ -260,6 +269,7 @@
         "opt_s5_daily",
         "opt_s8b_fleet_serial",
         "opt_s9a_phase4_fleet",
+        "opt_s9b_weapon_target",
         "opt_s9d_sys3d_render"
       ],
       "consumer_contracts": {
@@ -270,6 +280,9 @@
           "functions": {
             "resolve_ship_pool_obj": [
               "handle"
+            ],
+            "detour_ship_recalc": [
+              "handle"
             ]
           }
         },
@@ -279,6 +292,15 @@
           ],
           "functions": {
             "resolve_ship_pool_obj": [
+              "handle"
+            ],
+            "detour_ship_daily_regen": [
+              "handle"
+            ],
+            "detour_ship_calc_power": [
+              "handle"
+            ],
+            "detour_fleet_update_ship_stats": [
               "handle"
             ]
           }
@@ -300,6 +322,9 @@
           "functions": {
             "resolve_ship": [
               "handle"
+            ],
+            "eval_pick_ship_primary_target_fast": [
+              "handle"
             ]
           }
         },
@@ -315,12 +340,24 @@
               "handle"
             ]
           }
+        },
+        "opt_s9b_weapon_target": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "eval_select_weapon_target_fast": [
+              "handle"
+            ],
+            "populate_target_cache_entry_fast": [
+              "handle"
+            ]
+          }
         }
       },
       "candidate_consumers": [
         "opt_micro",
         "opt_s4_micro",
-        "opt_s9b_weapon_target",
         "opt_s9c_ship_dmgmath"
       ]
     },
@@ -392,6 +429,9 @@
           "functions": {
             "resolve_fleet_pool_obj": [
               "handle"
+            ],
+            "build_pass2_snapshot": [
+              "handle"
             ]
           }
         },
@@ -402,6 +442,9 @@
           "functions": {
             "resolve_fleet_pool_obj": [
               "handle"
+            ],
+            "hk_s8b4a_fleet_update_orders_serial": [
+              "handle"
             ]
           }
         },
@@ -411,6 +454,12 @@
           ],
           "functions": {
             "resolve_fleet": [
+              "handle"
+            ],
+            "build_sys_fleet_key": [
+              "handle"
+            ],
+            "hk_fleet_get_avg_combat_range": [
               "handle"
             ]
           }

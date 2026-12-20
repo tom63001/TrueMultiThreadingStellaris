@@ -18,7 +18,9 @@
 #include <vector>
 
 #include "mts_sdk/country_view.h"
+#include "mts_sdk/galactic_object_view.h"
 #include "mts_sdk/ref_database_view.h"
+#include "mts_sdk/ship_view.h"
 #include "win64_v462_9281/layouts.g.h"
 
 namespace mts {
@@ -475,6 +477,8 @@ using V462CosmicStormRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
 using V462FocusCardRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
     V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CCountryFocusCardLayout>;
 using V462CountryConstView = ::mts::sdk::CountryConstView<::mts::sdk::gen::win64_v462_9281::CCountryLayout>;
+using V462GalObjConstView  = ::mts::sdk::GalacticObjectConstView<::mts::sdk::gen::win64_v462_9281::CGalacticObjectLayout>;
+using V462ShipConstView    = ::mts::sdk::ShipConstView<::mts::sdk::gen::win64_v462_9281::CShipLayout>;
 
 __forceinline void* resolve_galobj_pool_obj(
     const uint8_t*                                   pool,
@@ -806,10 +810,8 @@ void __fastcall detour_ship_recalc(void* ship, uint8_t autogen_design) {
             const bool fleet_repairing = (fleet != nullptr) &&
                 (((*reinterpret_cast<const uint32_t*>(fleet + daily_rva::kFleetFlagsOff)) & (1u << 18)) != 0u);
             if (!fleet_repairing) {
-                const uint32_t ship_h = *reinterpret_cast<const uint32_t*>(
-                    static_cast<const uint8_t*>(ship) + daily_rva::kShipHandleOff);
                 g_daily.deferred_ship_handles.push_back(
-                    ::mts::sdk::PdxRef<::mts::sdk::CShip>::from_raw(ship_h));
+                    V462ShipConstView::from_raw(ship).handle());
                 return;
             }
             ++get_daily_thread_stats()->ship_inline_repairing;
@@ -1126,7 +1128,7 @@ void __fastcall detour_country_sys_access(void* country) {
                 if (idx < static_cast<uint32_t>(dim)) {
                     void* obj = resolve_galobj_pool_obj(
                         gal_pool, null_gal, ::mts::sdk::PdxRef<::mts::sdk::CGalacticObject>::from_raw(h));
-                    if (obj != null_gal && *reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(obj) + daily_rva::kGalObjHandleOff) == h) {
+                    if (obj != null_gal && V462GalObjConstView::from_raw(obj).handle().raw() == h) {
                         t_access_bits.blocked_gen[idx] = gen;
                     }
                 }
@@ -1144,7 +1146,7 @@ void __fastcall detour_country_sys_access(void* country) {
                 if (idx < static_cast<uint32_t>(dim)) {
                     void* obj = resolve_galobj_pool_obj(
                         gal_pool, null_gal, ::mts::sdk::PdxRef<::mts::sdk::CGalacticObject>::from_raw(h));
-                    if (obj != null_gal && *reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(obj) + daily_rva::kGalObjHandleOff) == h) {
+                    if (obj != null_gal && V462GalObjConstView::from_raw(obj).handle().raw() == h) {
                         t_access_bits.restricted_gen[idx] = gen;
                     }
                 }
@@ -1185,7 +1187,7 @@ void __fastcall detour_country_sys_access(void* country) {
         if (!galobj_is_valid(sys)) continue;
 
         auto* const s_bytes = static_cast<uint8_t*>(sys);
-        const uint32_t sys_handle = *reinterpret_cast<const uint32_t*>(s_bytes + daily_rva::kGalObjHandleOff);
+        const uint32_t sys_handle = V462GalObjConstView::from_raw(s_bytes).handle().raw();
         const int32_t  sys_idx    = static_cast<int32_t>(sys_handle & 0x00FFFFFFu);
         if (sys_idx > dim) continue; // exact `cmp eax, edi; jg skip` @ 0x00823cbd
         // Note: vanilla checks `sys_idx > dim` (though out_arr has size `dim`, real valid IDs are < dim)
@@ -1659,7 +1661,7 @@ uint16_t sector_hop_bfs_core(
     const auto* src_b = static_cast<const uint8_t*>(src);
     const auto* dst_b = static_cast<const uint8_t*>(dst);
 
-    const uint32_t src_handle = *reinterpret_cast<const uint32_t*>(src_b + daily_rva::kGalObjHandleOff);
+    const uint32_t src_handle = V462GalObjConstView::from_raw(src_b).handle().raw();
     const uint32_t src_idx    = src_handle & 0x00FFFFFFu;
     if (static_cast<int32_t>(src_idx) >= num_sys) {
         if (out_err) *out_err = daily_rva::kUnreachableHops;
@@ -1675,7 +1677,7 @@ uint16_t sector_hop_bfs_core(
     // Any path src -> ... -> dst (src != dst) must step onto dst as a neighbor,
     // which requires dst to satisfy: (int16_t)(dst_handle & 0xFFFF) >= 0, < num_sys,
     // AND owner/sector predicate. Reject in O(1) if dst fails!
-    const uint32_t dst_handle = *reinterpret_cast<const uint32_t*>(dst_b + daily_rva::kGalObjHandleOff);
+    const uint32_t dst_handle = V462GalObjConstView::from_raw(dst_b).handle().raw();
     const int16_t  dst_s16    = static_cast<int16_t>(dst_handle & 0xFFFFu);
     if (dst_s16 < 0 || static_cast<int32_t>(dst_s16) >= num_sys ||
         !system_passes_sector_pred(dst_b, country_id, allowed_sector_id, allow_unassigned))

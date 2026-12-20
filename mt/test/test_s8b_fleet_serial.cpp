@@ -6,6 +6,9 @@
 #include "../src/hook.h"
 #include "../src/opt_s8b_fleet_serial.h"
 
+#include "mts_sdk/fleet_view.h"
+#include "win64_v462_9281/layouts.g.h"
+
 #include <algorithm>
 #include <atomic>
 #include <climits>
@@ -15,10 +18,14 @@
 #include <cstring>
 #include <string>
 #include <thread>
+#include <type_traits>
+#include <utility>
 #include <vector>
 #include <windows.h>
 
 namespace {
+
+constexpr size_t kFixtureFleetHandleOff = 0x30u;
 
 int g_pass = 0;
 int g_fail = 0;
@@ -1022,8 +1029,8 @@ void run_live_detour_and_verify_tests() {
 
         // S8B3: actively following valid target fleet -> MUST forward to orig!
         MockFleet leader_fl{};
-        leader_fl.field<uintptr_t*>(0x18u)        = g_h.vt_ret_true;
-        leader_fl.field<uint32_t>(kFleetHandleOff)= 0x02000003u;
+        leader_fl.field<uintptr_t*>(0x18u)                 = g_h.vt_ret_true;
+        leader_fl.field<uint32_t>(kFixtureFleetHandleOff)  = 0x02000003u;
         g_h.fleet_slots[3].ptr = &leader_fl;
 
         fl.field<uint32_t>(kFleetFollowTargetHandleOff) = 0x02000003u;
@@ -1036,7 +1043,7 @@ void run_live_detour_and_verify_tests() {
     // ---- Test 7: S8B4a (0x00d81680) & S8B4b (0x00e10e30) ----
     {
         MockFleet fl{};
-        fl.field<uint32_t>(kFleetHandleOff)       = 0x01000002u; // slot 2
+        fl.field<uint32_t>(kFixtureFleetHandleOff) = 0x01000002u; // slot 2
         fl.field<void*>(kFleetCurrentOrderOff)    = &g_h.null_fleet_order;
         fl.field<int32_t>(kFleetQueuedOrdersCntOff)= 0;
 
@@ -1301,8 +1308,8 @@ void run_live_detour_and_verify_tests() {
 
         // 10B. Sparse CFleet @ slot 61 + slot reuse + empty pool (cap == 0, max_id == -1) on S8B3
         MockFleet sp_leader{};
-        sp_leader.field<uintptr_t*>(0x18u)         = g_h.vt_ret_true;
-        sp_leader.field<uint32_t>(kFleetHandleOff) = 0x0500003Du;
+        sp_leader.field<uintptr_t*>(0x18u)                = g_h.vt_ret_true;
+        sp_leader.field<uint32_t>(kFixtureFleetHandleOff) = 0x0500003Du;
         sp_fleet_slots[61].ptr = &sp_leader;
 
         fl.field<uint32_t>(kFleetFollowTargetHandleOff) = 0x0500003Du;
@@ -1312,7 +1319,7 @@ void run_live_detour_and_verify_tests() {
         check_cond(g_h.orig_s8b3_calls.load() == b3_before + 1u,
                    "Phase 2D-1a S8B3: sparse CFleet @ slot 61 resolves follow target accurately");
 
-        sp_leader.field<uint32_t>(kFleetHandleOff) = 0x0600003Du; // recycled to gen 6
+        sp_leader.field<uint32_t>(kFixtureFleetHandleOff) = 0x0600003Du; // recycled to gen 6
         fn_s8b3(&fl);
         check_cond(g_h.orig_s8b3_calls.load() == b3_before + 1u,
                    "Phase 2D-1a S8B3: CFleet slot reuse invalidates stale follow target handle");
@@ -1348,6 +1355,109 @@ void run_live_detour_and_verify_tests() {
         fn_s8b4b(&auto_ord, &fl);
         check_cond(g_h.survey_finder_calls == prev_surv + 1u && g_h.last_survey_country == sp_cntry29,
                    "Phase 2D-1a S8B4b: sparse CGalacticObject @ slot 47 and CCountry @ slot 29 resolved accurately");
+    }
+
+    // ---- Test 11: Phase 3G FleetConstView<CFleetLayout>::handle() Traits & S8B4a 3G-050 Parity ----
+    {
+        using Layout = ::mts::sdk::gen::win64_v462_9281::CFleetLayout;
+        using View   = ::mts::sdk::FleetConstView<Layout>;
+
+        static_assert(Layout::kHandleCanRead && !Layout::kHandleCanWrite,
+                      "CFleetLayout.handle must be read-only");
+        static_assert(Layout::kHandleOffset.bytes() == 0x30u && Layout::kHandleSize == 4u,
+                      "CFleetLayout.handle must be 4B at +0x30");
+        static_assert(std::is_same_v<decltype(std::declval<const View&>().handle()),
+                                     ::mts::sdk::PdxRef<::mts::sdk::CFleet>>,
+                      "FleetConstView::handle() must return PdxRef<CFleet>");
+        static_assert(std::is_trivially_copyable_v<View>,
+                      "FleetConstView<CFleetLayout> must be trivially copyable");
+
+        check_cond(Layout::kHandleCanRead && !Layout::kHandleCanWrite &&
+                   Layout::kHandleOffset.bytes() == 0x30u &&
+                   std::is_trivially_copyable_v<View> &&
+                   View::from_raw(nullptr).is_null() &&
+                   !static_cast<bool>(View::from_raw(nullptr)),
+                   "Phase 3G FleetConstView<CFleetLayout> read-only PdxRef<CFleet> traits at +0x30 verified");
+
+        init_harness_globals(mock_env);
+        mts::s8::configure_s8b_test_mock_env(&mock_env);
+        mts::s8::reset_s8b_fleet_serial_stats();
+
+        constexpr uint32_t kPoisonLo = 0xDEADBEEFu; // +0x2c neighbor before +0x30
+        constexpr uint32_t kPoisonHi = 0xCAFEBABEu; // +0x34 neighbor after +0x30
+
+        MockFleet fl{};
+        fl.field<uint32_t>(0x2cu) = kPoisonLo;
+        fl.field<uint32_t>(0x34u) = kPoisonHi;
+
+        const uint32_t raw_samples[] = {
+            0x00000000u, 0x01000007u, 0x80ABCDEFu, 0xFEFFFFFFu, 0xFF000000u, 0xFFFFFFFFu
+        };
+        bool roundtrip_ok = true;
+        for (uint32_t raw_h : raw_samples) {
+            fl.field<uint32_t>(kFixtureFleetHandleOff) = raw_h;
+            const View v = View::from_raw(fl.bytes);
+            if (v.is_null() || !static_cast<bool>(v) || v.handle().raw() != raw_h) {
+                roundtrip_ok = false;
+            }
+        }
+        check_cond(roundtrip_ok &&
+                   fl.field<uint32_t>(0x2cu) == kPoisonLo &&
+                   fl.field<uint32_t>(0x34u) == kPoisonHi,
+                   "Phase 3G FleetConstView<CFleetLayout>::handle() verbatim 32-bit round-trip under +0x2c/+0x34 poison");
+
+        MockOrder auto_ord{};
+        auto_ord.field<uintptr_t*>(0x00u) = g_h.vt_auto_order;
+        auto_ord.field<void*>(kOrderInnerSubOrderOff) = &g_h.null_fleet_order;
+        auto_ord.field<uint16_t>(kAutoOrderFlagsOff) = 0x0400u;
+
+        fl.field<void*>(kFleetCurrentOrderOff) = &auto_ord;
+        fl.field<int32_t>(kFleetQueuedOrdersCntOff) = 0;
+        fl.field<uint32_t>(kFleetCurSysHandleOff) = 0xFFFFFFFFu;
+        fl.field<int32_t>(kFleetMoveStateOff) = 0;
+
+        auto invoke_and_did_call_orig = [&](int32_t period, int32_t total_days, uint32_t raw_handle) -> bool {
+            g_h.auto_retry_period = period;
+            *reinterpret_cast<int32_t*>(g_h.game_state + kGameStateDateTicksOff) =
+                kDateEpochHoursOffset + total_days * 24;
+            fl.field<uint32_t>(kFixtureFleetHandleOff) = raw_handle;
+            auto_ord.field<void*>(kOrderInnerSubOrderOff) = &g_h.null_fleet_order;
+            const uint64_t before = g_h.orig_s8b4a_calls.load();
+            fn_s8b4a(&fl);
+            return g_h.orig_s8b4a_calls.load() == (before + 1u);
+        };
+
+        // 1. Same-slot (slot 7 -> 7 % 5 == 2) with different high-byte generations (0x01, 0x80, 0xFF)
+        check_cond(!invoke_and_did_call_orig(5, 13, 0x01000007u) &&
+                   !invoke_and_did_call_orig(5, 13, 0x80000007u) &&
+                   !invoke_and_did_call_orig(5, 13, 0xFF000007u),
+                   "Phase 3G 3G-050: same-slot different-gen handles all skip orig on off-period day");
+        check_cond(invoke_and_did_call_orig(5, 12, 0x01000007u) &&
+                   invoke_and_did_call_orig(5, 12, 0x80000007u) &&
+                   invoke_and_did_call_orig(5, 12, 0xFF000007u),
+                   "Phase 3G 3G-050: same-slot different-gen handles all invoke orig on matching retry day");
+
+        // 2. Adjacent slots (6, 7, 8) on day 12 (12 % 5 == 2)
+        check_cond(!invoke_and_did_call_orig(5, 12, 0xA5000006u) &&
+                   invoke_and_did_call_orig(5, 12, 0xA5000007u) &&
+                   !invoke_and_did_call_orig(5, 12, 0xA5000008u),
+                   "Phase 3G 3G-050: adjacent slots (6, 7, 8) invoke orig exclusively on matching slot % period");
+
+        // 3. Period wrap & threshold boundaries (period=5 wrap at day 9->10; period=2 vs period=1/0 gate)
+        check_cond(invoke_and_did_call_orig(5, 9, 0x42000004u) &&
+                   !invoke_and_did_call_orig(5, 9, 0x42000005u) &&
+                   !invoke_and_did_call_orig(5, 10, 0x42000004u) &&
+                   invoke_and_did_call_orig(5, 10, 0x42000005u),
+                   "Phase 3G 3G-050: period wrap boundary (day 9->10, slot 4 vs 5) invokes orig accurately");
+        check_cond(!invoke_and_did_call_orig(2, 11, 0x99000006u) &&
+                   invoke_and_did_call_orig(2, 11, 0x99000007u) &&
+                   invoke_and_did_call_orig(1, 11, 0x99000006u) &&
+                   invoke_and_did_call_orig(1, 11, 0x99000007u) &&
+                   invoke_and_did_call_orig(0, 11, 0x99000006u),
+                   "Phase 3G 3G-050: period=2 enforces parity while period<=1 bypasses skip and invokes orig");
+        check_cond(fl.field<uint32_t>(0x2cu) == kPoisonLo &&
+                   fl.field<uint32_t>(0x34u) == kPoisonHi,
+                   "Phase 3G 3G-050: neighbor poison bytes at +0x2c/+0x34 preserved intact");
     }
 
     mts::mts_uninstall_all_detours();

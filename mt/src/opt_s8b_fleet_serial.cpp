@@ -19,6 +19,7 @@
 #include <new>
 #include <windows.h>
 
+#include "mts_sdk/fleet_view.h"
 #include "mts_sdk/ref_database_view.h"
 #include "win64_v462_9281/layouts.g.h"
 
@@ -337,6 +338,8 @@ using V462GalObjRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
     V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CGalacticObjectLayout>;
 using V462CountryRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
     V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CCountryLayout>;
+
+using V462FleetConstView = ::mts::sdk::FleetConstView<::mts::sdk::gen::win64_v462_9281::CFleetLayout>;
 
 inline void* resolve_ship_pool_obj(
     const uint8_t*                        pool,
@@ -993,7 +996,7 @@ void __fastcall hk_s8b4a_fleet_update_orders_serial(void* fleet) {
                         const int32_t raw_ticks = *reinterpret_cast<const int32_t*>(gs + s8b_rva::kGameStateDateTicksOff);
                         const S8bDateInfo& d = get_cached_date(ts, raw_ticks);
                         const int32_t fleet_slot = static_cast<int32_t>(
-                            *reinterpret_cast<const uint32_t*>(fb + s8b_rva::kFleetHandleOff) & s8b_rva::kHandleIndexMask);
+                            V462FleetConstView::from_raw(fb).handle().raw() & s8b_rva::kHandleIndexMask);
                         // Exact C++ signed remainder matching x64 `cdq; idiv dword ptr [0x0335a87c]`:
                         if ((d.total_days % period) != (fleet_slot % period)) {
                             ++ts->orders_auto_retry_skips;

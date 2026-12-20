@@ -160,7 +160,6 @@ inline constexpr size_t   kGalObjHandleOff                = 0x08u;
 inline constexpr size_t   kGalObjFleetsDataOff            = 0x1268u;
 inline constexpr size_t   kGalObjFleetsCntOff             = 0x1274u;
 
-inline constexpr size_t   kFleetHandleOff                 = 0x30u;
 inline constexpr size_t   kFleetCoordIfaceOff             = 0x38u;
 inline constexpr size_t   kFleetShipsDataOff              = 0x320u;
 inline constexpr size_t   kFleetShipsCntOff               = 0x32cu;
@@ -179,7 +178,6 @@ inline constexpr size_t   kFleetDisengagedCntBOff         = 0x134cu;
 
 inline constexpr size_t   kFleetCombatCompOwnerFleetOff   = 0x78u;
 
-inline constexpr size_t   kShipHandleOff                  = 0x18u;
 inline constexpr size_t   kShipTargetableIfaceOff         = 0x20u;
 inline constexpr size_t   kShipFlags510Off                = 0x510u;
 inline constexpr size_t   kShipComponentsIfaceOff         = 0x518u;

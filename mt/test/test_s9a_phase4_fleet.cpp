@@ -1864,6 +1864,476 @@ void run_test_live_detours_parallel_battle_and_verify() {
     SetEnvironmentVariableW(L"MTS_S9_COMBAT_VERIFY", nullptr);
 }
 
+// ============================================================================
+// [Test 6] Phase 3G ShipConstView & FleetConstView Handle Migration (3G-051..055)
+// ============================================================================
+
+void run_test_sdk_ship_fleet_handle_views() {
+    std::printf("\n[Test 6] Phase 3G ShipConstView & FleetConstView Handle Views (3G-051..055)\n");
+
+    init_mock_vtables();
+    auto world = std::make_unique<MockCombatWorld>();
+    g_world = world.get();
+
+    uint8_t* fake_exe = static_cast<uint8_t*>(VirtualAlloc(nullptr, 0x01000000u, MEM_RESERVE, PAGE_NOACCESS));
+    check_cond(fake_exe != nullptr, "3G: reserved synthetic 16MB PE window for live detour tests");
+    if (!fake_exe) {
+        g_world = nullptr;
+        return;
+    }
+    mts::hook_engine_init(reinterpret_cast<uintptr_t>(fake_exe));
+
+    const mts::s9::S9aPhase4VerifyEntry* vtable = nullptr;
+    mts::s9::get_s9a_phase4_fleet_verify_table(&vtable);
+    const uint8_t undo0[] = { 0x5Du };
+    const uint8_t undo1[] = { 0x4Cu, 0x24u, 0x20u };
+    const uint8_t undo2[] = { 0x41u, 0x5Du, 0x41u, 0x5Cu, 0x5Fu, 0x5Eu, 0x5Du };
+    const uint8_t undo3[] = { 0x5Fu, 0x5Eu };
+    const uint8_t undo4[] = { 0x5Fu, 0x5Du };
+    const uint8_t undo5[] = { 0x5Fu, 0x5Bu };
+
+    write_prologue_stub(fake_exe, vtable[0].rva, vtable[0].expected_bytes, undo0, sizeof(undo0), reinterpret_cast<void*>(&ref_build_combat_target_cache));
+    write_prologue_stub(fake_exe, vtable[1].rva, vtable[1].expected_bytes, undo1, sizeof(undo1), reinterpret_cast<void*>(&ref_target_cache_parallel_for));
+    write_prologue_stub(fake_exe, vtable[2].rva, vtable[2].expected_bytes, undo2, sizeof(undo2), reinterpret_cast<void*>(&ref_fleet_combat_micro_update));
+    write_prologue_stub(fake_exe, vtable[3].rva, vtable[3].expected_bytes, undo3, sizeof(undo3), reinterpret_cast<void*>(&ref_get_avg_combat_range));
+    write_prologue_stub(fake_exe, vtable[4].rva, vtable[4].expected_bytes, undo4, sizeof(undo4), reinterpret_cast<void*>(&ref_pick_ship_primary_target));
+    write_prologue_stub(fake_exe, vtable[5].rva, vtable[5].expected_bytes, undo5, sizeof(undo5), reinterpret_cast<void*>(&ref_score_primary_target));
+
+    world->fn_build_cache  = reinterpret_cast<decltype(world->fn_build_cache)>(fake_exe + vtable[0].rva);
+    world->fn_par_for      = reinterpret_cast<decltype(world->fn_par_for)>(fake_exe + vtable[1].rva);
+    world->fn_fleet_micro  = reinterpret_cast<decltype(world->fn_fleet_micro)>(fake_exe + vtable[2].rva);
+    world->fn_avg_range    = reinterpret_cast<decltype(world->fn_avg_range)>(fake_exe + vtable[3].rva);
+    world->fn_pick_target  = reinterpret_cast<decltype(world->fn_pick_target)>(fake_exe + vtable[4].rva);
+    world->fn_score_target = reinterpret_cast<decltype(world->fn_score_target)>(fake_exe + vtable[5].rva);
+
+    auto poison_ship_neighbors = [](MockShip& s, uint32_t p14, uint32_t p1c) {
+        std::memcpy(s.raw + 0x14u, &p14, sizeof(uint32_t));
+        std::memcpy(s.raw + 0x1Cu, &p1c, sizeof(uint32_t));
+    };
+    auto poison_fleet_neighbors = [](MockFleet& f, uint32_t p2c, uint32_t p34) {
+        std::memcpy(f.raw + 0x2Cu, &p2c, sizeof(uint32_t));
+        std::memcpy(f.raw + 0x34u, &p34, sizeof(uint32_t));
+    };
+
+    MockShipSize sz_corv{};
+    sz_corv.set_val(100000LL);
+    MockShipDesign dsn_mode0{}, dsn_mode1{};
+    dsn_mode0.init(&sz_corv, 0); // retarget_mode == 0 (10-tick period)
+    dsn_mode1.init(&sz_corv, 1); // retarget_mode == 1 (50-tick period)
+
+    auto setup_ship = [&](MockShip& s, uint32_t handle, const MockShipDesign* dsn, uint32_t fleet_h,
+                          uint32_t sys_h, int64_t x, int64_t range_val, uint32_t tag) {
+        const uintptr_t* p_sv = g_mock_ship_vtbl;
+        const uintptr_t* p_tv = g_mock_ship_tgt_vtbl;
+        const uintptr_t* p_cv = g_mock_ship_comp_vtbl;
+        std::memcpy(s.raw + 0x00u, &p_sv, sizeof(void*));
+        std::memcpy(s.raw + 0x18u, &handle, sizeof(uint32_t));
+        poison_ship_neighbors(s, 0xDEAD1400u ^ tag, 0xCAFE1C00u ^ tag);
+        std::memcpy(s.raw + 0x20u, &p_tv, sizeof(void*));
+        int32_t t0 = 0, neg1 = -1, t3 = 3;
+        uint32_t u_neg1 = 0xFFFFFFFFu;
+        std::memcpy(s.raw + 0x28u, &t0, sizeof(int32_t));
+        std::memcpy(s.raw + 0x518u, &p_cv, sizeof(void*));
+        std::memcpy(s.raw + 0x1078u, &neg1, sizeof(int32_t));
+        std::memcpy(s.raw + 0xF00u, &t3, sizeof(int32_t));
+        std::memcpy(s.raw + 0xF04u, &u_neg1, sizeof(uint32_t));
+        int64_t v628 = 10000000LL, v8a8 = 100000LL, max_h = 10000000LL, cur_h = 9000000LL, shld = 5000000LL;
+        std::memcpy(s.raw + 0x628u, &v628, sizeof(int64_t));
+        std::memcpy(s.raw + 0x8A8u, &v8a8, sizeof(int64_t));
+        std::memcpy(s.raw + 0xA58u, &fleet_h, sizeof(uint32_t));
+        std::memcpy(s.raw + 0xFB8u, &max_h, sizeof(int64_t));
+        std::memcpy(s.raw + 0xB00u, &cur_h, sizeof(int64_t));
+        std::memcpy(s.raw + 0x5E8u, &shld, sizeof(int64_t));
+        s.design = dsn;
+        s.valid_20 = true;
+        s.alive = true;
+        s.exists = true;
+        s.weapon_range = range_val;
+        s.coord.x = x;
+        s.coord.y = 0;
+        s.coord.gal_obj_handle = sys_h;
+    };
+
+    setup_ship(world->null_ship, 0xFFFFFFFFu, &dsn_mode0, 0xFFFFFFFFu, 0xFFFFFFFFu, 0LL, 0LL, 0xFFu);
+    world->null_ship.valid_20 = false;
+    world->null_ship.alive    = false;
+    world->null_ship.exists   = false;
+    int32_t null_t3 = 3;
+    std::memcpy(world->null_ship.raw + 0x28u, &null_t3, sizeof(int32_t));
+
+    const uintptr_t* p_fv = g_mock_fleet_coord_vtbl;
+    std::memcpy(world->null_fleet.raw + 0x38u, &p_fv, sizeof(void*));
+    uint32_t u_ff = 0xFFFFFFFFu;
+    std::memcpy(world->null_fleet.raw + 0x30u, &u_ff, sizeof(uint32_t));
+    poison_fleet_neighbors(world->null_fleet, 0xBEEF2CFFu, 0xF00D34FFu);
+    world->null_country.init(0xFFFFFFFFu, 0u);
+    world->null_galobj.init(0xFFFFFFFFu);
+
+    constexpr uint32_t kSysH = 0x01000010u;
+    world->galobj_pool.init(64u);
+    MockGalObj sys{};
+    sys.init(kSysH);
+    world->galobj_pool.set(0x10u, sys.raw);
+
+    world->country_pool.init(16u);
+    MockCountry c0{}, c1{};
+    c0.init(0x02000001u, 100u);
+    c1.init(0x02000002u, 120u);
+    world->country_pool.set(1u, c0.raw);
+    world->country_pool.set(2u, c1.raw);
+
+    // Find an enemy fleet handle fh_b that collides on exact range_memo bucket with fh_a:
+    // base_idx = ((fh * 0x9E3779B1u) >> 21) & 2047u.
+    const uint32_t fh_a  = 0x83000004u;
+    const uint32_t fh_a2 = 0x83000005u;
+    const size_t bucket_a = static_cast<size_t>((fh_a * 0x9E3779B1u) >> 21) & 2047u;
+    uint32_t fh_b = 0;
+    for (uint32_t gen = 1u; gen <= 250u && fh_b == 0u; ++gen) {
+        for (uint32_t slot = 6u; slot < 60u; ++slot) {
+            const uint32_t cand = (gen << 24) | slot;
+            if (((static_cast<size_t>((cand * 0x9E3779B1u) >> 21)) & 2047u) == bucket_a) {
+                fh_b = cand;
+                break;
+            }
+        }
+    }
+    check_cond(fh_b != 0u && (((fh_b * 0x9E3779B1u) >> 21) & 2047u) == bucket_a,
+               "3G-055: constructed exact avg-range memo bucket collision pair (fh_a vs fh_b)");
+
+    world->fleet_pool.init(64u);
+    world->ship_pool.init(128u);
+
+    auto setup_fleet = [&](MockFleet& fl, uint32_t fh, uint32_t owner_h, int64_t fx, uint32_t tag) {
+        std::memcpy(fl.raw + 0x30u, &fh, sizeof(uint32_t));
+        poison_fleet_neighbors(fl, 0xBEEF2C00u ^ tag, 0xF00D3400u ^ tag);
+        std::memcpy(fl.raw + 0x38u, &p_fv, sizeof(void*));
+        std::memcpy(fl.raw + 0x448u, &owner_h, sizeof(uint32_t));
+        std::memcpy(fl.raw + 0x44Cu, &owner_h, sizeof(uint32_t));
+        std::memcpy(fl.raw + 0x5A8u, &kSysH, sizeof(uint32_t));
+        void* self_p = fl.raw;
+        std::memcpy(fl.raw + 0x798u + 0x78u, &self_p, sizeof(void*));
+        std::memcpy(fl.raw + 0x810u, &self_p, sizeof(void*));
+        fl.coord.x = fx;
+        fl.coord.y = 0;
+        fl.coord.gal_obj_handle = kSysH;
+        world->fleet_pool.set(fh & 0x00FFFFFFu, fl.raw);
+    };
+
+    MockFleet fl_a{}, fl_a2{}, fl_b{};
+    setup_fleet(fl_a,  fh_a,  0x02000001u, 0LL,      0x11u);
+    setup_fleet(fl_a2, fh_a2, 0x02000001u, 10000LL,  0x22u);
+    setup_fleet(fl_b,  fh_b,  0x02000002u, 20000LL,  0x33u);
+
+    // Ships with non-zero high generation tags and +0x14/+0x1c neighbor poison
+    const uint32_t h_atk0 = 0x15000020u; // retarget_mode 0 (10-tick period)
+    const uint32_t h_atk1 = 0x23000021u; // retarget_mode 1 (50-tick period)
+    const uint32_t h_a2s0 = 0x31000022u;
+    const uint32_t h_e0   = 0x94000030u;
+    const uint32_t h_e1   = 0xA5000031u;
+
+    MockShip s_atk0{}, s_atk1{}, s_a2s0{}, s_e0{}, s_e1{};
+    setup_ship(s_atk0, h_atk0, &dsn_mode0, fh_a,  kSysH, 0LL,     3500000LL, 1u);
+    setup_ship(s_atk1, h_atk1, &dsn_mode1, fh_a,  kSysH, 0LL,     3500000LL, 2u);
+    setup_ship(s_a2s0, h_a2s0, &dsn_mode0, fh_a2, kSysH, 10000LL, 5500000LL, 3u);
+    setup_ship(s_e0,   h_e0,   &dsn_mode0, fh_b,  kSysH, 20000LL, 8500000LL, 4u);
+    setup_ship(s_e1,   h_e1,   &dsn_mode0, fh_b,  kSysH, 20000LL, 8500000LL, 5u);
+
+    world->ship_pool.set(h_atk0 & 0x00FFFFFFu, s_atk0.raw);
+    world->ship_pool.set(h_atk1 & 0x00FFFFFFu, s_atk1.raw);
+    world->ship_pool.set(h_a2s0 & 0x00FFFFFFu, s_a2s0.raw);
+    world->ship_pool.set(h_e0   & 0x00FFFFFFu, s_e0.raw);
+    world->ship_pool.set(h_e1   & 0x00FFFFFFu, s_e1.raw);
+
+    auto bind_fleet_ships_and_enemies = [](MockFleet& fl, uint32_t enemy_fh, uint32_t enemy_ch) {
+        const uint32_t* ps = fl.ship_handles.data();
+        const int32_t   cs = static_cast<int32_t>(fl.ship_handles.size());
+        std::memcpy(fl.raw + 0x320u, &ps, sizeof(void*));
+        std::memcpy(fl.raw + 0x32Cu, &cs, sizeof(int32_t));
+        fl.enemies.clear();
+        MockEnemyEntry ee{};
+        ee.fleet_handle = enemy_fh;
+        ee.country_handle = enemy_ch;
+        fl.enemies.push_back(ee);
+        const MockEnemyEntry* pe = fl.enemies.data();
+        const int32_t ce = 1;
+        std::memcpy(fl.raw + 0x7A8u, &pe, sizeof(void*));
+        std::memcpy(fl.raw + 0x7B4u, &ce, sizeof(int32_t));
+    };
+
+    fl_a.ship_handles  = { h_atk0, h_atk1 };
+    fl_a2.ship_handles = { h_a2s0 };
+    fl_b.ship_handles  = { h_e0, h_e1 };
+    bind_fleet_ships_and_enemies(fl_a,  fh_b, 0x02000002u);
+    bind_fleet_ships_and_enemies(fl_a2, fh_b, 0x02000002u);
+    bind_fleet_ships_and_enemies(fl_b,  fh_a, 0x02000001u);
+
+    sys.fleet_handles = { fh_a, fh_a2, fh_b };
+    sys.bind_fleets();
+
+    world->p_ship_pool_raw    = reinterpret_cast<const uint8_t*>(&world->ship_pool);
+    world->p_fleet_pool_raw   = reinterpret_cast<const uint8_t*>(&world->fleet_pool);
+    world->p_country_pool_raw = reinterpret_cast<const uint8_t*>(&world->country_pool);
+    world->p_galobj_pool_raw  = reinterpret_cast<const uint8_t*>(&world->galobj_pool);
+
+    uint32_t subtick = 1u;
+    int32_t  date_ticks = 99000;
+    uint32_t day_cnt = 100u;
+    std::memcpy(world->game_state + 0x08u, &subtick, sizeof(uint32_t));
+    std::memcpy(world->game_state + 0xC0u, &date_ticks, sizeof(int32_t));
+    std::memcpy(world->game_state + 0xC4u, &day_cnt, sizeof(uint32_t));
+
+    SetEnvironmentVariableW(L"MTS_OPT_S9A_PHASE4", L"1");
+    SetEnvironmentVariableW(L"MTS_S9A_THREADS", L"2");
+    SetEnvironmentVariableW(L"MTS_S9_COMBAT_VERIFY", L"all");
+
+    mts::MtContext ctx{};
+    ctx.exe_base           = reinterpret_cast<uintptr_t>(fake_exe);
+    ctx.physical_cores     = 4u;
+    ctx.logical_processors = 8u;
+
+    const mts::OptModuleResult init_res = mts::s9::init_s9a_phase4_fleet(ctx);
+    check_cond(init_res.installed && init_res.hooks_ok == 6u, "3G: 6/6 Stage 9A detours installed");
+
+    mts::s9::S9aTestMockEnv menv{};
+    menv.p_game_state              = &world->p_game_state;
+    menv.p_ship_pool               = &world->p_ship_pool_raw;
+    menv.p_null_ship               = &world->p_null_ship;
+    menv.p_fleet_pool              = &world->p_fleet_pool_raw;
+    menv.p_null_fleet              = &world->p_null_fleet;
+    menv.p_country_pool            = &world->p_country_pool_raw;
+    menv.p_null_country            = &world->p_null_country;
+    menv.p_galobj_pool             = &world->p_galobj_pool_raw;
+    menv.p_null_galobj             = &world->p_null_galobj;
+    menv.p_null_target_iface       = &world->p_null_target_iface;
+    menv.p_combat_buff_map         = world->combat_buff_map;
+    menv.p_in_parallel_block       = &world->in_parallel_block;
+    menv.p_attack_all_fleets       = &world->attack_all_fleets;
+    menv.p_rng_count               = &world->rng_count;
+    menv.p_rng_seed                = &world->rng_seed;
+    menv.p_rng_count_mirror        = &world->rng_count_mirror;
+    menv.p_rng_allow_unsync        = &world->rng_allow_unsync;
+    menv.p_rng_stack_log           = &world->rng_stack_log;
+    menv.p_rng_file_log            = &world->rng_file_log;
+    menv.p_rng_check_thread_sync   = &world->rng_chk_sync;
+    menv.p_def_escort_diff_min     = &world->def_escort_diff_min;
+    menv.p_def_escort_atk_min      = &world->def_escort_atk_min;
+    menv.p_def_no_shield_mult      = &world->def_no_shield_mult;
+    menv.p_def_shielded_spec_mult  = &world->def_shielded_spec_mult;
+    menv.p_def_low_hull_mult       = &world->def_low_hull_mult;
+    menv.p_def_dist_factor_floor   = &world->def_dist_factor_floor;
+    menv.p_def_dist_penalty_weight = &world->def_dist_penalty_weight;
+    menv.p_def_size_diff_weight    = &world->def_size_diff_weight;
+    menv.p_def_atk_size_scale      = &world->def_atk_size_scale;
+    menv.p_def_low_hull_thresh     = &world->def_low_hull_thresh;
+    menv.p_def_target_size_weight  = &world->def_target_size_weight;
+    menv.p_def_target_size_cap     = &world->def_target_size_cap;
+    menv.p_def_rng_jitter_weight   = &world->def_rng_jitter_weight;
+    menv.p_def_sticky_target_mult  = &world->def_sticky_target_mult;
+    menv.p_def_history_target_mult = &world->def_history_target_mult;
+    menv.va_vtbl_pdx_array_u32     = 0x24e8370ULL;
+    menv.va_vtbl_target_ref        = 0x2528b70ULL;
+    menv.va_vtbl_coordinate        = 0x2534610ULL;
+    menv.va_vtbl_pdx_array_info64  = 0x2537f10ULL;
+    menv.va_vtbl_pdx_array_attr64  = 0x2537ef0ULL;
+    menv.va_str_targeting_cpp      = "targeting.cpp";
+    menv.fn_operator_new           = reinterpret_cast<void*>(&mock_operator_new);
+    menv.fn_operator_delete        = reinterpret_cast<void*>(&mock_operator_delete);
+    menv.fn_combat_cache_dtor      = reinterpret_cast<void*>(&mock_combat_cache_dtor);
+    menv.fn_resolve_target_iface   = reinterpret_cast<void*>(&mock_resolve_target_iface);
+    menv.fn_ship_get_fleet         = reinterpret_cast<void*>(&mock_ship_get_fleet);
+    menv.fn_get_random_int         = reinterpret_cast<void*>(&mock_get_random_int);
+    mts::s9::configure_s9a_test_mock_env(&menv);
+
+    // 1. 3G-054 (build_sys_fleet_key) + 3G-055 (avg-range memo bucket & generation collision) with +0x2c/+0x34 poison
+    mts::s9::S9aCombatTargetCache cache_a{}, cache_a2{};
+    world->fn_build_cache(&cache_a, fl_a.raw);
+    world->fn_fleet_micro(fl_a.raw + 0x798u, &cache_a);
+    int32_t buff_cnt = 1;
+    std::memcpy(world->combat_buff_map + 0x10u, &buff_cnt, sizeof(int32_t));
+    world->fn_build_cache(&cache_a2, fl_a2.raw);
+    world->fn_fleet_micro(fl_a2.raw + 0x798u, &cache_a2);
+
+    const auto st_proto = mts::s9::get_s9a_phase4_fleet_stats();
+    check_cond(st_proto.target_cache_proto_hits == 1u && st_proto.target_cache_proto_misses == 1u,
+               "3G-054: build_sys_fleet_key clones same-empire prototype despite +0x2c/+0x34 fleet neighbor poison");
+    check_cond(st_proto.avg_range_memo_hits >= 2u && st_proto.verify_mismatches == 0u,
+               "3G-055: colliding avg-range memo bucket (fh_a vs fh_b) probes cleanly without cross-fleet aliasing");
+
+    // Same-slot generation bump on fh_b inside same Phase-4 epoch: must miss stale fh_b memo entry
+    const uint32_t fh_b_gen2 = fh_b ^ 0x40000000u;
+    std::memcpy(fl_b.raw + 0x30u, &fh_b_gen2, sizeof(uint32_t));
+    fl_a.enemies[0].fleet_handle  = fh_b_gen2;
+    fl_a2.enemies[0].fleet_handle = fh_b_gen2;
+    sys.fleet_handles[2]          = fh_b_gen2;
+    s_e0.weapon_range = 9700000LL;
+    s_e1.weapon_range = 9700000LL;
+    const uint64_t misses_before = st_proto.avg_range_memo_misses;
+    world->fn_fleet_micro(fl_a.raw + 0x798u, &cache_a);
+    const auto st_gen = mts::s9::get_s9a_phase4_fleet_stats();
+    check_cond(st_gen.avg_range_memo_misses > misses_before && st_gen.verify_mismatches == 0u,
+               "3G-055: high-byte CFleet generation change avoids stale avg-range memo collision");
+
+    // Restore fh_b so cache_a ship handles & fleet refs remain consistent for target-picking tests
+    std::memcpy(fl_b.raw + 0x30u, &fh_b, sizeof(uint32_t));
+    fl_a.enemies[0].fleet_handle  = fh_b;
+    fl_a2.enemies[0].fleet_handle = fh_b;
+    sys.fleet_handles[2]          = fh_b;
+
+    mts::s9::S9aCombatTargetSlice slice{};
+    slice.idx_begin   = static_cast<const uint32_t*>(cache_a.arr0.data);
+    slice.idx_end     = slice.idx_begin + cache_a.arr0.size;
+    slice.infos_begin = static_cast<const mts::s9::S9aTargetInfo64*>(cache_a.target_infos.data);
+    slice.infos_end   = slice.infos_begin + cache_a.target_infos.size;
+    slice.attrs_begin = static_cast<const mts::s9::S9aTargetAttr64*>(cache_a.target_attrs.data);
+    slice.attrs_end   = slice.attrs_begin + cache_a.target_attrs.size;
+
+    // 2. 3G-053 nullable cur_tgt_ship == nullptr branch (null_ship & null_target_iface absent, no active target)
+    {
+        int32_t t3 = 3;
+        uint32_t u_neg1 = 0xFFFFFFFFu;
+        std::memcpy(s_atk0.raw + 0xF00u, &t3, sizeof(int32_t));
+        std::memcpy(s_atk0.raw + 0xF04u, &u_neg1, sizeof(uint32_t));
+        world->p_null_ship = nullptr;
+        world->p_null_target_iface = nullptr;
+
+        mts::s9::S9aCombatTargetRef null_cur_out{};
+        world->fn_pick_target(nullptr, &null_cur_out, s_atk0.raw, &slice);
+        check_cond(null_cur_out.handle == h_e0 || null_cur_out.handle == h_e1,
+                   "3G-053: nullable cur_tgt_ship == nullptr safely falls back to 0xFFFFFFFFu and picks live enemy");
+
+        world->p_null_ship = &world->null_ship;
+        world->p_null_target_iface = world->null_ship.raw + 0x20u;
+    }
+
+    // 3. 3G-051 & 3G-052: 10-tick (mode 0) and 50-tick (mode 1) retarget boundaries with +0x14/+0x1c poison
+    {
+        int32_t t0 = 0;
+        std::memcpy(s_atk0.raw + 0xF00u, &t0, sizeof(int32_t));
+        std::memcpy(s_atk0.raw + 0xF04u, &h_e1, sizeof(uint32_t));
+        std::memcpy(s_atk1.raw + 0xF00u, &t0, sizeof(int32_t));
+        std::memcpy(s_atk1.raw + 0xF04u, &h_e1, sizeof(uint32_t));
+
+        // h_atk0 = 0x15000020u (352321568 % 10 == 8): day=100, subtick=1 -> %10 == 9 (sticky skip); subtick=2 -> %10 == 0 (sweep)
+        day_cnt = 100u; subtick = 1u;
+        std::memcpy(world->game_state + 0xC4u, &day_cnt, sizeof(uint32_t));
+        std::memcpy(world->game_state + 0x08u, &subtick, sizeof(uint32_t));
+        const auto b0 = mts::s9::get_s9a_phase4_fleet_stats();
+        mts::s9::S9aCombatTargetRef r_skip10{}, r_hit10{};
+        world->fn_pick_target(nullptr, &r_skip10, s_atk0.raw, &slice);
+        const auto b1 = mts::s9::get_s9a_phase4_fleet_stats();
+
+        subtick = 2u;
+        std::memcpy(world->game_state + 0x08u, &subtick, sizeof(uint32_t));
+        world->fn_pick_target(nullptr, &r_hit10, s_atk0.raw, &slice);
+        const auto b2 = mts::s9::get_s9a_phase4_fleet_stats();
+
+        check_cond(r_skip10.handle == h_e1 &&
+                   b1.pick_target_sticky_skips == b0.pick_target_sticky_skips + 1u &&
+                   b2.pick_target_sticky_skips == b1.pick_target_sticky_skips &&
+                   b2.pick_target_serial_sweeps == b1.pick_target_serial_sweeps + 1u,
+                   "3G-051/052: mode-0 10-tick boundary skips at rem=9 and sweeps at rem=0 with full 32-bit handle");
+
+        // h_atk1 = 0x23000021u (587202593 % 50 == 43):
+        // day=101, subtick=7 -> 1017 + 43 = 1060 (%10 == 0, %50 == 10 -> must still sticky-skip!);
+        // day=100, subtick=7 -> 1007 + 43 = 1050 (%50 == 0 -> must sweep!)
+        day_cnt = 101u; subtick = 7u;
+        std::memcpy(world->game_state + 0xC4u, &day_cnt, sizeof(uint32_t));
+        std::memcpy(world->game_state + 0x08u, &subtick, sizeof(uint32_t));
+        mts::s9::S9aCombatTargetRef r_skip50{}, r_hit50{};
+        world->fn_pick_target(nullptr, &r_skip50, s_atk1.raw, &slice);
+        const auto b3 = mts::s9::get_s9a_phase4_fleet_stats();
+
+        day_cnt = 100u; subtick = 7u;
+        std::memcpy(world->game_state + 0xC4u, &day_cnt, sizeof(uint32_t));
+        std::memcpy(world->game_state + 0x08u, &subtick, sizeof(uint32_t));
+        world->fn_pick_target(nullptr, &r_hit50, s_atk1.raw, &slice);
+        const auto b4 = mts::s9::get_s9a_phase4_fleet_stats();
+
+        check_cond(r_skip50.handle == h_e1 &&
+                   b3.pick_target_sticky_skips == b2.pick_target_sticky_skips + 1u &&
+                   b4.pick_target_sticky_skips == b3.pick_target_sticky_skips &&
+                   b4.pick_target_serial_sweeps == b3.pick_target_serial_sweeps + 1u,
+                   "3G-051/052: mode-1 50-tick boundary skips at %50==10 and sweeps at %50==0 with +0x14/+0x1c poison");
+    }
+
+    // 4. 3G-052 self-exclusion + tie-break order + 3G-053 non-null sticky target multiplier
+    {
+        world->def_rng_jitter_weight = 0LL; // deterministic equal-score tie-breaking
+
+        mts::s9::S9aTargetInfo64 custom_infos[3]{};
+        mts::s9::S9aTargetAttr64 custom_attrs[3]{};
+        const uint32_t cand_handles[3] = { h_atk0, h_e0, h_e1 };
+        for (int i = 0; i < 3; ++i) {
+            custom_infos[i].p_ship_size    = sz_corv.raw;
+            custom_infos[i].coord_vtable   = 0x2534610ULL;
+            custom_infos[i].gal_obj_handle = kSysH;
+            custom_infos[i].manhattan_dist = 20000LL;
+            custom_infos[i].ship_handle    = cand_handles[i];
+            custom_attrs[i].attr_mult_30   = 100000LL;
+        }
+
+        // Clear current target -> pure first-index tie-break while self (index 0) is excluded via 3G-052
+        int32_t t3 = 3;
+        uint32_t u_neg1 = 0xFFFFFFFFu;
+        std::memcpy(s_atk0.raw + 0xF00u, &t3, sizeof(int32_t));
+        std::memcpy(s_atk0.raw + 0xF04u, &u_neg1, sizeof(uint32_t));
+
+        const uint32_t order_01[3] = { 0u, 1u, 2u };
+        const uint32_t order_10[3] = { 0u, 2u, 1u };
+        mts::s9::S9aCombatTargetSlice tie_slice{};
+        tie_slice.infos_begin = custom_infos;
+        tie_slice.infos_end   = custom_infos + 3;
+        tie_slice.attrs_begin = custom_attrs;
+        tie_slice.attrs_end   = custom_attrs + 3;
+
+        tie_slice.idx_begin = order_01;
+        tie_slice.idx_end   = order_01 + 3;
+        mts::s9::S9aCombatTargetRef r_01{};
+        world->fn_pick_target(nullptr, &r_01, s_atk0.raw, &tie_slice);
+
+        tie_slice.idx_begin = order_10;
+        tie_slice.idx_end   = order_10 + 3;
+        mts::s9::S9aCombatTargetRef r_10{};
+        world->fn_pick_target(nullptr, &r_10, s_atk0.raw, &tie_slice);
+
+        check_cond(r_01.handle == h_e0 && r_10.handle == h_e1,
+                   "3G-052: self-handle excluded and equal-score candidates strictly preserve first-index tie-break");
+
+        // Now give h_e1 slightly worse attr_mult_30 (90000 vs 100000) in order_01, but set cur_tgt_ship = s_e1
+        // on 10-tick boundary (day=100, subtick=2): 3G-053 sticky 2.5x multiplier makes h_e1 win over h_e0!
+        custom_attrs[2].attr_mult_30 = 90000LL;
+        int32_t t0 = 0;
+        std::memcpy(s_atk0.raw + 0xF00u, &t0, sizeof(int32_t));
+        std::memcpy(s_atk0.raw + 0xF04u, &h_e1, sizeof(uint32_t));
+        day_cnt = 100u; subtick = 2u;
+        std::memcpy(world->game_state + 0xC4u, &day_cnt, sizeof(uint32_t));
+        std::memcpy(world->game_state + 0x08u, &subtick, sizeof(uint32_t));
+
+        tie_slice.idx_begin = order_01;
+        tie_slice.idx_end   = order_01 + 3;
+        mts::s9::S9aCombatTargetRef r_sticky{};
+        world->fn_pick_target(nullptr, &r_sticky, s_atk0.raw, &tie_slice);
+        check_cond(r_sticky.handle == h_e1,
+                   "3G-053: non-null cur_tgt_ship handle read applies sticky multiplier despite +0x14/+0x1c poison");
+    }
+
+    const auto st_final = mts::s9::get_s9a_phase4_fleet_stats();
+    check_cond(st_final.verify_mismatches == 0u,
+               "3G-051..055: 0 shadow-verifier mismatches across all neighbor-poisoned ShipConstView/FleetConstView scenarios");
+
+    mock_combat_cache_dtor(&cache_a2);
+    mock_combat_cache_dtor(&cache_a);
+    mts::s9::configure_s9a_test_mock_env(nullptr);
+    mts::s9::shutdown_s9a_phase4_fleet(false);
+    mts::mts_uninstall_all_detours();
+    VirtualFree(fake_exe, 0, MEM_RELEASE);
+    g_world = nullptr;
+
+    SetEnvironmentVariableW(L"MTS_OPT_S9A_PHASE4", nullptr);
+    SetEnvironmentVariableW(L"MTS_S9A_THREADS", nullptr);
+    SetEnvironmentVariableW(L"MTS_S9_COMBAT_VERIFY", nullptr);
+}
+
 } // namespace
 
 int main() {
@@ -1872,6 +2342,7 @@ int main() {
     run_test_pe64_signatures_and_pic_parity();
     run_test_pure_kernels_and_disabled_contract();
     run_test_live_detours_parallel_battle_and_verify();
+    run_test_sdk_ship_fleet_handle_views();
 
     std::printf("\n=== Summary: %d passed, %d failed ===\n", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;

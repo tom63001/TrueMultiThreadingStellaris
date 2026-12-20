@@ -12,8 +12,13 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <type_traits>
+#include <utility>
 #include <vector>
 #include <windows.h>
+
+#include "mts_sdk/ship_view.h"
+#include "win64_v462_9281/layouts.g.h"
 
 namespace {
 
@@ -1621,6 +1626,374 @@ void test_env_gate_and_live_x64_detour() {
     g_env = nullptr;
 }
 
+// ============================================================================
+// Test 4: Phase 3G ShipConstView::handle() Migration (`3G-056..059`)
+// ============================================================================
+
+const uint8_t* g_p3g_spy_r14            = nullptr;
+uint32_t       g_p3g_spy_seen_handle    = 0u;
+uint32_t       g_p3g_spy_seen_trail_3c  = 0u;
+
+void* __fastcall p3g_fill_target_attr_spy(
+    void* out_attr, const void* ship_void, uint16_t flags, int32_t vs_mod_id)
+{
+    if (g_p3g_spy_r14 != nullptr) {
+        g_p3g_spy_seen_handle   = *reinterpret_cast<const uint32_t*>(g_p3g_spy_r14 + 0x38u);
+        g_p3g_spy_seen_trail_3c = *reinterpret_cast<const uint32_t*>(g_p3g_spy_r14 + 0x3cu);
+    }
+    return mock_fill_target_attr(out_attr, ship_void, flags, vs_mod_id);
+}
+
+void test_phase3g_ship_const_view_handle() {
+    std::printf("[Test 4] Phase 3G ShipConstView::handle() neighbor poison, wpn-ref fallback, sticky & cache write...\n");
+
+    using Layout = ::mts::sdk::gen::win64_v462_9281::CShipLayout;
+    using View   = ::mts::sdk::ShipConstView<Layout>;
+
+    static_assert(std::is_same_v<decltype(std::declval<const View&>().handle()),
+                                 ::mts::sdk::PdxRef<::mts::sdk::CShip>>,
+                  "ShipConstView::handle() must return PdxRef<CShip>");
+    static_assert(Layout::kHandleCanRead && !Layout::kHandleCanWrite,
+                  "CShipLayout.handle must be read-only");
+    static_assert(Layout::kHandleOffset.bytes() == 0x18u && Layout::kHandleSize == 4u,
+                  "CShipLayout.handle must be 4B at +0x18");
+
+    CHECK_TRUE(Layout::kHandleCanRead && !Layout::kHandleCanWrite &&
+               Layout::kHandleOffset.bytes() == 0x18u &&
+               View::from_raw(nullptr).is_null(),
+               "Phase 3G ShipConstView<CShipLayout> read-only PdxRef<CShip> traits at +0x18");
+
+    constexpr uint32_t kPoisonLo = 0xDEADBEEFu; // +0x14 (immediately before +0x18)
+    constexpr uint32_t kPoisonHi = 0xCAFEBABEu; // +0x1c (immediately after +0x18)
+    auto poison_neighbors = [&](MockShip& s) noexcept {
+        *reinterpret_cast<uint32_t*>(s.raw + 0x14u) = kPoisonLo;
+        *reinterpret_cast<uint32_t*>(s.raw + 0x1cu) = kPoisonHi;
+    };
+    auto neighbors_intact = [&](const MockShip& s) noexcept -> bool {
+        return *reinterpret_cast<const uint32_t*>(s.raw + 0x14u) == kPoisonLo &&
+               *reinterpret_cast<const uint32_t*>(s.raw + 0x1cu) == kPoisonHi;
+    };
+
+    auto env = std::make_unique<GlobalMockEnv>();
+    g_env = env.get();
+    *reinterpret_cast<uintptr_t**>(env->null_tgt_obj)     = g_vtbl_null_tgt;
+    *reinterpret_cast<int32_t*>(env->null_tgt_obj + 0x08) = 3;
+    env->null_size_def.configure(0x0au, true, false);
+
+    init_mock_ship(env->null_ship, 0xFEEDC0DEu, &env->null_size_def, &env->null_fleet);
+    *reinterpret_cast<int64_t*>(env->null_ship.raw + 0xb00u) = 1000LL * 100000LL;
+    *reinterpret_cast<int64_t*>(env->null_ship.raw + 0x5e8u) = 500LL * 100000LL;
+    env->null_ship.ship_alive = false;
+    env->null_ship.tgt_alive  = false;
+    env->null_ship.tgt_valid  = false;
+    poison_neighbors(env->null_ship);
+
+    constexpr uint32_t kAttH     = 0x80000000u; // slot 0, high-bit gen 0x80
+    constexpr uint32_t kRefOwnH  = 0x81000001u; // slot 1, gen 0x81
+    constexpr uint32_t kNearAttH = 0x82000002u; // slot 2, gen 0x82
+    constexpr uint32_t kNearRefH = 0x83000003u; // slot 3, gen 0x83
+    constexpr uint32_t kHighH    = 0x84000004u; // slot 4, gen 0x84
+    constexpr uint32_t kStickyH  = 0x85000005u; // slot 5, gen 0x85
+    constexpr uint32_t kStaleH   = 0x86000006u; // slot 6 (unmapped -> null_ship)
+
+    MockShip att_ship{}, ref_owner_ship{}, cand_near_att{}, cand_near_ref{}, cand_high{}, cand_sticky{};
+    init_mock_ship(att_ship,       kAttH,     &env->null_size_def, &env->null_fleet);
+    init_mock_ship(ref_owner_ship, kRefOwnH,  &env->null_size_def, &env->null_fleet);
+    init_mock_ship(cand_near_att,  kNearAttH, &env->null_size_def, &env->null_fleet);
+    init_mock_ship(cand_near_ref,  kNearRefH, &env->null_size_def, &env->null_fleet);
+    init_mock_ship(cand_high,      kHighH,    &env->null_size_def, &env->null_fleet);
+    init_mock_ship(cand_sticky,    kStickyH,  &env->null_size_def, &env->null_fleet);
+
+    att_ship.coord.x       = 0LL;          att_ship.coord.y       = 0LL;
+    ref_owner_ship.coord.x = 50000000LL;   ref_owner_ship.coord.y = 0LL;
+    cand_near_att.coord.x  = 1000000LL;    cand_near_att.coord.y  = 0LL;
+    cand_near_ref.coord.x  = 51000000LL;   cand_near_ref.coord.y  = 0LL;
+    cand_high.coord.x      = 1200000LL;    cand_high.coord.y      = -300000LL;
+    cand_sticky.coord.x    = 1200000LL;    cand_sticky.coord.y    = -300000LL;
+
+    for (MockShip* sp : {&att_ship, &ref_owner_ship, &cand_near_att, &cand_near_ref, &cand_high, &cand_sticky}) {
+        sp->coord.gal_obj                     = 7;
+        *reinterpret_cast<int64_t*>(sp->raw + 0xb00u) = 1000LL * 100000LL;
+        *reinterpret_cast<int64_t*>(sp->raw + 0x5e8u) = 500LL * 100000LL;
+        sp->attr_shield                       = 500LL * 100000LL;
+        sp->attr_armor                        = 200LL * 100000LL;
+        sp->attr_weight_mult                  = 100000LL;
+        poison_neighbors(*sp);
+    }
+    cand_high.attr_weight_mult = 150000LL; // 1.5x > cand_sticky 1.0x unless sticky 2.0x applies
+
+    CHECK_TRUE(View::from_raw(att_ship.raw).handle().raw() == kAttH &&
+               View::from_raw(env->null_ship.raw).handle().raw() == 0xFEEDC0DEu,
+               "ShipConstView::handle() reads exact 32-bit handle under +0x14/+0x1c poison");
+
+    env->ship_slots.resize(8);
+    env->ship_slots[0].ptr  = att_ship.raw;
+    env->ship_slots[1].ptr  = ref_owner_ship.raw;
+    env->ship_slots[2].ptr  = cand_near_att.raw;
+    env->ship_slots[3].ptr  = cand_near_ref.raw;
+    env->ship_slots[4].ptr  = cand_high.raw;
+    env->ship_slots[5].ptr  = cand_sticky.raw;
+    env->ship_slots[6].ptr  = nullptr; // kStaleH -> null_ship
+    env->ship_pool.slots    = env->ship_slots.data();
+    env->ship_pool.capacity = 8;
+
+    configure_harness_from_env(0u);
+
+    // 1. 3G-059 (`populate_target_cache_entry_fast`): 4B write width at r14+0x38, timing & neighbor preservation
+    {
+        mts::s9::S9bTestHarnessConfig spy_cfg{};
+        configure_harness_from_env(0u);
+        // Rebind fn_fill_target_attr to spy so we verify r14+0x38 is written BEFORE fn_fill_target_attr runs
+        spy_cfg.game_state             = env->game_state;
+        spy_cfg.ship_pool              = reinterpret_cast<const uint8_t*>(&env->ship_pool);
+        spy_cfg.null_ship              = &env->null_ship;
+        spy_cfg.fleet_pool             = reinterpret_cast<const uint8_t*>(&env->fleet_pool);
+        spy_cfg.null_fleet             = &env->null_fleet;
+        spy_cfg.missile_pool           = reinterpret_cast<const uint8_t*>(&env->missile_pool);
+        spy_cfg.null_missile           = &env->null_missile;
+        spy_cfg.strikecraft_pool       = reinterpret_cast<const uint8_t*>(&env->scraft_pool);
+        spy_cfg.null_strikecraft       = &env->null_scraft;
+        spy_cfg.null_target_obj        = env->null_tgt_obj;
+        spy_cfg.p_in_parallel_flag     = &env->in_parallel;
+        spy_cfg.p_rng_counter          = &env->rng_counter;
+        spy_cfg.p_fixed_two_pi         = &env->two_pi;
+        spy_cfg.p_size_factor_cap      = &env->size_cap;
+        spy_cfg.p_no_shield_mult       = &env->no_shld_mult;
+        spy_cfg.p_sticky_mult          = &env->sticky_mult;
+        spy_cfg.p_spread_mult          = &env->spread_mult;
+        spy_cfg.fn_calc_range_sq       = &mock_calc_range_sq;
+        spy_cfg.fn_check_focus_range   = &mock_check_focus_range;
+        spy_cfg.fn_resolve_target_obj  = &mock_resolve_target_obj;
+        spy_cfg.fn_get_wpn_cur_target  = &mock_get_wpn_cur_target;
+        spy_cfg.fn_ship_get_fleet      = &mock_ship_get_fleet;
+        spy_cfg.fn_apply_ship_wpn_mods = &mock_apply_ship_wpn_mods;
+        spy_cfg.fn_fill_target_attr    = &p3g_fill_target_attr_spy;
+        spy_cfg.fn_fixed_atan2         = &mock_fixed_atan2;
+        mts::s9::s9b_configure_test_harness(spy_cfg);
+
+        struct LocalCacheHdr {
+            uint8_t  pad[0x80]{};
+            uint8_t* info_ptr = nullptr;
+            uint64_t pad88[2]{};
+            uint8_t* attr_ptr = nullptr;
+        };
+        struct LocalPopCtx {
+            void*    cache;
+            int64_t* center;
+        };
+
+        alignas(16) uint8_t info_buf[2 * 64]{};
+        alignas(16) uint8_t attr_buf[2 * 64]{};
+        constexpr uint64_t kVtblSentinel  = 0x1122334455667788ULL;
+        constexpr uint16_t kPad2eSentinel = 0xBEEFu;
+        constexpr uint32_t kTrail3cGuard  = 0xA55AC33Cu;
+
+        for (int idx = 0; idx < 2; ++idx) {
+            uint8_t* r14 = info_buf + idx * 64;
+            std::memset(r14, 0xCC, 64u);
+            *reinterpret_cast<uint64_t*>(r14 + 0x08u) = kVtblSentinel;
+            *reinterpret_cast<uint16_t*>(r14 + 0x2eu) = kPad2eSentinel;
+            *reinterpret_cast<uint32_t*>(r14 + 0x38u) = (idx == 0) ? kHighH : kStaleH;
+            *reinterpret_cast<uint32_t*>(r14 + 0x3cu) = kTrail3cGuard;
+            *reinterpret_cast<int32_t*>(attr_buf + idx * 64 + 0x38u)  = 3;
+            *reinterpret_cast<uint16_t*>(attr_buf + idx * 64 + 0x3cu) = 0x0100u;
+        }
+
+        int64_t center_xy[2]{200000LL, 100000LL};
+        LocalCacheHdr chdr{};
+        chdr.info_ptr = info_buf;
+        chdr.attr_ptr = attr_buf;
+        LocalPopCtx pctx{&chdr, center_xy};
+        const void* pp = &pctx;
+
+        const int32_t idx0 = 0;
+        g_p3g_spy_r14 = info_buf;
+        g_p3g_spy_seen_handle = 0u;
+        g_p3g_spy_seen_trail_3c = 0u;
+        mts::s9::s9b_detour_populate_target_cache(&pp, nullptr, &idx0);
+        CHECK_TRUE(g_p3g_spy_seen_handle == kHighH && g_p3g_spy_seen_trail_3c == kTrail3cGuard,
+                   "3G-059 writes r14+0x38 (4B) before fn_fill_target_attr without touching r14+0x3c");
+
+        const int32_t idx1 = 1;
+        g_p3g_spy_r14 = info_buf + 64;
+        g_p3g_spy_seen_handle = 0u;
+        g_p3g_spy_seen_trail_3c = 0u;
+        mts::s9::s9b_detour_populate_target_cache(&pp, nullptr, &idx1);
+        g_p3g_spy_r14 = nullptr;
+
+        // Entry 0 resolved cand_high (1200000, -300000) vs center (200000, 100000) -> |dx|+|dy| = 1000000 + 400000 = 1400000
+        CHECK_TRUE(*reinterpret_cast<const uint64_t*>(info_buf + 0x08u) == kVtblSentinel &&
+                   *reinterpret_cast<const uint16_t*>(info_buf + 0x2eu) == kPad2eSentinel &&
+                   *reinterpret_cast<const int64_t*>(info_buf + 0x30u)  == 1400000LL &&
+                   *reinterpret_cast<const uint32_t*>(info_buf + 0x38u) == kHighH &&
+                   *reinterpret_cast<const uint32_t*>(info_buf + 0x3cu) == kTrail3cGuard,
+                   "3G-059 live ship preserves r14+0x08/+0x2e/+0x30..0x37/+0x3c..0x3f around 4B handle write");
+
+        // Entry 1 resolved null_ship (0, 0) vs center (200000, 100000) -> |dx|+|dy| = 300000, handle overwritten kStaleH -> 0xFEEDC0DEu
+        const uint8_t* r14_1 = info_buf + 64;
+        CHECK_TRUE(*reinterpret_cast<const uint64_t*>(r14_1 + 0x08u) == kVtblSentinel &&
+                   *reinterpret_cast<const uint16_t*>(r14_1 + 0x2eu) == kPad2eSentinel &&
+                   *reinterpret_cast<const int64_t*>(r14_1 + 0x30u)  == 300000LL &&
+                   *reinterpret_cast<const uint32_t*>(r14_1 + 0x38u) == 0xFEEDC0DEu &&
+                   *reinterpret_cast<const uint32_t*>(r14_1 + 0x3cu) == kTrail3cGuard &&
+                   g_p3g_spy_seen_handle == 0xFEEDC0DEu &&
+                   g_p3g_spy_seen_trail_3c == kTrail3cGuard,
+                   "3G-059 overwrites stale r14+0x38 with resolved ship handle (exact 4B width, +0x3c intact)");
+    }
+
+    configure_harness_from_env(0u);
+
+    MockWeaponTemplate wt{};
+    *reinterpret_cast<int64_t*>(wt.raw + 0x11a0u) = 100000LL;
+    *reinterpret_cast<int64_t*>(wt.raw + 0x11a8u) = 50000LL;
+    auto* bs        = reinterpret_cast<mts::s9::S9bModifiedWeaponStats*>(wt.raw + 0x11c0u);
+    bs->min_dmg     = 200LL * 100000LL;
+    bs->delta_dmg   = 0LL;
+    bs->hull_mult   = 100000LL;
+    bs->armor_mult  = 100000LL;
+    bs->shield_mult = 100000LL;
+    wt.min_range    = 0LL;
+    wt.max_range    = 50LL * 100000LL; // 5,000,000 fixed-point units
+    wt.sync_arrays();
+
+    auto fill_cand_entry = [&](uint8_t* inf, uint8_t* att, uint32_t h, int64_t x, int64_t y, int64_t wmult) {
+        std::memset(inf, 0, 64u);
+        std::memset(att, 0, 64u);
+        *reinterpret_cast<const void**>(inf + 0x00u) = &env->null_size_def;
+        *reinterpret_cast<uintptr_t*>(inf + 0x08u)   = 0x14253e610ULL;
+        *reinterpret_cast<int64_t*>(inf + 0x10u)     = x;
+        *reinterpret_cast<int64_t*>(inf + 0x18u)     = y;
+        *reinterpret_cast<int32_t*>(inf + 0x28u)     = 7;
+        *reinterpret_cast<uint32_t*>(inf + 0x38u)    = h;
+        *reinterpret_cast<int64_t*>(att + 0x00u)     = 500LL * 100000LL;
+        *reinterpret_cast<int64_t*>(att + 0x08u)     = 200LL * 100000LL;
+        *reinterpret_cast<int64_t*>(att + 0x10u)     = 100000LL;
+        *reinterpret_cast<int64_t*>(att + 0x30u)     = wmult;
+    };
+
+    // 2. 3G-056 & 3G-057: Weapon ref present vs missing + attacker_ship self-handle exclusion
+    {
+        alignas(16) uint8_t infos[4 * 64]{};
+        alignas(16) uint8_t attrs[4 * 64]{};
+        // Include self-handle kAttH right next to BOTH origins so 3G-057 must reject self in both cases!
+        fill_cand_entry(infos + 0 * 64, attrs + 0 * 64, kAttH,     500000LL,   0LL, 900000LL);
+        fill_cand_entry(infos + 1 * 64, attrs + 1 * 64, kAttH,     50500000LL, 0LL, 900000LL);
+        fill_cand_entry(infos + 2 * 64, attrs + 2 * 64, kNearAttH, 1000000LL,  0LL, 100000LL);
+        fill_cand_entry(infos + 3 * 64, attrs + 3 * 64, kNearRefH, 51000000LL, 0LL, 100000LL);
+        const int32_t idxs[4]{0, 1, 2, 3};
+
+        mts::s9::S9bTargetListView view{idxs, idxs + 4, infos, infos + sizeof(infos), attrs, attrs + sizeof(attrs)};
+        MockWeaponUpdateCtx wctx{};
+        wctx.attacker_ship  = att_ship.raw;
+        wctx.attacker_fleet = env->null_fleet.raw;
+
+        MockWeapon wpn{};
+        init_mock_weapon(wpn, &wt, kRefOwnH); // weapon ship_ref points to ref_owner_ship (x=50M), NOT att_ship (x=0)!
+
+        for (uint8_t par : {uint8_t{1}, uint8_t{0}}) {
+            env->in_parallel = par;
+            *reinterpret_cast<uint32_t*>(env->game_state + 0x08u) = 700u + par;
+            mts::s9::S9bCombatTarget out{};
+            mts::s9::s9b_detour_select_weapon_target(nullptr, &out, wpn.raw, &wctx, &view);
+            CHECK_TRUE(out.type == 0 && out.handle == kNearRefH,
+                       "3G-056/057 weapon ship_ref present uses ref handle for origin & attacker_ship handle for self-reject");
+        }
+
+        // Now remove weapon ship_ref (+0x60 = nullptr) -> 3G-056 must fall back to attacker_ship handle (origin x=0)
+        *reinterpret_cast<void**>(wpn.raw + 0x60u) = nullptr;
+        for (uint8_t par : {uint8_t{1}, uint8_t{0}}) {
+            env->in_parallel = par;
+            *reinterpret_cast<uint32_t*>(env->game_state + 0x08u) = 710u + par;
+            mts::s9::S9bCombatTarget out{};
+            mts::s9::s9b_detour_select_weapon_target(nullptr, &out, wpn.raw, &wctx, &view);
+            CHECK_TRUE(out.type == 0 && out.handle == kNearAttH,
+                       "3G-056/057 weapon ship_ref missing falls back to ShipConstView(attacker_ship) & rejects self");
+        }
+    }
+
+    // 3. 3G-058: Real vs null-ship sticky target (including direct null-ship sentinel exclusion check)
+    {
+        alignas(16) uint8_t infos[3 * 64]{};
+        alignas(16) uint8_t attrs[3 * 64]{};
+        fill_cand_entry(infos + 0 * 64, attrs + 0 * 64, kHighH,   1200000LL, -300000LL, 150000LL);
+        fill_cand_entry(infos + 1 * 64, attrs + 1 * 64, kStickyH, 1200000LL, -300000LL, 100000LL);
+        fill_cand_entry(infos + 2 * 64, attrs + 2 * 64, kStaleH,  1200000LL, -300000LL, 100000LL);
+        const int32_t idxs_live[2]{0, 1};
+        const int32_t idxs_all[3]{0, 1, 2};
+
+        mts::s9::S9bTargetListView view_live{
+            idxs_live, idxs_live + 2, infos, infos + 2 * 64, attrs, attrs + 2 * 64};
+        mts::s9::S9bTargetListView view_all{
+            idxs_all, idxs_all + 3, infos, infos + 3 * 64, attrs, attrs + 3 * 64};
+
+        MockWeaponUpdateCtx wctx{};
+        wctx.attacker_ship  = att_ship.raw;
+        wctx.attacker_fleet = env->null_fleet.raw;
+
+        MockWeapon wpn{};
+        init_mock_weapon(wpn, &wt, kAttH);
+
+        // 3a. Real sticky target (kStickyH): 1.0x * 2.0x sticky = 2.0x > 1.5x (kHighH)
+        *reinterpret_cast<int32_t*>(wpn.raw + 0x18u)  = 0;
+        *reinterpret_cast<uint32_t*>(wpn.raw + 0x1cu) = kStickyH;
+        for (uint8_t par : {uint8_t{1}, uint8_t{0}}) {
+            env->in_parallel = par;
+            *reinterpret_cast<uint32_t*>(env->game_state + 0x08u) = 720u + par;
+            mts::s9::S9bCombatTarget fast_out{}, ref_out{};
+            mts::s9::s9b_detour_select_weapon_target(nullptr, &fast_out, wpn.raw, &wctx, &view_all);
+            vanilla_ref_select_target(nullptr, &ref_out, wpn.raw, &wctx, &view_all);
+            CHECK_TRUE(fast_out.type == 0 && fast_out.handle == kStickyH &&
+                       ref_out.type == fast_out.type && ref_out.handle == fast_out.handle,
+                       "3G-058 real sticky ship handle read via ShipConstView boosts sticky target");
+        }
+
+        // 3b. Dead/null-ship sticky handle (kStaleH -> null_ship with tgt_valid=false): kHighH wins
+        *reinterpret_cast<uint32_t*>(wpn.raw + 0x1cu) = kStaleH;
+        for (uint8_t par : {uint8_t{1}, uint8_t{0}}) {
+            env->in_parallel = par;
+            *reinterpret_cast<uint32_t*>(env->game_state + 0x08u) = 730u + par;
+            mts::s9::S9bCombatTarget fast_out{}, ref_out{};
+            mts::s9::s9b_detour_select_weapon_target(nullptr, &fast_out, wpn.raw, &wctx, &view_all);
+            vanilla_ref_select_target(nullptr, &ref_out, wpn.raw, &wctx, &view_all);
+            CHECK_TRUE(fast_out.type == 0 && fast_out.handle == kHighH &&
+                       ref_out.type == fast_out.type && ref_out.handle == fast_out.handle,
+                       "3G-058 inactive null-ship sticky target does not grant sticky bonus");
+        }
+
+        // 3c. Direct null-ship sentinel exclusion at 3G-058: cur_target_obj == null_ship+0x20 with
+        //     tgt_valid/tgt_alive=true and null_ship+0x18 poisoned with kHighH!
+        *reinterpret_cast<uint32_t*>(env->null_ship.raw + 0x18u) = kHighH;
+        env->null_ship.tgt_valid = true;
+        env->null_ship.tgt_alive = true;
+        env->in_parallel = 1u;
+        *reinterpret_cast<uint32_t*>(env->game_state + 0x08u) = 740u;
+        mts::s9::S9bCombatTarget live_fast{}, live_ref{}, all_fast{}, all_ref{};
+        mts::s9::s9b_detour_select_weapon_target(nullptr, &live_fast, wpn.raw, &wctx, &view_live);
+        vanilla_ref_select_target(nullptr, &live_ref, wpn.raw, &wctx, &view_live);
+        *reinterpret_cast<uint32_t*>(env->game_state + 0x08u) = 741u;
+        mts::s9::s9b_detour_select_weapon_target(nullptr, &all_fast, wpn.raw, &wctx, &view_all);
+        vanilla_ref_select_target(nullptr, &all_ref, wpn.raw, &wctx, &view_all);
+        CHECK_TRUE(live_fast.handle == kHighH && live_fast.handle == live_ref.handle &&
+                   all_fast.handle == kStaleH && all_fast.handle == all_ref.handle,
+                   "3G-058 null-ship sentinel exclusion skips null_ship handle read & matches vanilla");
+        env->null_ship.tgt_valid = false;
+        env->null_ship.tgt_alive = false;
+        *reinterpret_cast<uint32_t*>(env->null_ship.raw + 0x18u) = 0xFEEDC0DEu;
+    }
+
+    CHECK_TRUE(neighbors_intact(env->null_ship) &&
+               neighbors_intact(att_ship) &&
+               neighbors_intact(ref_owner_ship) &&
+               neighbors_intact(cand_near_att) &&
+               neighbors_intact(cand_near_ref) &&
+               neighbors_intact(cand_high) &&
+               neighbors_intact(cand_sticky),
+               "All +0x14/+0x1c neighbor poison dwords preserved untouched across 3G-056..059");
+
+    mts::s9::s9b_reset_test_harness();
+    g_env = nullptr;
+}
+
 } // namespace
 
 int main() {
@@ -1633,6 +2006,8 @@ int main() {
     test_10k_battle_parity_and_serial_mutation();
     std::fflush(stdout);
     test_env_gate_and_live_x64_detour();
+    std::fflush(stdout);
+    test_phase3g_ship_const_view_handle();
     std::fflush(stdout);
 
     std::printf("=== Summary: %d passed, %d failed ===\n", g_tests_passed, g_tests_failed);

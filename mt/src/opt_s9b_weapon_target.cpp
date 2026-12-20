@@ -11,9 +11,14 @@
 #include <new>
 #include <xmmintrin.h>
 
+#include "mts_sdk/ship_view.h"
+#include "win64_v462_9281/layouts.g.h"
+
 namespace mts::s9 {
 
 namespace {
+
+using V462ShipConstView = ::mts::sdk::ShipConstView<::mts::sdk::gen::win64_v462_9281::CShipLayout>;
 
 // ============================================================================
 // Audited 12-Byte Machine-Code Signatures (Stellaris v4.6.2, 0x6b12a621)
@@ -1489,7 +1494,7 @@ S9bCombatTarget eval_select_weapon_target_fast(
     const auto* const ship_ref = *reinterpret_cast<const uint8_t* const*>(weapon + s9b_rva::kWeaponShipRefOff);
     const uint32_t wpn_ship_handle = ship_ref
         ? *reinterpret_cast<const uint32_t*>(ship_ref + 0x80u)
-        : *reinterpret_cast<const uint32_t*>(attacker_ship + s9b_rva::kShipHandleOff);
+        : V462ShipConstView::from_raw(attacker_ship).handle().raw();
 
     const int64_t firing_arc = *reinterpret_cast<const int64_t*>(tmpl + s9b_rva::kTmplFiringArcOff);
     const bool    has_arc    = (weapon[s9b_rva::kWeaponHasArcOff] != 0u) && (firing_arc > 0);
@@ -1598,7 +1603,7 @@ S9bCombatTarget eval_select_weapon_target_fast(
     const int64_t  att_x             = inv->att_x;
     const int64_t  att_y             = inv->att_y;
     const int64_t  att_heading       = inv->att_heading;
-    const uint32_t attacker_handle   = *reinterpret_cast<const uint32_t*>(attacker_ship + s9b_rva::kShipHandleOff);
+    const uint32_t attacker_handle   = V462ShipConstView::from_raw(attacker_ship).handle().raw();
     const int64_t  base_accuracy     = *reinterpret_cast<const int64_t*>(tmpl + s9b_rva::kTmplAccuracyOff);
     const int64_t  base_tracking     = *reinterpret_cast<const int64_t*>(tmpl + s9b_rva::kTmplTrackingOff);
     const int32_t  size_weights_cnt  = *reinterpret_cast<const int32_t*>(tmpl + s9b_rva::kTmplSizeWeightsSizeOff);
@@ -1624,8 +1629,7 @@ S9bCombatTarget eval_select_weapon_target_fast(
             const uint8_t* const sticky_ship_expect = cur_obj_bytes - s9b_rva::kShipTargetableOff;
             sticky_is_null_ship = (sticky_ship_expect == null_ship);
             if (!sticky_is_null_ship) {
-                sticky_handle_fast = *reinterpret_cast<const uint32_t*>(
-                    sticky_ship_expect + s9b_rva::kShipHandleOff);
+                sticky_handle_fast = V462ShipConstView::from_raw(sticky_ship_expect).handle().raw();
             }
         }
     }
@@ -2051,7 +2055,7 @@ void populate_target_cache_entry_fast(
     r14[0x2cu]                                   = coord[0x24u];
     r14[0x2du]                                   = coord[0x25u];
     *reinterpret_cast<int64_t*>(r14 + 0x30u)     = static_cast<int64_t>(static_cast<uint64_t>(dy) + static_cast<uint64_t>(dx));
-    *reinterpret_cast<uint32_t*>(r14 + 0x38u)    = *reinterpret_cast<const uint32_t*>(ship + s9b_rva::kShipHandleOff);
+    *reinterpret_cast<uint32_t*>(r14 + 0x38u)    = V462ShipConstView::from_raw(ship).handle().raw();
 
     if (g_s9b.fn_fill_target_attr) {
         alignas(16) uint8_t tmp_attr[64]{};

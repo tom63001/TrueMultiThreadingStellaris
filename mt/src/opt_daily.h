@@ -119,7 +119,6 @@ inline constexpr uint32_t kScopeVecVtable           = 0x025294c8u;
 inline constexpr uint32_t kScopeMapVtable           = 0x025294a8u;
 
 // Verified struct field offsets
-inline constexpr size_t   kGalObjHandleOff          = 0x08u;
 inline constexpr size_t   kGalObjSectorOff          = 0x644u;
 inline constexpr size_t   kGalObjHyperlanesDataOff  = 0x650u;
 inline constexpr size_t   kGalObjHyperlanesCountOff = 0x65cu;
@@ -132,7 +131,6 @@ inline constexpr size_t   kHyperlaneTargetOff       = 0x08u;
 
 inline constexpr size_t   kShipCurHullOff           = 0xb00u;
 inline constexpr size_t   kShipFleetHandleOff       = 0xa58u;
-inline constexpr size_t   kShipHandleOff            = 0x18u;
 inline constexpr size_t   kShipMaxHullOff           = 0xfb8u;
 inline constexpr size_t   kShipHullRegenOff         = 0x1028u;
 inline constexpr size_t   kShipDirtyFlagOff         = 0x132au;

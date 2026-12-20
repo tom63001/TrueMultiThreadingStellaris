@@ -21,7 +21,9 @@
 #include <vector>
 #include <windows.h>
 
+#include "mts_sdk/fleet_view.h"
 #include "mts_sdk/ref_database_view.h"
+#include "mts_sdk/ship_view.h"
 #include "win64_v462_9281/layouts.g.h"
 
 namespace mts::s9 {
@@ -760,6 +762,9 @@ using V462FleetRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
 using V462GalObjRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
     V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CGalacticObjectLayout>;
 
+using V462ShipConstView  = ::mts::sdk::ShipConstView<::mts::sdk::gen::win64_v462_9281::CShipLayout>;
+using V462FleetConstView = ::mts::sdk::FleetConstView<::mts::sdk::gen::win64_v462_9281::CFleetLayout>;
+
 __forceinline uint8_t* resolve_ship(uint32_t handle) noexcept {
     void* const fallback = g_s9a.p_null_ship ? *g_s9a.p_null_ship : nullptr;
     const uint8_t* const pool = g_s9a.p_ship_pool ? *g_s9a.p_ship_pool : nullptr;
@@ -1345,7 +1350,7 @@ S9aCombatTargetRef* eval_pick_ship_primary_target_fast(
                 const uint8_t* const gs = *g_s9a.p_game_state;
                 const uint32_t day_cnt  = *reinterpret_cast<const uint32_t*>(gs + s9a_rva::kGameStateDayCounterOff);
                 const uint32_t subtick  = *reinterpret_cast<const uint32_t*>(gs + s9a_rva::kGameStateSubtickOff);
-                const uint32_t atk_h    = *reinterpret_cast<const uint32_t*>(attacker + s9a_rva::kShipHandleOff);
+                const uint32_t atk_h    = V462ShipConstView::from_raw(attacker).handle().raw();
                 const uint32_t period   = (retarget_mode == 1) ? 50u : 10u;
                 const uint32_t tick_val = day_cnt * 10u + subtick + atk_h;
                 if ((tick_val % period) != 0u) {
@@ -1372,7 +1377,7 @@ S9aCombatTargetRef* eval_pick_ship_primary_target_fast(
     const size_t count = static_cast<size_t>(slice->idx_end - slice->idx_begin);
     prepare_dense_slice(sc, tls, slice, count);
 
-    const uint32_t atk_handle   = *reinterpret_cast<const uint32_t*>(attacker + s9a_rva::kShipHandleOff);
+    const uint32_t atk_handle   = V462ShipConstView::from_raw(attacker).handle().raw();
     const int64_t  atk_raw_8a8  = *reinterpret_cast<const int64_t*>(attacker + s9a_rva::kShipAttackerSize8A8Off);
     const int64_t  atk_val      = s9a_fixed_mul_exact(atk_raw_8a8, *g_s9a.p_def_atk_size_scale);
     const uint8_t* atk_size_def = resolve_ship_size_def(attacker);
@@ -1427,7 +1432,7 @@ S9aCombatTargetRef* eval_pick_ship_primary_target_fast(
     const int64_t  c_e10_hist    = *g_s9a.p_def_history_target_mult;
     const bool     apply_sticky  = has_valid_cur_target && (retarget_mode == 0);
     const uint32_t cur_tgt_h     = cur_tgt_ship
-        ? *reinterpret_cast<const uint32_t*>(cur_tgt_ship + s9a_rva::kShipHandleOff)
+        ? V462ShipConstView::from_raw(cur_tgt_ship).handle().raw()
         : 0xFFFFFFFFu;
 
     int64_t  best_score  = -s9a_rva::kFixedPointScale; // 0xfffffffffffe7960 (-1.0)
@@ -1667,7 +1672,7 @@ void build_sys_fleet_key(
                 if (dcnt > 0 && dcnt >= rem) continue;
             }
 
-            const uint32_t fh = *reinterpret_cast<const uint32_t*>(f + s9a_rva::kFleetHandleOff);
+            const uint32_t fh = V462FleetConstView::from_raw(f).handle().raw();
             S9aActiveFleetSnap snap{};
             snap.fleet_handle = fh;
             snap.owner_handle = *reinterpret_cast<const uint32_t*>(f + s9a_rva::kFleetOwnerHandleOff);
@@ -2255,7 +2260,7 @@ int64_t* __fastcall hk_fleet_get_avg_combat_range(void* comp, int64_t* out_range
         g_s9a.scratch)
     {
         S9aPhase4Scratch* const sc = g_s9a.scratch.get();
-        const uint32_t fh = *reinterpret_cast<const uint32_t*>(fleet + s9a_rva::kFleetHandleOff);
+        const uint32_t fh = V462FleetConstView::from_raw(fleet).handle().raw();
         const void* const ships_ptr = *reinterpret_cast<const void* const*>(fleet + s9a_rva::kFleetShipsDataOff);
         const size_t base_idx = static_cast<size_t>((fh * 0x9E3779B1u) >> 21) & (kRangeMemoCap - 1u);
 

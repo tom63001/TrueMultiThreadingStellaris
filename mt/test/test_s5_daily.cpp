@@ -6,9 +6,13 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <type_traits>
 #include <vector>
 #include <windows.h>
 
+#include "mts_sdk/fleet_view.h"
+#include "mts_sdk/galactic_object_view.h"
+#include "mts_sdk/ship_view.h"
 #include "win64_v462_9281/layouts.g.h"
 
 namespace mts {
@@ -17,7 +21,10 @@ bool run_s5_pacing_fixes_selftest();
 
 namespace {
 
+constexpr size_t kFixtureGalObjHandleOff  = 0x08u;
+constexpr size_t kFixtureShipHandleOff    = 0x18u;
 constexpr size_t kFixtureCountryHandleOff = 0x20u;
+constexpr size_t kFixtureFleetHandleOff   = 0x30u;
 
 int g_pass = 0;
 int g_fail = 0;
@@ -224,9 +231,9 @@ void test_phase2d_sparse_pools_and_pass2_bounds() {
 
     // 1. Sparse CGalacticObject (+0x08), CShip (+0x18), CFleet (+0x30), CCountry (+0x20), CCosmicStorm (+0x20)
     alignas(16) uint8_t null_gal[32]{}, gal_91_v1[32]{}, gal_91_v2[32]{};
-    *reinterpret_cast<uint32_t*>(null_gal  + mts::s5_daily_rva::kGalObjHandleOff) = 0xFFFFFFFFu;
-    *reinterpret_cast<uint32_t*>(gal_91_v1 + mts::s5_daily_rva::kGalObjHandleOff) = 0x0200005Bu;
-    *reinterpret_cast<uint32_t*>(gal_91_v2 + mts::s5_daily_rva::kGalObjHandleOff) = 0x0300005Bu;
+    *reinterpret_cast<uint32_t*>(null_gal  + kFixtureGalObjHandleOff) = 0xFFFFFFFFu;
+    *reinterpret_cast<uint32_t*>(gal_91_v1 + kFixtureGalObjHandleOff) = 0x0200005Bu;
+    *reinterpret_cast<uint32_t*>(gal_91_v2 + kFixtureGalObjHandleOff) = 0x0300005Bu;
 
     SparsePool empty_pool{}, gal_pool{}, ship_pool{}, fleet_pool{}, country_pool{}, storm_pool{};
     empty_pool.init(0u, -1);
@@ -244,9 +251,9 @@ void test_phase2d_sparse_pools_and_pass2_bounds() {
           "s5_daily CGalacticObject slot reuse invalidates stale generation handle");
 
     alignas(16) uint8_t null_ship[64]{}, ship_63_v1[64]{}, ship_63_v2[64]{};
-    *reinterpret_cast<uint32_t*>(null_ship  + mts::s5_daily_rva::kShipHandleOff) = 0xFFFFFFFFu;
-    *reinterpret_cast<uint32_t*>(ship_63_v1 + mts::s5_daily_rva::kShipHandleOff) = 0x0400003Fu;
-    *reinterpret_cast<uint32_t*>(ship_63_v2 + mts::s5_daily_rva::kShipHandleOff) = 0x0500003Fu;
+    *reinterpret_cast<uint32_t*>(null_ship  + kFixtureShipHandleOff) = 0xFFFFFFFFu;
+    *reinterpret_cast<uint32_t*>(ship_63_v1 + kFixtureShipHandleOff) = 0x0400003Fu;
+    *reinterpret_cast<uint32_t*>(ship_63_v2 + kFixtureShipHandleOff) = 0x0500003Fu;
     ship_pool.init(64u, 63);
     ship_pool.put(63u, ship_63_v1);
     check(mts::s5_daily_test_resolve_ship(ship_pool.hdr, null_ship, 0x0400003Fu) == ship_63_v1 &&
@@ -258,8 +265,8 @@ void test_phase2d_sparse_pools_and_pass2_bounds() {
           "s5_daily CShip slot reuse invalidates stale handle");
 
     alignas(16) uint8_t null_fleet[64]{}, fleet_49[64]{};
-    *reinterpret_cast<uint32_t*>(null_fleet + mts::s5_daily_rva::kFleetHandleOff) = 0xFFFFFFFFu;
-    *reinterpret_cast<uint32_t*>(fleet_49   + mts::s5_daily_rva::kFleetHandleOff) = 0x06000031u;
+    *reinterpret_cast<uint32_t*>(null_fleet + kFixtureFleetHandleOff) = 0xFFFFFFFFu;
+    *reinterpret_cast<uint32_t*>(fleet_49   + kFixtureFleetHandleOff) = 0x06000031u;
     fleet_pool.init(64u, 49);
     fleet_pool.put(49u, fleet_49);
     check(mts::s5_daily_test_resolve_fleet(fleet_pool.hdr, null_fleet, 0x06000031u) == fleet_49 &&
@@ -490,8 +497,8 @@ void test_phase3d_country_const_view_s5_daily() {
         alignas(16) uint8_t sys_91[0x40]{}, sys_95[0x40]{};
         *reinterpret_cast<void***>(sys_91) = gal_vt;
         *reinterpret_cast<void***>(sys_95) = gal_vt;
-        *reinterpret_cast<uint32_t*>(sys_91 + mts::s5_daily_rva::kGalObjHandleOff) = 0x0200005Bu;
-        *reinterpret_cast<uint32_t*>(sys_95 + mts::s5_daily_rva::kGalObjHandleOff) = 0x0200005Fu;
+        *reinterpret_cast<uint32_t*>(sys_91 + kFixtureGalObjHandleOff) = 0x0200005Bu;
+        *reinterpret_cast<uint32_t*>(sys_95 + kFixtureGalObjHandleOff) = 0x0200005Fu;
         gal_pool.init(128u, 95);
         gal_pool.put(91u, sys_91);
         gal_pool.put(95u, sys_95);
@@ -499,7 +506,7 @@ void test_phase3d_country_const_view_s5_daily() {
         auto make_fleet = [&](uint32_t fh, uint32_t owner_h, uint32_t sys_h) {
             std::vector<uint8_t> f(0x1400u, 0u);
             *reinterpret_cast<void***>(f.data() + 0x18u) = fleet_vt;
-            *reinterpret_cast<uint32_t*>(f.data() + mts::s5_daily_rva::kFleetHandleOff)        = fh;
+            *reinterpret_cast<uint32_t*>(f.data() + kFixtureFleetHandleOff)                     = fh;
             *reinterpret_cast<int32_t*>(f.data()  + mts::s5_daily_rva::kFleetShipCountOff)     = 4;
             *reinterpret_cast<int32_t*>(f.data()  + mts::s5_daily_rva::kFleetDisabledCountOff) = 0;
             *reinterpret_cast<uint32_t*>(f.data() + mts::s5_daily_rva::kFleetOwnerHandleOff)   = owner_h;
@@ -683,6 +690,390 @@ void test_phase3d_country_const_view_s5_daily() {
     VirtualFree(mock_pe, 0, MEM_RELEASE);
 }
 
+void test_phase3g_entity_handle_views_s5_daily() {
+    using ShipLayout   = ::mts::sdk::gen::win64_v462_9281::CShipLayout;
+    using FleetLayout  = ::mts::sdk::gen::win64_v462_9281::CFleetLayout;
+    using GalObjLayout = ::mts::sdk::gen::win64_v462_9281::CGalacticObjectLayout;
+    using ShipView     = ::mts::sdk::ShipConstView<ShipLayout>;
+    using FleetView    = ::mts::sdk::FleetConstView<FleetLayout>;
+    using GalObjView   = ::mts::sdk::GalacticObjectConstView<GalObjLayout>;
+    using Hdr          = ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseHeaderLayout;
+
+    static_assert(!ShipLayout::kHandleCanWrite && ShipLayout::kHandleOffset.bytes() == 0x18u);
+    static_assert(!FleetLayout::kHandleCanWrite && FleetLayout::kHandleOffset.bytes() == 0x30u);
+    static_assert(!GalObjLayout::kHandleCanWrite && GalObjLayout::kHandleOffset.bytes() == 0x08u);
+    static_assert(std::is_trivially_copyable_v<ShipView> &&
+                  std::is_same_v<decltype(std::declval<ShipView>().handle()), ::mts::sdk::PdxRef<::mts::sdk::CShip>>);
+    static_assert(std::is_trivially_copyable_v<FleetView> &&
+                  std::is_same_v<decltype(std::declval<FleetView>().handle()), ::mts::sdk::PdxRef<::mts::sdk::CFleet>>);
+    static_assert(std::is_trivially_copyable_v<GalObjView> &&
+                  std::is_same_v<decltype(std::declval<GalObjView>().handle()), ::mts::sdk::PdxRef<::mts::sdk::CGalacticObject>>);
+
+    alignas(16) uint8_t raw_box[64]{};
+    std::memset(raw_box, 0xA5, sizeof(raw_box));
+    *reinterpret_cast<uint32_t*>(raw_box + 0x08u) = 0xAB000011u;
+    *reinterpret_cast<uint32_t*>(raw_box + 0x18u) = 0xCD00003Fu;
+    *reinterpret_cast<uint32_t*>(raw_box + 0x30u) = 0xFFFFFFFFu;
+    check(ShipView::from_raw(nullptr).is_null() && FleetView::from_raw(nullptr).is_null() &&
+          GalObjView::from_raw(nullptr).is_null() &&
+          GalObjView::from_raw(raw_box).handle().raw() == 0xAB000011u &&
+          ShipView::from_raw(raw_box).handle().raw()   == 0xCD00003Fu &&
+          FleetView::from_raw(raw_box).handle().raw()  == 0xFFFFFFFFu,
+          "Phase 3G views: read-only traits, null handling, and verbatim 32-bit handle/sentinel round-trip with neighbor poison");
+
+    struct Slot16 { uint64_t meta = 0; void* ptr = nullptr; };
+    struct SparsePool {
+        uint8_t             hdr[0x80]{};
+        std::vector<Slot16> slots;
+        void init(uint32_t cap, int32_t max_id) {
+            std::memset(hdr, 0, sizeof(hdr));
+            slots.assign(cap, Slot16{});
+            *reinterpret_cast<Slot16**>(hdr + Hdr::kSlotsOffset.bytes())     = cap ? slots.data() : nullptr;
+            *reinterpret_cast<uint32_t*>(hdr + Hdr::kCapacityOffset.bytes()) = cap;
+            *reinterpret_cast<int32_t*>(hdr + Hdr::kMaxIdOffset.bytes())     = max_id;
+        }
+        void put(uint32_t idx, void* obj) { slots[idx].ptr = obj; }
+    };
+    struct MockPdxU32Arr { void* vtable = nullptr; uint32_t* data = nullptr; int32_t cap = 0; int32_t size = 0; };
+    struct MockPdxU16Arr { void* vtable = nullptr; uint16_t* data = nullptr; int32_t cap = 0; int32_t size = 0; };
+
+    void* high_vt_page = nullptr;
+    const uintptr_t vt_hints[] = { 0x0000099900990000ULL, 0x00000AAA00AA0000ULL, 0x00000BBB00BB0000ULL };
+    for (uintptr_t h : vt_hints) {
+        high_vt_page = VirtualAlloc(reinterpret_cast<void*>(h), 0x1000u, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+        if (high_vt_page) break;
+    }
+    if (!high_vt_page) {
+        high_vt_page = VirtualAlloc(nullptr, 0x1000u, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    }
+    auto valid_vfn = +[](void*) -> uint8_t { return 1u; };
+    void** high_vt = static_cast<void**>(high_vt_page);
+    if (high_vt) high_vt[1] = reinterpret_cast<void*>(valid_vfn);
+
+    constexpr size_t kMockPeSpan = 0x03500000u;
+    uint8_t* mock_pe = static_cast<uint8_t*>(VirtualAlloc(nullptr, kMockPeSpan, MEM_RESERVE, PAGE_NOACCESS));
+    check(mock_pe != nullptr && high_vt != nullptr, "Phase 3G S5 fixture: reserved mock PE and high-VA vtable");
+    if (!mock_pe || !high_vt) {
+        if (high_vt_page) VirtualFree(high_vt_page, 0, MEM_RELEASE);
+        if (mock_pe) VirtualFree(mock_pe, 0, MEM_RELEASE);
+        return;
+    }
+
+    auto commit_rva = [&](uint32_t rva, DWORD prot = PAGE_READWRITE) -> bool {
+        const uintptr_t page = (reinterpret_cast<uintptr_t>(mock_pe) + rva) & ~uintptr_t{0xFFFu};
+        return VirtualAlloc(reinterpret_cast<void*>(page), 0x2000u, MEM_COMMIT, prot) != nullptr;
+    };
+    const uint32_t data_rvas[] = {
+        mts::s5_daily_rva::kGameStatePtr,       mts::s5_daily_rva::kGameRuleManagerPtr,
+        mts::s5_daily_rva::kGalObjPoolPtr,      mts::s5_daily_rva::kNullGalObjPtr,
+        mts::s5_daily_rva::kCountryPoolPtr,     mts::s5_daily_rva::kNullCountryPtr,
+        mts::s5_daily_rva::kFleetPoolPtr,       mts::s5_daily_rva::kNullFleetPtr,
+        mts::s5_daily_rva::kShipPoolPtr,        mts::s5_daily_rva::kNullShipPtr,
+        mts::s5_daily_rva::kStarbasePoolPtr,    mts::s5_daily_rva::kNullStarbasePtr,
+        mts::s5_daily_rva::kGlobalFowOffFlag,   mts::s5_daily_rva::kGlobalFowModeInt,
+        mts::s5_daily_rva::kGlobalAiObserveFlag,
+        mts::s5_daily_rva::kRoleHullModTable,   mts::s5_daily_rva::kRoleArmorModTable,
+        mts::s5_daily_rva::kRoleShieldModTable,
+    };
+    bool ok_commit = commit_rva(mts::s5_daily_rva::kShipRecalcCalcPowerRet, PAGE_EXECUTE_READWRITE);
+    for (uint32_t r : data_rvas) {
+        if (!commit_rva(r)) ok_commit = false;
+    }
+    check(ok_commit, "Phase 3G S5 fixture: committed mock PE globals and recalc return-address thunk page");
+
+    if (ok_commit) {
+        SparsePool gal_pool{}, fleet_pool{}, ship_pool{}, country_pool{}, starbase_pool{};
+        auto invalid_vfn = +[](void*) -> uint8_t { return 0u; };
+        void* null_gal_vt[2] = { nullptr, reinterpret_cast<void*>(invalid_vfn) };
+        alignas(16) uint8_t null_gal[64]{};
+        *reinterpret_cast<void***>(null_gal)                             = null_gal_vt;
+        *reinterpret_cast<uint32_t*>(null_gal + kFixtureGalObjHandleOff) = 0xFFFFFFFFu;
+        *reinterpret_cast<uint32_t*>(null_gal + 0x0cu)                   = 0xBEEF0C0Cu;
+
+        void* fleet_vt[5] = { nullptr, nullptr, nullptr, nullptr, reinterpret_cast<void*>(valid_vfn) };
+
+        auto make_country = [&](uint32_t ch) {
+            std::vector<uint8_t> c(0x3B00u, 0u);
+            *reinterpret_cast<void***>(c.data() + 0x18u)                       = high_vt;
+            *reinterpret_cast<uint32_t*>(c.data() + kFixtureCountryHandleOff)  = ch;
+            *reinterpret_cast<uint32_t*>(c.data() + 0x24u)                     = 0xBEEF2424u;
+            return c;
+        };
+        std::vector<uint8_t> ctype_strict_vis(0x100u, 0u);
+        *reinterpret_cast<uint32_t*>(ctype_strict_vis.data() + 0x80u) = (1u << 21) | (1u << 9);
+
+        auto viewer_a = make_country(0x02000005u);
+        auto viewer_b = make_country(0x02000006u);
+        auto viewer_c = make_country(0x02000007u);
+        auto owner_foe = make_country(0x03000014u);
+
+        std::vector<uint8_t> vis_a(64u, 0u), vis_b(64u, 0u), vis_c(64u, 0u);
+        vis_a[17] = 3u;
+        vis_c[17] = 3u;
+        uint32_t vis_flts_a[8]{}, new_flts_a[8]{};
+        uint16_t acc_a[64]{}, acc_b[64]{}, acc_c[64]{};
+
+        auto wire_country = [&](std::vector<uint8_t>& c, std::vector<uint8_t>& vb, uint16_t* acc_buf) {
+            *reinterpret_cast<const uint8_t**>(c.data() + mts::s5_daily_rva::kCountryTypePtrOff) = ctype_strict_vis.data();
+            *reinterpret_cast<const uint8_t**>(c.data() + mts::s5_daily_rva::kCountryVisDataOff) = vb.data();
+            *reinterpret_cast<int32_t*>(c.data() + mts::s5_daily_rva::kCountryVisLenOff)         = 64;
+            auto* acc = reinterpret_cast<MockPdxU16Arr*>(c.data() + mts::s5_daily_rva::kCountrySysAccessArrOff);
+            acc->data = acc_buf;
+            acc->cap  = 64;
+        };
+        wire_country(viewer_a, vis_a, acc_a);
+        wire_country(viewer_b, vis_b, acc_b);
+        wire_country(viewer_c, vis_c, acc_c);
+        auto* va_arr = reinterpret_cast<MockPdxU32Arr*>(viewer_a.data() + mts::s5_daily_rva::kCountryVisFleetsOff);
+        va_arr->data = vis_flts_a; va_arr->cap = 8;
+        auto* na_arr = reinterpret_cast<MockPdxU32Arr*>(viewer_a.data() + mts::s5_daily_rva::kCountryNewlyVisFleetsOff);
+        na_arr->data = new_flts_a; na_arr->cap = 8;
+
+        country_pool.init(64u, 20);
+        country_pool.put(5u,  viewer_a.data());
+        country_pool.put(6u,  viewer_b.data());
+        country_pool.put(7u,  viewer_c.data());
+        country_pool.put(20u, owner_foe.data());
+        starbase_pool.init(16u, -1);
+
+        auto make_sys = [&](uint32_t sh, uint32_t owner_h) {
+            std::vector<uint8_t> s(0x1600u, 0u);
+            *reinterpret_cast<void***>(s.data())                              = high_vt; // +0x04 poisoned w/ high-VA bits != handle
+            *reinterpret_cast<uint32_t*>(s.data() + kFixtureGalObjHandleOff)  = sh;
+            *reinterpret_cast<uint32_t*>(s.data() + 0x0cu)                    = 0xBEEF0C0Cu;
+            *reinterpret_cast<uint32_t*>(s.data() + mts::s5_daily_rva::kGalObjOwnerHandleOff)    = owner_h;
+            *reinterpret_cast<uint32_t*>(s.data() + mts::s5_daily_rva::kGalObjStarbaseHandleOff) = 0xFFFFFFFFu;
+            return s;
+        };
+        auto sys_17    = make_sys(0x03000011u, 0x03000014u);
+        auto sys_29    = make_sys(0x0400001Du, 0x03000014u);
+        auto sys_43_v1 = make_sys(0x0500002Bu, 0x03000014u);
+        auto sys_43_v2 = make_sys(0x0600002Bu, 0x03000014u); // regenerated on same slot 43!
+        gal_pool.init(64u, 43);
+        gal_pool.put(17u, sys_17.data());
+        gal_pool.put(29u, sys_29.data());
+        gal_pool.put(43u, sys_43_v1.data());
+
+        // Fleet on slot 42 (0x2A) with neighbor poison at +0x2c and +0x34 + cloaked state for Pass4
+        uint8_t cloak_obj[16]{};
+        *reinterpret_cast<int32_t*>(cloak_obj + 0x08u) = 5;
+        std::vector<uint8_t> flt_42(0x1400u, 0u);
+        *reinterpret_cast<void***>(flt_42.data() + 0x18u)                                          = fleet_vt;
+        *reinterpret_cast<uint32_t*>(flt_42.data() + 0x2cu)                                        = 0xDEAD2C2Cu;
+        *reinterpret_cast<uint32_t*>(flt_42.data() + kFixtureFleetHandleOff)                       = 0x0700002Au;
+        *reinterpret_cast<uint32_t*>(flt_42.data() + 0x34u)                                        = 0xBEEF3434u;
+        *reinterpret_cast<int32_t*>(flt_42.data()  + mts::s5_daily_rva::kFleetShipCountOff)        = 1;
+        *reinterpret_cast<uint32_t*>(flt_42.data() + mts::s5_daily_rva::kFleetOwnerHandleOff)      = 0x03000014u;
+        *reinterpret_cast<uint32_t*>(flt_42.data() + mts::s5_daily_rva::kFleetSysHandleOff)        = 0x03000011u;
+        *reinterpret_cast<uint32_t*>(flt_42.data() + mts::s5_daily_rva::kFleetFlagsOff)            = 0u;
+        *reinterpret_cast<uint8_t**>(flt_42.data() + mts::s5_daily_rva::kFleetCloakPtrOff)         = cloak_obj;
+        fleet_pool.init(64u, 42);
+        fleet_pool.put(42u, flt_42.data());
+
+        const uint32_t sys17_fleets[] = { 0x0600002Au /* stale gen 6 on slot 42 */, 0x0700002Au };
+        *reinterpret_cast<const uint32_t**>(sys_17.data() + mts::s5_daily_rva::kGalObjFleetsDataOff) = sys17_fleets;
+        *reinterpret_cast<int32_t*>(sys_17.data() + mts::s5_daily_rva::kGalObjFleetsCountOff)        = 2;
+
+        std::vector<uint8_t> gs(0x800u, 0u), gal_mgr(0x1100u, 0u);
+        uint8_t dummy_rmgr = 1u;
+        const uint32_t active_systems[] = { 0x02000011u /* stale gen 2 on slot 17 */, 0x03000011u, 0x0400001Du, 0x0500002Bu };
+        const uint32_t active_fleets[]  = { 0x0600002Au /* stale gen 6 on slot 42 */, 0x0700002Au };
+        *reinterpret_cast<uint8_t**>(gs.data() + 0x750u)        = gal_mgr.data();
+        *reinterpret_cast<int32_t*>(gal_mgr.data() + 0x106cu)   = 42;
+        *reinterpret_cast<int32_t*>(gal_mgr.data() + 0x10dcu)   = 63; // dim = 64
+        *reinterpret_cast<const uint32_t**>(gs.data() + 0x380u) = active_systems;
+        *reinterpret_cast<int32_t*>(gs.data() + 0x38cu)         = 4;
+        *reinterpret_cast<const uint32_t**>(gs.data() + 0x2f0u) = active_fleets;
+        *reinterpret_cast<int32_t*>(gs.data() + 0x2fcu)         = 2;
+
+        *reinterpret_cast<void**>(mock_pe + mts::s5_daily_rva::kGameStatePtr)         = gs.data();
+        *reinterpret_cast<void**>(mock_pe + mts::s5_daily_rva::kGameRuleManagerPtr)   = &dummy_rmgr;
+        *reinterpret_cast<void**>(mock_pe + mts::s5_daily_rva::kGalObjPoolPtr)        = gal_pool.hdr;
+        *reinterpret_cast<void**>(mock_pe + mts::s5_daily_rva::kNullGalObjPtr)        = null_gal;
+        *reinterpret_cast<void**>(mock_pe + mts::s5_daily_rva::kCountryPoolPtr)       = country_pool.hdr;
+        *reinterpret_cast<void**>(mock_pe + mts::s5_daily_rva::kNullCountryPtr)       = nullptr;
+        *reinterpret_cast<void**>(mock_pe + mts::s5_daily_rva::kFleetPoolPtr)         = fleet_pool.hdr;
+        *reinterpret_cast<void**>(mock_pe + mts::s5_daily_rva::kNullFleetPtr)         = nullptr;
+        *reinterpret_cast<void**>(mock_pe + mts::s5_daily_rva::kShipPoolPtr)          = ship_pool.hdr;
+        *reinterpret_cast<void**>(mock_pe + mts::s5_daily_rva::kNullShipPtr)          = nullptr;
+        *reinterpret_cast<void**>(mock_pe + mts::s5_daily_rva::kStarbasePoolPtr)      = starbase_pool.hdr;
+        *reinterpret_cast<void**>(mock_pe + mts::s5_daily_rva::kNullStarbasePtr)      = nullptr;
+        *reinterpret_cast<uint8_t*>(mock_pe + mts::s5_daily_rva::kGlobalFowOffFlag)   = 1u;
+        *reinterpret_cast<int32_t*>(mock_pe + mts::s5_daily_rva::kGlobalFowModeInt)   = 0;
+        *reinterpret_cast<uint8_t*>(mock_pe + mts::s5_daily_rva::kGlobalAiObserveFlag)= 0u;
+
+        // 1) 3G-046: build_pass2_snapshot reads CFleet.handle (+0x30) ignoring +0x2c/+0x34 poison & skips stale slot-42 gen
+        mts::S5DailySensorTestEnv s_env{};
+        s_env.exe_base           = reinterpret_cast<uintptr_t>(mock_pe);
+        s_env.fn_sys_blocks      = +[](void*, void*) -> uint8_t { return 0u; };
+        s_env.fn_rel_flags       = +[](void*, uint32_t* out_f, void*) -> uint32_t* { *out_f = 0u; return out_f; };
+        s_env.orig_pass2_dispatch= +[](void* v_arg, void*, void*, void*) {
+            mts::s5_daily_test_invoke_update_visible_fleets(v_arg);
+        };
+        mts::s5_daily_test_configure_sensor_env(&s_env);
+        mts::s5_daily_test_invoke_pass2_dispatch(viewer_a.data(), nullptr, nullptr, nullptr);
+        check(va_arr->size == 1 && va_arr->data[0] == 0x0700002Au,
+              "Phase 3G 3G-046: FleetConstView reads +0x30 with +0x2c/+0x34 poison and skips stale regenerated slot-42 handle");
+        mts::s5_daily_test_configure_sensor_env(nullptr);
+        *reinterpret_cast<uint8_t*>(mock_pe + mts::s5_daily_rva::kGlobalFowOffFlag) = 0u;
+
+        // 2) 3G-043, 3G-044, 3G-045: CShip.handle (+0x18) w/ +0x14/+0x1c poison & same-slot regeneration invalidation
+        static uint8_t s_mod_buf[0x80]{};
+        static uint8_t s_ship_size_buf[0x700]{};
+        static uint8_t s_sz_entry[0x110]{};
+        static uint8_t s_des_tbl[0x40]{};
+        *reinterpret_cast<int64_t*>(s_ship_size_buf + 0x6a8u) = 100000LL;
+        *reinterpret_cast<void**>(s_sz_entry + 0x08u)         = s_ship_size_buf;
+        *reinterpret_cast<uint8_t**>(s_des_tbl + 0x20u)       = s_sz_entry;
+        *reinterpret_cast<int32_t*>(s_des_tbl + 0x2cu)        = 1;
+
+        void* ship_vt20[16]{};
+        ship_vt20[13] = reinterpret_cast<void*>(+[](void*, int64_t* out_ev, void*) -> int64_t* { *out_ev = 25000LL; return out_ev; });
+        ship_vt20[14] = reinterpret_cast<void*>(valid_vfn);
+        void* ship_mvt[20]{};
+        ship_mvt[18] = reinterpret_cast<void*>(+[](void*) -> void* { return s_mod_buf; });
+        void* ship_dvt[4]{};
+        ship_dvt[2] = reinterpret_cast<void*>(+[](void*) -> void* { return s_des_tbl; });
+
+        std::vector<uint8_t> ship_63(0x1400u, 0u);
+        *reinterpret_cast<uint32_t*>(ship_63.data() + 0x14u)                  = 0xDEAD1414u;
+        *reinterpret_cast<uint32_t*>(ship_63.data() + kFixtureShipHandleOff)  = 0x0400003Fu; // slot 63, gen 4
+        *reinterpret_cast<uint32_t*>(ship_63.data() + 0x1cu)                  = 0xBEEF1C1Cu;
+        *reinterpret_cast<void***>(ship_63.data() + 0x20u)                    = ship_vt20;
+        *reinterpret_cast<void***>(ship_63.data() + 0x40u)                    = ship_mvt;
+        *reinterpret_cast<void***>(ship_63.data() + mts::s5_daily_rva::kShipDesignOff) = ship_dvt;
+        *reinterpret_cast<int64_t*>(ship_63.data() + mts::s5_daily_rva::kShipDesignOff + 0x10u)  = 100000000LL;
+        *reinterpret_cast<int64_t*>(ship_63.data() + mts::s5_daily_rva::kShipDesignOff + 0x70u)  = 50000000LL;
+        *reinterpret_cast<int64_t*>(ship_63.data() + mts::s5_daily_rva::kShipDesignOff + 0x130u) = 50000000LL;
+        *reinterpret_cast<uint32_t*>(ship_63.data() + mts::s5_daily_rva::kShipFleetHandleOff)    = 0x0700002Au;
+        *reinterpret_cast<int64_t*>(ship_63.data() + mts::s5_daily_rva::kShipCurHullOff)         = 50000000LL;
+        *reinterpret_cast<int64_t*>(ship_63.data() + mts::s5_daily_rva::kShipMaxHullOff)         = 100000000LL;
+        *reinterpret_cast<int64_t*>(ship_63.data() + mts::s5_daily_rva::kShipHullRegenOff)       = 500000LL;
+        ship_pool.init(64u, 63);
+        ship_pool.put(63u, ship_63.data());
+
+        uint32_t flt_ship_h = 0x0400003Fu;
+        *reinterpret_cast<uint32_t**>(flt_42.data() + mts::s5_daily_rva::kFleetShipDataOff) = &flt_ship_h;
+        *reinterpret_cast<int32_t*>(flt_42.data()   + mts::s5_daily_rva::kFleetShipCountOff)= 1;
+
+        static uint32_t s_recalc_calls     = 0;
+        static uint32_t s_orig_regen_calls = 0;
+        static uint32_t s_last_cloak_sys_h = 0;
+        s_recalc_calls     = 0;
+        s_orig_regen_calls = 0;
+        s_last_cloak_sys_h = 0;
+
+        mts::S5DailyPhase3GTestEnv p3g{};
+        p3g.exe_base              = reinterpret_cast<uintptr_t>(mock_pe);
+        p3g.mod_epoch             = 7u;
+        p3g.in_daily_fleet_par    = true;
+        p3g.orig_ship_daily_regen = +[](void*) { ++s_orig_regen_calls; };
+        p3g.fn_ship_recalc        = +[](void*, uint8_t) { ++s_recalc_calls; };
+        p3g.fn_fleet_home_dist    = +[](void*) -> uint32_t { return 3u; };
+        p3g.fn_ship_calc_dps      = +[](int64_t* out_d, void*, const void*, void*, uint8_t, void*) -> int64_t* {
+            *out_d = 100000LL; return out_d;
+        };
+        p3g.fn_size_power_flag    = +[](const void*) -> uint8_t { return 0u; };
+        p3g.fn_combine_power      = +[](int64_t* out_p, const int64_t* q7, uint8_t) -> int64_t* {
+            *out_p = q7[1] + q7[2] + q7[3] + q7[5]; return out_p;
+        };
+        p3g.fn_reserve_u16        = +[](void*, int32_t) {};
+        p3g.fn_cloak_det          = +[](void*, uint32_t sys_h) -> int32_t { s_last_cloak_sys_h = sys_h; return 10; };
+        p3g.fn_fleet_cloaked_to   = +[](void*, void*) -> uint8_t { return 1u; };
+        p3g.fn_is_hostile         = +[](void*, void*) -> uint8_t { return 1u; };
+        p3g.fn_is_ally            = +[](void*, void*) -> uint8_t { return 0u; };
+        p3g.fn_has_access         = +[](void*, int32_t bit, void*, void*) -> uint8_t { return (bit == 0) ? 1u : 0u; };
+        mts::s5_daily_test_configure_phase3g_env(&p3g);
+
+        // Emit 21B Win64 call stub in mock_pe so `call rax` pushes exact return address `mock_pe + kShipRecalcCalcPowerRet`
+        uint8_t* const stub = mock_pe + mts::s5_daily_rva::kShipRecalcCalcPowerRet - 16u;
+        const uintptr_t target_fn = reinterpret_cast<uintptr_t>(mts::s5_daily_test_get_calc_power_detour());
+        const uint8_t prolog[6] = { 0x48, 0x83, 0xEC, 0x28, 0x48, 0xB8 };
+        const uint8_t epilog[7] = { 0xFF, 0xD0, 0x48, 0x83, 0xC4, 0x28, 0xC3 };
+        std::memcpy(stub, prolog, 6u);
+        std::memcpy(stub + 6u, &target_fn, 8u);
+        std::memcpy(stub + 14u, epilog, 7u);
+        FlushInstructionCache(GetCurrentProcess(), stub, 21u);
+        auto call_calc_power_from_recalc = reinterpret_cast<mts::S5DailyCalcPowerDetourFn>(stub);
+
+        int64_t pow_out = 0;
+        call_calc_power_from_recalc(&pow_out, ship_63.data()); // 3G-044 stamps slot 63 @ gen 4
+        mts::s5_daily_test_invoke_fleet_update_ship_stats(flt_42.data(), 0u, 1u); // 3G-045 dedup skip
+        check(pow_out > 0 && s_recalc_calls == 0u,
+              "Phase 3G 3G-044/045: CalcPower from RecalculateStats stamps ship epoch and UpdateShipStats skips with +0x14/+0x1c poison");
+
+        // Same-slot regeneration on slot 63 (gen 4 -> gen 5) must invalidate stale gen-4 epoch tag
+        *reinterpret_cast<uint32_t*>(ship_63.data() + kFixtureShipHandleOff) = 0x0500003Fu;
+        flt_ship_h = 0x0500003Fu;
+        mts::s5_daily_test_invoke_fleet_update_ship_stats(flt_42.data(), 0u, 1u);
+        check(s_recalc_calls == 1u,
+              "Phase 3G 3G-045: same-slot CShip regeneration (gen 4 -> gen 5) invalidates stale recalc epoch tag");
+
+        // Re-stamp gen 5, confirm skip, then active DailyRegen (3G-043) invalidates slot 63 epoch entry
+        call_calc_power_from_recalc(&pow_out, ship_63.data());
+        mts::s5_daily_test_invoke_fleet_update_ship_stats(flt_42.data(), 0u, 1u);
+        check(s_recalc_calls == 1u, "Phase 3G 3G-044/045: re-stamped gen-5 ship skips duplicate recalc");
+        mts::s5_daily_test_invoke_ship_daily_regen(ship_63.data()); // 3G-043 active regen invalidation
+        mts::s5_daily_test_invoke_fleet_update_ship_stats(flt_42.data(), 0u, 1u);
+        check(s_orig_regen_calls == 1u && s_recalc_calls == 2u,
+              "Phase 3G 3G-043: active DailyRegen invalidates ship recalc epoch ignoring +0x14/+0x1c poison");
+
+        // 3) 3G-047, 3G-048, 3G-049: Pass4 snapshot + only one of the two access tables valid + same-slot regen invalidation
+        *reinterpret_cast<uint32_t*>(flt_42.data() + mts::s5_daily_rva::kFleetFlagsOff) = (1u << 13);
+        int32_t dim = 0;
+        const bool snap4_ok = mts::s5_daily_test_invoke_build_pass4_snapshot(&dim); // 3G-047
+        check(snap4_ok && dim == 64, "Phase 3G 3G-047: build_pass4_snapshot captures active systems with high-VA +0x04/+0x0c poison");
+
+        // Regenerate slot 43 in-place (gen 5 -> gen 6) and poison raw +0x04 = 0xDEAD0404u & +0x0c = 0xBEEF0C0Cu on all systems
+        gal_pool.put(43u, sys_43_v2.data());
+        *reinterpret_cast<uint32_t*>(sys_17.data()    + 0x04u) = 0xDEAD0404u;
+        *reinterpret_cast<uint32_t*>(sys_29.data()    + 0x04u) = 0xDEAD0404u;
+        *reinterpret_cast<uint32_t*>(sys_43_v1.data() + 0x04u) = 0xDEAD0404u;
+        *reinterpret_cast<uint32_t*>(sys_43_v2.data() + 0x04u) = 0xDEAD0404u;
+
+        // Viewer A: ONLY blocked table valid (res_cnt == 0), plus stale regenerated 0x0500002Bu on slot 43
+        const uint32_t blk_only[] = { 0x03000011u, 0x0500002Bu /* stale gen 5 on slot 43 */ };
+        *reinterpret_cast<const uint32_t**>(viewer_a.data() + mts::s5_daily_rva::kCountryBlockedDataOff) = blk_only;
+        *reinterpret_cast<int32_t*>(viewer_a.data() + mts::s5_daily_rva::kCountryBlockedCountOff)        = 2;
+        *reinterpret_cast<int32_t*>(viewer_a.data() + mts::s5_daily_rva::kCountryRestrictCountOff)       = 0;
+        mts::s5_daily_test_invoke_compute_sys_access(viewer_a.data(), dim);
+        check(s_last_cloak_sys_h == 0x03000011u &&
+              (acc_a[17] & 0x000Bu) == 0x0003u && // bit 0 blocked + bit 1 hostile detected, bit 3 restricted CLEAR
+              (acc_a[29] & 0x0009u) == 0x0000u &&
+              (acc_a[43] & 0x0009u) == 0x0000u,
+              "Phase 3G 3G-047/048: only blocked table valid sets bit 0 (not bit 3) and rejects regenerated slot-43 stale handle");
+
+        // Viewer B: ONLY restricted table valid (blk_cnt == 0), plus stale regenerated 0x0500002Bu on slot 43
+        const uint32_t res_only[] = { 0x0400001Du, 0x0500002Bu /* stale gen 5 on slot 43 */ };
+        *reinterpret_cast<int32_t*>(viewer_b.data() + mts::s5_daily_rva::kCountryBlockedCountOff)         = 0;
+        *reinterpret_cast<const uint32_t**>(viewer_b.data() + mts::s5_daily_rva::kCountryRestrictDataOff) = res_only;
+        *reinterpret_cast<int32_t*>(viewer_b.data() + mts::s5_daily_rva::kCountryRestrictCountOff)        = 2;
+        mts::s5_daily_test_invoke_compute_sys_access(viewer_b.data(), dim);
+        check((acc_b[29] & 0x0009u) == 0x0008u && // bit 3 restricted SET, bit 0 blocked CLEAR
+              (acc_b[17] & 0x0009u) == 0x0000u &&
+              (acc_b[43] & 0x0009u) == 0x0000u,
+              "Phase 3G 3G-049: only restricted table valid sets bit 3 (not bit 0) and rejects regenerated slot-43 stale handle");
+
+        // Viewer C: both tables populated, per-system only ONE table valid while the other holds a stale same-slot handle
+        const uint32_t blk_mixed[] = { 0x03000011u /* valid slot 17 */, 0x0100001Du /* stale slot 29 */ };
+        const uint32_t res_mixed[] = { 0x02000011u /* stale slot 17 */, 0x0400001Du /* valid slot 29 */ };
+        *reinterpret_cast<const uint32_t**>(viewer_c.data() + mts::s5_daily_rva::kCountryBlockedDataOff)  = blk_mixed;
+        *reinterpret_cast<int32_t*>(viewer_c.data() + mts::s5_daily_rva::kCountryBlockedCountOff)         = 2;
+        *reinterpret_cast<const uint32_t**>(viewer_c.data() + mts::s5_daily_rva::kCountryRestrictDataOff) = res_mixed;
+        *reinterpret_cast<int32_t*>(viewer_c.data() + mts::s5_daily_rva::kCountryRestrictCountOff)        = 2;
+        mts::s5_daily_test_invoke_compute_sys_access(viewer_c.data(), dim);
+        check((acc_c[17] & 0x0009u) == 0x0001u &&
+              (acc_c[29] & 0x0009u) == 0x0008u &&
+              (acc_c[43] & 0x0009u) == 0x0000u,
+              "Phase 3G 3G-048/049: mixed valid/stale same-slot handles keep blocked and restricted bitmasks strictly independent");
+
+        mts::s5_daily_test_configure_phase3g_env(nullptr);
+    }
+
+    VirtualFree(high_vt_page, 0, MEM_RELEASE);
+    VirtualFree(mock_pe, 0, MEM_RELEASE);
+}
+
 } // namespace
 
 int main() {
@@ -695,6 +1086,7 @@ int main() {
     test_pacing_fixes();
     test_phase2d_sparse_pools_and_pass2_bounds();
     test_phase3d_country_const_view_s5_daily();
+    test_phase3g_entity_handle_views_s5_daily();
 
     std::printf("test_s5_daily: %d passed, %d failed\n", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;

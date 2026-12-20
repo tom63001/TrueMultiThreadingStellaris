@@ -191,7 +191,6 @@ inline constexpr uint32_t kRoleShieldModTable         = 0x02a44d7cu;
 inline constexpr uint32_t kCloakAlliesArrVtable       = 0x025835b0u; // 0x00c015ec+7+0x1981fbd
 
 // Audited struct offsets
-inline constexpr size_t   kGalObjHandleOff            = 0x08u;
 inline constexpr size_t   kGalObjFleetsDataOff        = 0x1268u;
 inline constexpr size_t   kGalObjFleetsCountOff       = 0x1274u;
 inline constexpr size_t   kGalObjStarbaseHandleOff    = 0x12f8u;
@@ -215,7 +214,6 @@ inline constexpr size_t   kCountryNewlyVisFleetsOff   = 0x3788u;
 inline constexpr size_t   kCountryExtraVis1DataOff    = 0x3a68u;
 inline constexpr size_t   kCountryExtraVis1CountOff   = 0x3a74u;
 
-inline constexpr size_t   kFleetHandleOff             = 0x30u;
 inline constexpr size_t   kFleetModDirtyFlagsOff      = 0x2a0u;
 inline constexpr size_t   kFleetPowerOff              = 0x308u;
 inline constexpr size_t   kFleetShipDataOff           = 0x320u;
@@ -231,7 +229,6 @@ inline constexpr size_t   kFleetCloakPtrOff           = 0x12b8u;
 inline constexpr size_t   kFleetDisabledCountOff      = 0x1340u;
 inline constexpr size_t   kFleetMiaCountOff           = 0x134cu;
 
-inline constexpr size_t   kShipHandleOff              = 0x18u;
 inline constexpr size_t   kShipFlagsOff               = 0x510u;
 inline constexpr size_t   kShipDesignOff              = 0x518u;
 inline constexpr size_t   kShipDesignSizeIdxOff       = 0xa44u;
@@ -390,6 +387,33 @@ void  s5_daily_test_invoke_cloak_init_own(void* cloak_det);
 void  s5_daily_test_invoke_cloak_detect_update(void* cloak_det);
 void  s5_daily_test_invoke_pass2_dispatch(void* range_ctx, void* ctx_ptr, void* task_pool, void* r9);
 void  s5_daily_test_invoke_update_visible_fleets(void* country);
+
+struct S5DailyPhase3GTestEnv {
+    uintptr_t exe_base = 0;
+    uint32_t  mod_epoch = 1u;
+    bool      in_daily_fleet_par = false;
+    void      (__fastcall* orig_ship_daily_regen)(void* ship) = nullptr;
+    void      (__fastcall* fn_ship_recalc)(void* ship, uint8_t flag) = nullptr;
+    uint32_t  (__fastcall* fn_fleet_home_dist)(void* fleet) = nullptr;
+    int64_t*  (__fastcall* fn_ship_calc_dps)(int64_t* out, void* design, const void* mod, void* ship, uint8_t f1, void* p0) = nullptr;
+    uint8_t   (__fastcall* fn_size_power_flag)(const void* size_entry) = nullptr;
+    int64_t*  (__fastcall* fn_combine_power)(int64_t* out, const int64_t* q7_arr7, uint8_t flag) = nullptr;
+    void      (__fastcall* fn_reserve_u16)(void* arr_u16, int32_t cap) = nullptr;
+    int32_t   (__fastcall* fn_cloak_det)(void* cloak_det, uint32_t sys_h) = nullptr;
+    uint8_t   (__fastcall* fn_fleet_cloaked_to)(void* fleet, void* country) = nullptr;
+    uint8_t   (__fastcall* fn_is_hostile)(void* country_a, void* country_b) = nullptr;
+    uint8_t   (__fastcall* fn_is_ally)(void* country_a, void* country_b) = nullptr;
+    uint8_t   (__fastcall* fn_has_access)(void* country, int32_t bit_idx, void* owner, void* null_arg) = nullptr;
+};
+
+using S5DailyCalcPowerDetourFn = int64_t* (__fastcall*)(int64_t* out, void* ship);
+
+void                     s5_daily_test_configure_phase3g_env(const S5DailyPhase3GTestEnv* env);
+S5DailyCalcPowerDetourFn s5_daily_test_get_calc_power_detour() noexcept;
+void                     s5_daily_test_invoke_ship_daily_regen(void* ship);
+void                     s5_daily_test_invoke_fleet_update_ship_stats(void* fleet, uint8_t skip_recalc, uint8_t r8b);
+bool                     s5_daily_test_invoke_build_pass4_snapshot(int32_t* out_dim);
+void                     s5_daily_test_invoke_compute_sys_access(void* country, int32_t dim);
 
 // Verify-table & stats accessors
 size_t               get_s5_daily_verify_table(const S5DailyVerifyEntry** out_entries);

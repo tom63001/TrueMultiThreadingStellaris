@@ -137,7 +137,6 @@ inline constexpr size_t   kShipCurHullOff                 = 0xb00u;
 inline constexpr size_t   kCountryHandleOff               = 0x20u;
 
 inline constexpr size_t   kFleetIface18Off                = 0x18u;
-inline constexpr size_t   kFleetHandleOff                 = 0x30u;
 inline constexpr size_t   kFleetCurrentOrderOff           = 0x2c8u;
 inline constexpr size_t   kFleetQueuedOrdersCntOff        = 0x2e4u;
 inline constexpr size_t   kFleetFollowersCntOff           = 0x2fcu;
