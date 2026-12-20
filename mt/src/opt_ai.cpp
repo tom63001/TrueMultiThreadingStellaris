@@ -2601,14 +2601,14 @@ static void __fastcall detour_diplo_parallel_chunk(void* ctx, void* range) {
         *init_flags |= 1u;
     }
 
-    const uint8_t prev = *use_global;
-    if (prev == 0u) {
+    if (*use_global == 0u) {
+        struct ResetOpinionSwitch {
+            uint8_t& flag;
+            ~ResetOpinionSwitch() noexcept { flag = 0u; }
+        } reset{*use_global};
         *use_global = 1u;
-        if (tc) {
-            ++tc->diplo_tls_propagated;
-        }
+        if (tc) ++tc->diplo_tls_propagated;
         g_ai.orig_diplo_chunk(ctx, range);
-        *use_global = prev;
     } else {
         g_ai.orig_diplo_chunk(ctx, range);
     }

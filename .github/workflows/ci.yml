@@ -254,6 +254,8 @@ jobs:
           if ($LASTEXITCODE) { throw "SDK header regression tests failed" }
           python mt/tools/test_sdk_interface_ast.py --clang-extractor $extractorExe
           if ($LASTEXITCODE) { throw "SDK interface AST regression tests failed" }
+          python -B mt/tools/test_phase4_ai_threads.py
+          if ($LASTEXITCODE) { throw "AI thread state regression tests failed" }
           python -B mt/tools/test_compare_hist001.py
           if ($LASTEXITCODE) { throw "HIST-001 dump comparison regression tests failed" }
 

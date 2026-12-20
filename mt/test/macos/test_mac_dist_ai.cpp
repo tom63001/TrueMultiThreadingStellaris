@@ -962,12 +962,23 @@ MacAiAbiDistReturn mock_orig_bypass_always(void* c, void* s, void* d, int32_t) {
 
 std::vector<void*> g_last_dispatched_countries;
 int32_t            g_last_tpt1_max_tasks = -1;
-uint8_t            g_tlv_byte            = 0u;
-uint8_t            g_observed_tlv_in_diplo = 0u;
+thread_local uint8_t g_tlv_byte = 0u;
+thread_local uint8_t g_observed_tlv_in_diplo = 0u;
 uint32_t           g_orig_can_use_calls  = 0u;
 
-void* mock_tlv_thunk(MacTlvDescriptor*) {
-    return &g_tlv_byte;
+struct DiploProbe {
+    MacTlvDescriptor* descriptor = nullptr;
+    unsigned resolutions = 0;
+    unsigned calls = 0;
+    bool missing_address = false;
+    bool nested = false;
+};
+thread_local DiploProbe g_diplo{};
+
+void* mock_tlv_thunk(MacTlvDescriptor* desc) {
+    ++g_diplo.resolutions;
+    g_diplo.descriptor = desc;
+    return g_diplo.missing_address ? nullptr : &g_tlv_byte;
 }
 
 int32_t mock_get_normal_workers() {
@@ -988,8 +999,54 @@ using DetourDiploChunkFn   = void (*)(void*);
 DetourBypassCanUseFn g_detour_can_use = nullptr;
 DetourDiploChunkFn   g_detour_diplo   = nullptr;
 
-void mock_orig_diplo_chunk(void*) {
+void mock_orig_diplo_chunk(void* job) {
+    ++g_diplo.calls;
     g_observed_tlv_in_diplo = g_tlv_byte;
+    CHECK(job == &g_diplo);
+    if (g_diplo.nested && g_diplo.calls == 1u) {
+        CHECK(g_tlv_byte == 1u);
+        g_detour_diplo(job);
+        CHECK(g_tlv_byte == 1u);
+        // Keep this thread's binding alive while another thread resolves the same descriptor.
+        std::thread other([] {
+            g_detour_diplo(&g_diplo);
+            CHECK(g_diplo.resolutions == 1u && g_diplo.calls == 1u);
+            CHECK(g_observed_tlv_in_diplo == 1u && g_tlv_byte == 0u);
+        });
+        other.join();
+        CHECK(g_tlv_byte == 1u);
+    }
+}
+
+void test_diplo_tlv(uint8_t* base) {
+    CHECK(g_detour_diplo != nullptr);
+    if (!g_detour_diplo) return;
+    auto* desc = reinterpret_cast<MacTlvDescriptor*>(base + mac_ai_rva::kTlvOpinionUseGlobalDesc);
+    auto& cache = *reinterpret_cast<void**>(base + mac_ai_rva::kGlobalAiOpinionCache);
+    void* saved_cache = cache;
+    auto invoke = [&](uint8_t before, uint8_t during, unsigned resolutions,
+                      bool missing_address = false, bool nested = false) {
+        g_diplo = {};
+        g_diplo.missing_address = missing_address;
+        g_diplo.nested = nested;
+        g_tlv_byte = before;
+        g_observed_tlv_in_diplo = 0xffu;
+        g_detour_diplo(&g_diplo);
+        CHECK(g_diplo.calls == (nested ? 2u : 1u));
+        CHECK(g_diplo.resolutions == resolutions);
+        CHECK(g_diplo.descriptor == (resolutions ? desc : nullptr));
+        CHECK(g_observed_tlv_in_diplo == during && g_tlv_byte == before);
+    };
+    invoke(0u, 1u, 2u, false, true);
+    invoke(1u, 1u, 1u);
+    invoke(0u, 0u, 1u, true);
+    desc->thunk = nullptr;
+    invoke(0u, 0u, 0u);
+    desc->thunk = &mock_tlv_thunk;
+    cache = nullptr;
+    invoke(0u, 0u, 0u);
+    cache = saved_cache;
+    invoke(0u, 1u, 1u);
 }
 
 void mock_orig_ai_tptn(void** arr_ptr, int32_t begin, int32_t end, int32_t /*mode*/, void* /*prof*/) {
@@ -999,7 +1056,7 @@ void mock_orig_ai_tptn(void** arr_ptr, int32_t begin, int32_t end, int32_t /*mod
         g_last_dispatched_countries.push_back(arr[i]);
     }
     // While inside UpdateAIParallel (in_update_ai > 0), exercise DiploParallelChunk & BypassCanCountryUse!
-    if (g_detour_diplo) g_detour_diplo(nullptr);
+    if (g_detour_diplo) g_detour_diplo(&g_diplo);
     if (g_detour_can_use && end >= 2) {
         const uint8_t r1 = g_detour_can_use(arr[0], arr[1], 1, nullptr);
         const uint8_t r2 = g_detour_can_use(arr[0], arr[1], 1, nullptr); // frozen-epoch cache hit + shadow verify!
@@ -1385,6 +1442,7 @@ void test_end_to_end_live_detours_and_shadow_verifiers() {
     CHECK(ais.bypass_canuse_calls == 2u && ais.bypass_canuse_hits == 1u);
     CHECK(ais.verify_checked > 20u);
     CHECK(ais.verify_mismatches == 0u);
+    mock_engine::test_diplo_tlv(base);
 
     std::printf("  Shadow Verifiers: DistMatrix mismatches=0 (%llu pairs), AI mismatches=0 (%llu live checks, dedup_hits=%llu)!\n",
                 static_cast<unsigned long long>(dms.verify_total_pairs_checked),

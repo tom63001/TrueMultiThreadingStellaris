@@ -162,6 +162,10 @@ void test1_pe_signatures() {
     const mts::AiHookVerifyEntry* entries = nullptr;
     const size_t count = mts::get_ai_verify_table(&entries);
     check_cond(count == 7u && entries != nullptr, "kAiVerifyTable has 7 entries");
+    check_cond(mts::ai_rva::kExeTlsIndex == 0x0334f560u &&
+               mts::ai_rva::kTlsOpinionInitFlag == 0x10620u &&
+               mts::ai_rva::kTlsOpinionUseGlobal == 0x10624u,
+               "9281 PE index variable and opinion fields (not the cache pointer)");
 
     {
         std::ifstream f(exe_path, std::ios::binary);
@@ -173,6 +177,27 @@ void test1_pe_signatures() {
         if (!f.good()) {
             std::printf("  [SKIP] stellaris.exe not found at %s\n", exe_path);
             return;
+        }
+
+        IMAGE_DOS_HEADER dos{};
+        IMAGE_NT_HEADERS64 nt{};
+        f.read(reinterpret_cast<char*>(&dos), sizeof(dos));
+        f.seekg(dos.e_lfanew, std::ios::beg);
+        f.read(reinterpret_cast<char*>(&nt), sizeof(nt));
+        const auto& dir = nt.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_TLS];
+        IMAGE_TLS_DIRECTORY64 tls{};
+        const bool readable = f && dos.e_magic == IMAGE_DOS_SIGNATURE &&
+            nt.Signature == IMAGE_NT_SIGNATURE && nt.FileHeader.Machine == IMAGE_FILE_MACHINE_AMD64 &&
+            nt.FileHeader.TimeDateStamp == 0x6b12a621u && nt.OptionalHeader.SizeOfImage == 0x03a68000u &&
+            nt.OptionalHeader.NumberOfRvaAndSizes > IMAGE_DIRECTORY_ENTRY_TLS &&
+            dir.VirtualAddress && dir.Size >= sizeof(tls) &&
+            read_pe_rva(exe_path, dir.VirtualAddress, reinterpret_cast<uint8_t*>(&tls), sizeof(tls));
+        check_cond(readable, "9281 readable PE TLS directory");
+        if (readable) {
+            check_cond(tls.AddressOfIndex == nt.OptionalHeader.ImageBase + mts::ai_rva::kExeTlsIndex,
+                       "9281 AddressOfIndex points at the declared variable");
+            check_cond(tls.EndAddressOfRawData - tls.StartAddressOfRawData == 0x106b8u &&
+                       tls.SizeOfZeroFill == 0u, "9281 PE TLS block extent");
         }
     }
 

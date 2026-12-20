@@ -45,6 +45,9 @@ constexpr uint32_t    kExpectedV314SizeOfImage = 0x03011000u;
 constexpr uint64_t    kExpectedImageBase       = 0x140000000ULL;
 constexpr uint32_t    kExpectedTlsIndexRva     = 0x02aefd20u;
 constexpr size_t      kExpectedTlsSize         = 504u;
+static_assert(mts::v314::ai_rva::kExeTlsIndex == kExpectedTlsIndexRva);
+static_assert(mts::v314::ai_rva::kTlsOpinionInitFlag == 0x178u);
+static_assert(mts::v314::ai_rva::kTlsOpinionUseGlobal == 0x17cu);
 
 bool is_v314_pe_file(const char* path) {
     if (!path || !path[0]) return false;
@@ -244,10 +247,12 @@ void test_pe64_binary_audit() {
     if (const uint8_t* tp = pe.rva_ptr(tls_dir.VirtualAddress, sizeof(IMAGE_TLS_DIRECTORY64))) {
         IMAGE_TLS_DIRECTORY64 tls{};
         std::memcpy(&tls, tp, sizeof(tls));
-        const uint32_t tls_idx_rva = static_cast<uint32_t>(tls.AddressOfIndex - kExpectedImageBase);
         const size_t   tls_sz      = static_cast<size_t>(tls.EndAddressOfRawData - tls.StartAddressOfRawData);
-        CHECK(tls_idx_rva == kExpectedTlsIndexRva, "TLS index RVA mismatch: 0x%08x", tls_idx_rva);
-        CHECK(tls_sz == kExpectedTlsSize, "TLS template size mismatch: %zu", tls_sz);
+        CHECK(tls.AddressOfIndex == kExpectedImageBase + kExpectedTlsIndexRva,
+              "b9c5 AddressOfIndex mismatch: 0x%llx", static_cast<unsigned long long>(tls.AddressOfIndex));
+        CHECK(tls_sz == kExpectedTlsSize && tls.SizeOfZeroFill == 0u, "TLS block size mismatch: %zu", tls_sz);
+    } else {
+        CHECK(false, "b9c5 TLS directory has no file-backed bytes");
     }
 
     // Verify .rdata -100000LL sentinel @ 0x02068738

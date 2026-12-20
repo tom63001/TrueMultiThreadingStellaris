@@ -2861,7 +2861,6 @@ static void __fastcall detour_diplo_parallel_chunk(void* ctx, void* range) {
         return;
     }
 
-    // v3.14 uses MSVC /GA direct slot-0 PE TLS (504B template, AddressOfIndex @ 0x02aefd20 == 0):
     const uint32_t exe_tls_idx = *reinterpret_cast<const uint32_t*>(g_ai.exe_base + ai_rva::kExeTlsIndex);
     const auto*    tls_array   = reinterpret_cast<const uintptr_t*>(__readgsqword(0x58));
     if (!tls_array) {
@@ -2876,18 +2875,19 @@ static void __fastcall detour_diplo_parallel_chunk(void* ctx, void* range) {
 
     auto* init_flags = reinterpret_cast<uint32_t*>(tls_block + ai_rva::kTlsOpinionInitFlag);
     auto* use_global = reinterpret_cast<uint8_t*>(tls_block + ai_rva::kTlsOpinionUseGlobal);
-
     if ((*init_flags & 1u) == 0u) {
         *use_global = 0u;
         *init_flags |= 1u;
     }
 
-    const uint8_t prev = *use_global;
-    if (prev == 0u) {
+    if (*use_global == 0u) {
+        struct ResetOpinionSwitch {
+            uint8_t& flag;
+            ~ResetOpinionSwitch() noexcept { flag = 0u; }
+        } reset{*use_global};
         *use_global = 1u;
         if (tc) ++tc->diplo_tls_propagated;
         g_ai.orig_diplo_chunk(ctx, range);
-        *use_global = prev;
     } else {
         g_ai.orig_diplo_chunk(ctx, range);
     }
