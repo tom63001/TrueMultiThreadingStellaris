@@ -74,8 +74,6 @@ inline constexpr uint32_t kExeTlsIndex            = 0x0334f560u; // PE .tls inde
 // Verified PE .tls offsets (from 0x00a7f2a0, 0x00d58ae8, 0x00ca5cc0, 0x01cefb10)
 inline constexpr uint32_t kTlsOpinionInitFlag     = 0x10620u;    // uint32_t bit 0 = initialized
 inline constexpr uint32_t kTlsOpinionUseGlobal    = 0x10624u;    // uint8_t  1 = use g_AiCache_0339a030
-inline constexpr uint32_t kTlsMainThreadInitFlag  = 0x10630u;    // uint32_t bit 0 = thread ctx initialized (0x01cefb19)
-inline constexpr uint32_t kTlsIsMainThreadByte    = 0x10648u;    // uint8_t  1 = main thread ([0x10638 + 0x10], 0x00c9a984)
 
 // Verified CApplication & CPdxTaskPool offsets (from 0x00c9a53f, 0x00c9a720, 0x00c9ab16, 0x00c9ab2e)
 inline constexpr size_t   kAppInMidTickOffset     = 0x5d0u;      // uint8_t  1 = inside mid-tick simulation

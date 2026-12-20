@@ -3,6 +3,7 @@
 #endif
 
 #include "opt_ai.h"
+#include <mts_sdk/win64_v462_9281/ai.h>
 
 #include <algorithm>
 #include <atomic>
@@ -2436,11 +2437,11 @@ static bool is_interactive_midtick_main_thread(uintptr_t exe_base) noexcept {
     if (!tls_block) {
         return false;
     }
-    const uint32_t init_flag = *reinterpret_cast<const uint32_t*>(tls_block + ai_rva::kTlsMainThreadInitFlag);
+    const uint32_t init_flag = *reinterpret_cast<const uint32_t*>(tls_block + mts::sdk::win64_v462_9281::ai::kTlsMainThreadInitFlag.bytes());
     if ((init_flag & 1u) == 0u) {
         return false;
     }
-    return *reinterpret_cast<const uint8_t*>(tls_block + ai_rva::kTlsIsMainThreadByte) != 0u;
+    return *reinterpret_cast<const uint8_t*>(tls_block + mts::sdk::win64_v462_9281::ai::kTlsIsMainThreadByte.bytes()) != 0u;
 }
 
 static void __fastcall detour_ai_parallel_tptn(void** arr_ptr, int32_t begin, int32_t end, int32_t mode) {

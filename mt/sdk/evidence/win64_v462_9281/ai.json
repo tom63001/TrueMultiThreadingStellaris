@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "target_id": "win64_v462_9281",
+  "module": "ai",
+  "status": "reviewed",
+  "target_sha256": "f7daaa215840902592b604e2a362528f2a16b01f6418cfc54a4fe4c2cd385020",
+  "review_sha256": "e49dc45549b9bc195dbaeee1e8b6994e5394c94e686e692d1b04459687fdf9be",
+  "header_sha256": "51bce924f26ea66e48bf400e45995f0ddc174a5b5d1006f2bd3502957c3932b4",
+  "facts_sha256": "a5354428eab1fcc60fb9a37449bf18885a7189c2793fd4a182af9cd8db210395"
+}

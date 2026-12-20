@@ -10830,8 +10830,8 @@
         "read:handle_bypass_dist_query:rcast:+ai_rva::kCountryUsableBpCnt": 1,
         "read:is_interactive_midtick_main_thread:byte_index:[ai_rva::kAppInMidTickOffset]": 1,
         "read:is_interactive_midtick_main_thread:byte_index:[ai_rva::kAppMinimizedOffset]": 1,
-        "read:is_interactive_midtick_main_thread:rcast:+ai_rva::kTlsIsMainThreadByte": 1,
-        "read:is_interactive_midtick_main_thread:rcast:+ai_rva::kTlsMainThreadInitFlag": 1,
+        "read:is_interactive_midtick_main_thread:rcast:+mts::sdk::win64_v462_9281::ai::kTlsIsMainThreadByte.bytes()": 1,
+        "read:is_interactive_midtick_main_thread:rcast:+mts::sdk::win64_v462_9281::ai::kTlsMainThreadInitFlag.bytes()": 1,
         "read:is_interactive_midtick_main_thread:rcast:gs:0x58": 1,
         "read:is_valid_gal_obj_ptr:rcast:+ai_rva::kGalObjHandleOffset": 1,
         "read:lookup_pool_entity:rcast:+ai_rva::kPoolCapacityOffset": 1,
@@ -10850,10 +10850,10 @@
       "counts": {
         "inline_memory_reads": 0,
         "inline_memory_writes": 0,
-        "named_offset_defs": 35,
+        "named_offset_defs": 33,
         "named_rva_defs": 22,
         "sdk_typed_unit_defs": 0,
-        "total_raw_offset_sites": 35
+        "total_raw_offset_sites": 33
       },
       "raw_offset_fingerprints": {
         "off:<file>:kAiCountryHandleOffset=0x3a0": 1,
@@ -10887,8 +10887,6 @@
         "off:<file>:kPoolMaxIdOffset=0x24": 1,
         "off:<file>:kPoolSlotsOffset=0x18": 1,
         "off:<file>:kTaskPoolNormalCntOff=0x6c8": 1,
-        "off:<file>:kTlsIsMainThreadByte=0x10648": 1,
-        "off:<file>:kTlsMainThreadInitFlag=0x10630": 1,
         "off:<file>:kTlsOpinionInitFlag=0x10620": 1,
         "off:<file>:kTlsOpinionUseGlobal=0x10624": 1
       },
@@ -16962,10 +16960,10 @@
         "files": 56,
         "inline_memory_reads": 3013,
         "inline_memory_writes": 442,
-        "named_offset_defs": 839,
+        "named_offset_defs": 837,
         "named_rva_defs": 978,
         "sdk_typed_unit_defs": 1,
-        "total_raw_offset_sites": 4294
+        "total_raw_offset_sites": 4292
       }
     },
     "grand_totals": {
@@ -16974,10 +16972,10 @@
       "files": 111,
       "inline_memory_reads": 4467,
       "inline_memory_writes": 664,
-      "named_offset_defs": 1433,
+      "named_offset_defs": 1431,
       "named_rva_defs": 1516,
       "sdk_typed_unit_defs": 1,
-      "total_raw_offset_sites": 6564
+      "total_raw_offset_sites": 6562
     },
     "kPoolSlotsOff_highlight": {
       "by_target": {
