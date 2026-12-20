@@ -942,6 +942,8 @@ struct RawOffsetAccessRecord {
   std::string Access; // "read" | "write" | "address_escape_unknown"
   std::string Status; // "verified" | "needs_review"
   std::string Diagnostic;
+  // Distinguish arguments even if a macro expands them at the same location.
+  unsigned ArgumentIndex = 0;
 };
 
 struct EmaMutationHintRecord {
@@ -9053,7 +9055,8 @@ public:
   }
 
   void recordOffsetUse(const clang::FunctionDecl *FD, clang::SourceLocation Loc,
-                       const OffsetProvenance &Prov, llvm::StringRef Access) {
+                       const OffsetProvenance &Prov, llvm::StringRef Access,
+                       unsigned ArgumentIndex = 0) {
     auto L = getLocInfo(Loc);
     RawOffsetAccessRecord Rec;
     Rec.TargetId = TargetId;
@@ -9069,6 +9072,7 @@ public:
     Rec.QualifiedSymbol = Prov.QualifiedSymbol;
     Rec.IntValue = Prov.IntValue;
     Rec.ViaPointerVar = Prov.ViaPointerVar;
+    Rec.ArgumentIndex = ArgumentIndex;
     Rec.Access = Access.str();
     Rec.Status = (Access == "address_escape_unknown" || Prov.Ambiguous)
                      ? "needs_review"
@@ -9236,6 +9240,7 @@ public:
           }
         }
 
+        llvm::SmallVector<std::pair<unsigned, OffsetProvenance>, 2> OffsetArgs;
         for (unsigned I = ArgShift; I < CE->getNumArgs(); ++I) {
           const clang::Expr *Arg = CE->getArg(I);
           if (HandledExprs.contains(Arg))
@@ -9244,26 +9249,34 @@ public:
           if (!Prov)
             continue;
           claimExpr(Arg);
+          OffsetArgs.emplace_back(I, std::move(*Prov));
+        }
 
+        for (const auto &[I, Prov] : OffsetArgs) {
+          // Preserve the historical call anchor for a lone offset operand.
+          // Otherwise each argument needs its own location, even for f(p, p).
+          auto Loc = OffsetArgs.size() == 1 ? CE->getBeginLoc()
+                                            : CE->getArg(I)->getBeginLoc();
           unsigned PIdx = I - ArgShift;
+          auto Record = [&](llvm::StringRef Access) {
+            Self.recordOffsetUse(OwnerFn, Loc, Prov, Access, PIdx);
+          };
           // Known libc / Win32 / compiler atomic & memory intrinsics
           if ((CalleeName == "memcpy" || CalleeName == "memmove" ||
                CalleeName == "__builtin_memcpy" ||
                CalleeName == "__builtin_memmove")) {
-            Self.recordOffsetUse(OwnerFn, CE->getBeginLoc(), *Prov,
-                                 PIdx == 0 ? "write" : "read");
+            Record(PIdx == 0 ? "write" : "read");
             continue;
           }
           if (CalleeName == "memset" || CalleeName == "__builtin_memset" ||
               CalleeName == "RtlZeroMemory") {
-            Self.recordOffsetUse(OwnerFn, CE->getBeginLoc(), *Prov,
-                                 PIdx == 0 ? "write" : "read");
+            Record(PIdx == 0 ? "write" : "read");
             continue;
           }
           if (CalleeName == "memcmp" || CalleeName == "__builtin_memcmp" ||
               CalleeName == "read_field" || CalleeName == "from_raw" ||
               CalleeName == "from_embedded") {
-            Self.recordOffsetUse(OwnerFn, CE->getBeginLoc(), *Prov, "read");
+            Record("read");
             continue;
           }
           if (llvm::StringRef(CalleeName).starts_with("_Interlocked") ||
@@ -9291,14 +9304,13 @@ public:
               CalleeName == "pthread_cond_signal" ||
               CalleeName == "pthread_cond_broadcast" ||
               CalleeName == "pthread_cond_wait") {
-            Self.recordOffsetUse(OwnerFn, CE->getBeginLoc(), *Prov,
-                                 PIdx == 0 ? "write" : "read");
+            Record(PIdx == 0 ? "write" : "read");
             continue;
           }
           if (llvm::StringRef(CalleeName).starts_with("atomic_load") ||
               llvm::StringRef(CalleeName).starts_with("__atomic_load") ||
               llvm::StringRef(CalleeName).starts_with("__c11_atomic_load")) {
-            Self.recordOffsetUse(OwnerFn, CE->getBeginLoc(), *Prov, "read");
+            Record("read");
             continue;
           }
 
@@ -9313,13 +9325,11 @@ public:
           }
 
           if (!IsConstTarget) {
-            Self.recordOffsetUse(OwnerFn, CE->getBeginLoc(), *Prov,
-                                 "address_escape_unknown");
+            Record("address_escape_unknown");
           } else if (DirectFD) {
-            Self.recordOffsetUse(OwnerFn, CE->getBeginLoc(), *Prov, "read");
+            Record("read");
           } else {
-            Self.recordOffsetUse(OwnerFn, CE->getBeginLoc(), *Prov,
-                                 "address_escape_unknown");
+            Record("address_escape_unknown");
           }
         }
         return true;
@@ -9685,23 +9695,23 @@ void finalizeAndSortReport(GlobalReport &R) {
                               B.UnitType, B.Name, B.Form);
             });
 
+  // Sort and unique must agree: equal offsets can otherwise straddle an
+  // unrelated value, leaving a different subset after deduplication.
+  auto RawKey = [](const RawOffsetAccessRecord &A) {
+    return std::tie(A.TargetId, A.Module, A.File, A.UseLine, A.Col,
+                    A.ArgumentIndex, A.Access, A.OffsetSymbol, A.IntValue,
+                    A.BaseExpr, A.Function, A.QualifiedSymbol, A.ViaPointerVar,
+                    A.DeclLine, A.Status, A.Diagnostic);
+  };
   std::sort(R.RawOffsetAccesses.begin(), R.RawOffsetAccesses.end(),
-            [](const RawOffsetAccessRecord &A, const RawOffsetAccessRecord &B) {
-              return std::tie(A.TargetId, A.Module, A.File, A.UseLine, A.Col,
-                              A.Access, A.OffsetSymbol) <
-                     std::tie(B.TargetId, B.Module, B.File, B.UseLine, B.Col,
-                              B.Access, B.OffsetSymbol);
+            [&](const RawOffsetAccessRecord &A, const RawOffsetAccessRecord &B) {
+              return RawKey(A) < RawKey(B);
             });
   R.RawOffsetAccesses.erase(
       std::unique(R.RawOffsetAccesses.begin(), R.RawOffsetAccesses.end(),
-                  [](const RawOffsetAccessRecord &A,
-                     const RawOffsetAccessRecord &B) {
-                    return std::tie(A.TargetId, A.Module, A.File, A.UseLine,
-                                    A.Col, A.Access, A.OffsetSymbol,
-                                    A.IntValue) ==
-                           std::tie(B.TargetId, B.Module, B.File, B.UseLine,
-                                    B.Col, B.Access, B.OffsetSymbol,
-                                    B.IntValue);
+                  [&](const RawOffsetAccessRecord &A,
+                      const RawOffsetAccessRecord &B) {
+                    return RawKey(A) == RawKey(B);
                   }),
       R.RawOffsetAccesses.end());
 
