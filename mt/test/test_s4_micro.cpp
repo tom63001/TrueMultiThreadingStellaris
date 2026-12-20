@@ -549,6 +549,21 @@ bool get_opt_s4_keep_warm_for_test() noexcept;
 void invoke_opt_s4_m1_for_test(void* a1, void* a2) noexcept;
 void invoke_opt_s4_m3_for_test(uint8_t* game_state) noexcept;
 void invoke_opt_s4_m4_for_test(void* a1, void* a2) noexcept;
+void configure_opt_s4_phase3h_for_test(
+    int32_t* sin_lut,
+    bool     has_avx2,
+    bool     aura_ready,
+    uint8_t* (__fastcall* fn_coord_get_gal)(const uint8_t*),
+    void     (__fastcall* fn_coord_update_z)(uint8_t*),
+    int64_t* (__fastcall* fn_fixed_atan2)(int64_t*, const int64_t*, const int64_t*),
+    void     (__fastcall* fn_aura_buf_resize)(void*, int32_t),
+    void     (__fastcall* fn_ship_aura_p2)(uint8_t*, const void*, const void*, const void*, int32_t),
+    uint8_t* (__fastcall* fn_ship_get_owner)(uint8_t*),
+    uint8_t  (__fastcall* fn_country_hostile)(uint8_t*, uint8_t*),
+    uint8_t  (__fastcall* fn_country_friendly)(uint8_t*, uint8_t*, uint8_t),
+    void     (__fastcall* orig_hangar_micro)(uint8_t*, const void*)) noexcept;
+void invoke_opt_s4_m2_for_test() noexcept;
+void invoke_opt_s4_m6_for_test(uint8_t* hangar, const void* ctx_ptr) noexcept;
 } // namespace mts
 
 namespace {
@@ -1429,6 +1444,393 @@ void test_phase2a_s4_ship_array_header_migration() {
     VirtualFree(mock_exe, 0, MEM_RELEASE);
 }
 
+// ============================================================================
+// [Test 10] Phase 3H Entity Self-Handle Views (3H-069..077)
+// ============================================================================
+struct P3hMockState {
+    uint8_t*       coord_gal_near  = nullptr;
+    uint8_t*       fleet_coord_ptr = nullptr;
+    uint8_t*       emitter_owner   = nullptr;
+    uint8_t*       expected_fowner = nullptr;
+    const uint8_t* last_aura_entry = nullptr;
+    int32_t        last_aura_sum   = -1;
+    uint32_t       aura_p2_calls   = 0;
+    uint32_t       last_combat_tag = 0;
+    uint32_t       combat_calls    = 0;
+    uint32_t       orig_hangar_fb  = 0;
+};
+static P3hMockState g_p3h{};
+
+static uint8_t* __fastcall mock_p3h_coord_get_gal(const uint8_t*) { return g_p3h.coord_gal_near; }
+static void __fastcall mock_p3h_coord_update_z(uint8_t*) {}
+static int64_t* __fastcall mock_p3h_fixed_atan2(int64_t* out, const int64_t*, const int64_t*) {
+    *out = 0x265acLL; // target_ang = atan_out - 0x265ac == 0
+    return out;
+}
+static uint8_t* __fastcall mock_p3h_fleet_get_coord(void*) { return g_p3h.fleet_coord_ptr; }
+static void __fastcall mock_p3h_aura_resize(void*, int32_t) {}
+static void __fastcall mock_p3h_ship_aura_p2(uint8_t*, const void* arr0, const void*, const void*, int32_t sum) {
+    g_p3h.last_aura_entry = static_cast<const uint8_t*>(arr0);
+    g_p3h.last_aura_sum   = sum;
+    ++g_p3h.aura_p2_calls;
+}
+static uint8_t* __fastcall mock_p3h_ship_get_owner(uint8_t*) { return g_p3h.emitter_owner; }
+static uint8_t __fastcall mock_p3h_country_hostile(uint8_t* sowner, uint8_t* fowner) {
+    return (sowner == g_p3h.emitter_owner && fowner == g_p3h.expected_fowner) ? 1u : 0u;
+}
+static uint8_t __fastcall mock_p3h_country_friendly(uint8_t*, uint8_t*, uint8_t) { return 0u; }
+static void __fastcall mock_p3h_orig_hangar(uint8_t*, const void*) { ++g_p3h.orig_hangar_fb; }
+static void __fastcall mock_p3h_ship_par_body(uint8_t*, uint32_t, const void* cache_ptr) {
+    g_p3h.last_combat_tag = *reinterpret_cast<const uint32_t*>(cache_ptr);
+    ++g_p3h.combat_calls;
+}
+static uint8_t* __fastcall mock_p3h_get_mods_from_sub(void* mod_sub) {
+    return *reinterpret_cast<uint8_t**>(static_cast<uint8_t*>(mod_sub) + 0x08u);
+}
+
+void test_phase3h_entity_handle_views() {
+    std::printf("[Test 10] Phase 3H CFleet/CShip/CCountry/CGalacticObject handle views (3H-069..077)...\n");
+
+    constexpr size_t kMockExeSpan = 0x03800000u;
+    uint8_t* mock_exe = static_cast<uint8_t*>(VirtualAlloc(nullptr, kMockExeSpan, MEM_RESERVE, PAGE_NOACCESS));
+    check(mock_exe != nullptr, "Phase 3H: VirtualAlloc sparse mock_exe");
+    if (!mock_exe) return;
+
+    const uint32_t rvas[] = {
+        mts::s4_micro_rva::kS4M4LogFileStr,       mts::s4_micro_rva::kS4M4LogFmtStr,
+        mts::s4_micro_rva::kStaticShipPtrArr,     mts::s4_micro_rva::kStaticFleetHandleArr,
+        mts::s4_micro_rva::kInParallelFlagGlobal, mts::s4_micro_rva::kParallelPhaseMaskGlobal,
+        mts::s4_micro_rva::kDisableParallelFlagGlobal, mts::s4_micro_rva::kInstantSnapFlagGlobal,
+        mts::s4_micro_rva::kGameStatePtrGlobal,   mts::s4_micro_rva::kModifierDbPtrGlobal,
+        mts::s4_micro_rva::kFleetPoolPtr,         mts::s4_micro_rva::kNullFleetPtr,
+        mts::s4_micro_rva::kShipPoolPtr,          mts::s4_micro_rva::kNullShipPtr,
+        mts::s4_micro_rva::kCountryPoolPtr,       mts::s4_micro_rva::kNullCountryPtr,
+        mts::s4_micro_rva::kGalObjPoolPtr,        mts::s4_micro_rva::kNullGalObjPtr,
+        mts::s4_micro_rva::kAuraDirtyShipsArr,    mts::s4_micro_rva::kAuraDataArr,
+        mts::s4_micro_rva::kFixedTwoPiGlobal,     mts::s4_micro_rva::kTurnRateDivisorGlobal,
+        mts::s4_micro_rva::kThrusterGlowStepGlobal, mts::s4_micro_rva::kRngCounterGlobal,
+        mts::s4_micro_rva::kRngSeedGlobal,        mts::s4_micro_rva::kRngCounterShadowGlobal,
+        mts::s4_micro_rva::kRecordRngHistoryGlobal, mts::s4_micro_rva::kFleetCombatBuffMap,
+    };
+    bool ok_commit = true;
+    for (uint32_t rva : rvas) {
+        const uintptr_t pg = reinterpret_cast<uintptr_t>(mock_exe) + (rva & ~0xFFFu);
+        ok_commit = ok_commit && (VirtualAlloc(reinterpret_cast<void*>(pg), 0x1000u, MEM_COMMIT, PAGE_READWRITE) != nullptr);
+    }
+
+    // High-VA vtable page ensures CGalacticObject +0x04 upper dword is non-zero poison while +0x00 vtable remains callable
+    void* hi_vt_mem = nullptr;
+    for (uintptr_t hint : { 0x000002CC00000000ULL, 0x0000018000000000ULL, 0x0000034000000000ULL, uintptr_t{0} }) {
+        hi_vt_mem = VirtualAlloc(reinterpret_cast<void*>(hint), 0x1000u, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+        if (hi_vt_mem) break;
+    }
+    check(ok_commit && hi_vt_mem != nullptr, "Phase 3H: committed mock_exe pages + high-VA vtable page");
+
+    if (ok_commit && hi_vt_mem) {
+        auto** hi_vt_true = static_cast<void**>(hi_vt_mem);
+        static void* s_vt_false[20] = {};
+        static void* s_vt_fc[4]     = {};
+        static void* s_vt_mod[20]   = {};
+        for (int i = 0; i < 20; ++i) {
+            hi_vt_true[i] = reinterpret_cast<void*>(&mock_s4_vtable_true);
+            s_vt_false[i] = reinterpret_cast<void*>(&mock_s4_vtable_false);
+        }
+        s_vt_fc[1]   = reinterpret_cast<void*>(&mock_p3h_fleet_get_coord);
+        s_vt_mod[18] = reinterpret_cast<void*>(&mock_p3h_get_mods_from_sub);
+
+        std::vector<int32_t> sin_lut(mts::kS4SinLutSize, 0);
+        mts::s4_build_sin_quarter_lut(sin_lut.data());
+
+        auto make_ship = [&](std::vector<uint8_t>& buf, uint32_t h, void** vt_valid, uint8_t* mods_obj) {
+            buf.assign(0x1400u, 0u);
+            *reinterpret_cast<void***>(buf.data() + 0x00u)   = vt_valid;
+            *reinterpret_cast<uint32_t*>(buf.data() + 0x14u) = 0xDEAD1414u; // CShip -4 poison
+            *reinterpret_cast<uint32_t*>(buf.data() + 0x18u) = h;
+            *reinterpret_cast<uint32_t*>(buf.data() + 0x1cu) = 0xBEEF1C1Cu; // CShip +4 poison
+            *reinterpret_cast<void***>(buf.data() + 0x20u)   = vt_valid;
+            *reinterpret_cast<void***>(buf.data() + 0x40u)   = s_vt_mod;
+            *reinterpret_cast<uint8_t**>(buf.data() + 0x48u) = mods_obj;
+        };
+
+        // 1) 3H-077 + 3H-070: Stale-gen cached hangar ship re-lookup vs live pool ship (+ null & matching cache hits)
+        uint32_t mod_id_1bf = 0x1bfu;
+        alignas(16) uint8_t val_stale[16]{}, val_live[16]{}, mods_stale[0x48]{}, mods_live[0x48]{};
+        *reinterpret_cast<int64_t*>(val_stale) = 0LL;       // +0% -> +5000 craft/tick
+        *reinterpret_cast<int64_t*>(val_live)  = 300000LL;  // +300% -> +20000 craft/tick
+        *reinterpret_cast<uint32_t**>(mods_stale + 0x10u) = &mod_id_1bf;
+        *reinterpret_cast<int32_t*>(mods_stale + 0x1cu)   = 1;
+        *reinterpret_cast<uint8_t**>(mods_stale + 0x38u)  = val_stale;
+        *reinterpret_cast<uint32_t**>(mods_live + 0x10u)  = &mod_id_1bf;
+        *reinterpret_cast<int32_t*>(mods_live + 0x1cu)    = 1;
+        *reinterpret_cast<uint8_t**>(mods_live + 0x38u)   = val_live;
+
+        std::vector<uint8_t> null_ship, ship_cached_stale, ship_live_gen5, ship_aura_own, ship_aura_emit;
+        make_ship(null_ship,         0xFFFFFFFFu, s_vt_false, mods_stale);
+        make_ship(ship_cached_stale, 0x04000002u, hi_vt_true, mods_stale); // slot 2, STALE gen 4
+        make_ship(ship_live_gen5,    0x05000002u, hi_vt_true, mods_live);  // slot 2, LIVE gen 5
+        make_ship(ship_aura_own,     0x02000004u, hi_vt_true, mods_live);  // slot 4
+        make_ship(ship_aura_emit,    0x02000006u, hi_vt_true, mods_live);  // slot 6
+
+        std::vector<uint64_t> ship_slots(16u, 0ULL);
+        ship_slots[2u * 2u + 1u] = reinterpret_cast<uint64_t>(ship_live_gen5.data());
+        ship_slots[4u * 2u + 1u] = reinterpret_cast<uint64_t>(ship_aura_own.data());
+        ship_slots[6u * 2u + 1u] = reinterpret_cast<uint64_t>(ship_aura_emit.data());
+        uint8_t ship_pool[0x40]{};
+        *reinterpret_cast<uint64_t**>(ship_pool + 0x18u) = ship_slots.data();
+        *reinterpret_cast<uint32_t*>(ship_pool + 0x20u)  = 8u;
+
+        const uintptr_t exe_b = reinterpret_cast<uintptr_t>(mock_exe);
+        *reinterpret_cast<uint8_t**>(mock_exe + mts::s4_micro_rva::kShipPoolPtr)         = ship_pool;
+        *reinterpret_cast<uint8_t**>(mock_exe + mts::s4_micro_rva::kNullShipPtr)         = null_ship.data();
+        *reinterpret_cast<int64_t*>(mock_exe + mts::s4_micro_rva::kFixedTwoPiGlobal)      = 628319LL;
+        *reinterpret_cast<int64_t*>(mock_exe + mts::s4_micro_rva::kTurnRateDivisorGlobal) = 100000LL;
+        *reinterpret_cast<int64_t*>(mock_exe + mts::s4_micro_rva::kThrusterGlowStepGlobal)= 0LL;
+        mock_exe[mts::s4_micro_rva::kInstantSnapFlagGlobal]                               = 0u;
+        mock_exe[mts::s4_micro_rva::kDisableParallelFlagGlobal]                           = 1u;
+        mock_exe[mts::s4_micro_rva::kRecordRngHistoryGlobal]                              = 0u;
+
+        std::vector<uint8_t> mod_db(0x13600u, 0u), h_tmpl(0x1190u, 0u), h_sec(0x90u, 0u);
+        *reinterpret_cast<uint8_t**>(mock_exe + mts::s4_micro_rva::kModifierDbPtrGlobal) = mod_db.data();
+        *reinterpret_cast<int32_t*>(h_tmpl.data() + 0x1170u) = 8;
+        *reinterpret_cast<int64_t*>(h_tmpl.data() + 0x1178u) = 50000LL;
+        *reinterpret_cast<int64_t*>(h_tmpl.data() + 0x1180u) = 300000LL;
+        *reinterpret_cast<uint32_t*>(h_sec.data() + 0x80u)   = 0x05000002u; // expects slot 2, gen 5
+
+        uint8_t hangar[0x40]{}, h_ctx[0x20]{};
+        *reinterpret_cast<uint8_t**>(hangar + 0x08u) = h_tmpl.data();
+        *reinterpret_cast<uint8_t**>(hangar + 0x18u) = h_sec.data();
+        *reinterpret_cast<int64_t*>(hangar + 0x20u)  = 100000LL;
+        *reinterpret_cast<int64_t*>(hangar + 0x28u)  = 100000LL;
+
+        g_p3h = {};
+        mts::configure_opt_s4_micro_for_test(
+            exe_b, 1u, &mock_s4_get_dbg_tracker, &mock_s4_flush_dbg_tracker,
+            &mock_s4_dbg_tracker_log, &mock_p3h_ship_par_body, &mock_s4_orig_ship_par_top, false);
+        mts::configure_opt_s4_phase3h_for_test(
+            sin_lut.data(), false, true, &mock_p3h_coord_get_gal, &mock_p3h_coord_update_z,
+            &mock_p3h_fixed_atan2, &mock_p3h_aura_resize, &mock_p3h_ship_aura_p2,
+            &mock_p3h_ship_get_owner, &mock_p3h_country_hostile, &mock_p3h_country_friendly,
+            &mock_p3h_orig_hangar);
+
+        *reinterpret_cast<uint8_t**>(h_ctx + 0x00u) = ship_cached_stale.data(); // stale gen 4 -> re-lookup live gen 5
+        mts::invoke_opt_s4_m6_for_test(hangar, h_ctx);
+        const int64_t craft_after_stale = *reinterpret_cast<const int64_t*>(hangar + 0x20u);
+
+        *reinterpret_cast<uint8_t**>(h_ctx + 0x00u) = nullptr; // !ship short-circuit -> re-lookup live gen 5
+        mts::invoke_opt_s4_m6_for_test(hangar, h_ctx);
+        const int64_t craft_after_null = *reinterpret_cast<const int64_t*>(hangar + 0x20u);
+
+        ship_slots[2u * 2u + 1u] = 0ULL; // clear pool slot -> prove matching cached gen-5 ship hits directly
+        *reinterpret_cast<uint8_t**>(h_ctx + 0x00u) = ship_live_gen5.data();
+        mts::invoke_opt_s4_m6_for_test(hangar, h_ctx);
+        const int64_t craft_after_hit = *reinterpret_cast<const int64_t*>(hangar + 0x20u);
+        ship_slots[2u * 2u + 1u] = reinterpret_cast<uint64_t>(ship_live_gen5.data());
+
+        check(craft_after_stale == 120000LL && craft_after_null == 140000LL &&
+              craft_after_hit == 160000LL && g_p3h.orig_hangar_fb == 0u,
+              "Phase 3H (3H-070, 3H-077): hangar rejects stale-gen cached ship (re-looking up live ship w/ +0x14/+0x1c poison) and hits matching gen");
+
+        // 2) 3H-072 + 3H-073 + 3H-074: Distinct position targets on near & far move branches w/ CGalacticObject +0x04/+0x0c poison
+        auto make_raw_gal = [](std::vector<uint8_t>& buf, uint32_t h) {
+            buf.assign(0x40u, 0u);
+            *reinterpret_cast<uint32_t*>(buf.data() + 0x04u) = 0xDEAD0404u; // CGalacticObject -4 poison
+            *reinterpret_cast<uint32_t*>(buf.data() + 0x08u) = h;
+            *reinterpret_cast<uint32_t*>(buf.data() + 0x0cu) = 0xBEEF0C0Cu; // CGalacticObject +4 poison
+        };
+        std::vector<uint8_t> null_gal, gal_near, gal_far, sys_5;
+        make_raw_gal(null_gal, 0xFFFFFFFFu);
+        make_raw_gal(gal_near, 0x03000011u);
+        make_raw_gal(gal_far,  0x07000022u);
+
+        sys_5.assign(0x1300u, 0u);
+        *reinterpret_cast<void***>(sys_5.data() + 0x00u)   = hi_vt_true; // +0x04 upper dword non-zero poison!
+        *reinterpret_cast<uint32_t*>(sys_5.data() + 0x08u) = 0x09000005u;
+        *reinterpret_cast<uint32_t*>(sys_5.data() + 0x0cu) = 0xBEEF0C0Cu;
+        const uint32_t sys5_poison_04 = *reinterpret_cast<const uint32_t*>(sys_5.data() + 0x04u);
+
+        std::vector<uint64_t> gal_slots(40u * 2u, 0ULL);
+        gal_slots[0x05u * 2u + 1u] = reinterpret_cast<uint64_t>(sys_5.data());
+        gal_slots[0x22u * 2u + 1u] = reinterpret_cast<uint64_t>(gal_far.data());
+        uint8_t gal_pool[0x40]{};
+        *reinterpret_cast<uint64_t**>(gal_pool + 0x18u) = gal_slots.data();
+        *reinterpret_cast<uint32_t*>(gal_pool + 0x20u)  = 40u;
+        *reinterpret_cast<uint8_t**>(mock_exe + mts::s4_micro_rva::kGalObjPoolPtr) = gal_pool;
+        *reinterpret_cast<uint8_t**>(mock_exe + mts::s4_micro_rva::kNullGalObjPtr) = null_gal.data();
+
+        std::vector<uint8_t> behavior(0x110u, 0u), ship_near, ship_far_hit, ship_far_stale;
+        auto setup_move_ship = [&](std::vector<uint8_t>& s, uint32_t sh,
+                                   int64_t cx, int64_t cy, int64_t tx, int64_t ty,
+                                   int64_t spd, uint32_t init_sys_h) {
+            make_ship(s, sh, hi_vt_true, mods_stale);
+            *reinterpret_cast<uint8_t**>(s.data() + 0xa28u)  = behavior.data();
+            *reinterpret_cast<int64_t*>(s.data() + 0x8b0u)   = 2000LL;
+            *reinterpret_cast<int64_t*>(s.data() + 0x8b8u)   = 10000LL;
+            *reinterpret_cast<int64_t*>(s.data() + 0x1010u)  = 100000LL;
+            *reinterpret_cast<int64_t*>(s.data() + 0xab0u)   = cx;
+            *reinterpret_cast<int64_t*>(s.data() + 0xab8u)   = cy;
+            *reinterpret_cast<int64_t*>(s.data() + 0xa88u)   = tx;
+            *reinterpret_cast<int64_t*>(s.data() + 0xa90u)   = ty;
+            *reinterpret_cast<int64_t*>(s.data() + 0xad0u)   = spd;
+            *reinterpret_cast<uint32_t*>(s.data() + 0xac8u)  = init_sys_h;
+        };
+        // Near branch (3H-073): dx=6000, dy=8000 -> dist_sq == 0x5f5e100 (far_cmp <= 0 && dist == 10000 >= 0x2710)
+        setup_move_ship(ship_near,      0x01000010u,  1000LL,  2000LL,  7000LL, 10000LL, 5000LL, 0x01000001u);
+        // Far branch hit (3H-074 + 3H-072): dx=0, dy=30000 -> dist_sq > 0x5f5e100, distinct target (10000, 50000)
+        setup_move_ship(ship_far_hit,   0x01000011u, 10000LL, 20000LL, 10000LL, 50000LL, 3000LL, 0x07000022u);
+        // Far branch stale-gen miss (3H-074 + 3H-072): stale gen 6 on slot 0x22 -> null_gal (0xFFFFFFFFu), distinct target (10000, 60000)
+        setup_move_ship(ship_far_stale, 0x01000012u, 10000LL, 25000LL, 10000LL, 60000LL, 3000LL, 0x06000022u);
+
+        g_p3h.coord_gal_near = gal_near.data();
+        uint8_t* move_ships[3] = { ship_near.data(), ship_far_hit.data(), ship_far_stale.data() };
+        *reinterpret_cast<uint8_t***>(mock_exe + mts::s4_micro_rva::kStaticShipPtrArr + 0x08u) = move_ships;
+        *reinterpret_cast<int32_t*>(mock_exe + mts::s4_micro_rva::kStaticShipPtrArr + 0x10u)   = 3;
+        *reinterpret_cast<int32_t*>(mock_exe + mts::s4_micro_rva::kStaticShipPtrArr + 0x14u)   = 3;
+        *reinterpret_cast<uint32_t**>(mock_exe + mts::s4_micro_rva::kStaticFleetHandleArr + 0x08u) = nullptr;
+        *reinterpret_cast<int32_t*>(mock_exe + mts::s4_micro_rva::kStaticFleetHandleArr + 0x14u)   = 0;
+
+        mts::invoke_opt_s4_m1_for_test(nullptr, nullptr);
+        check(*reinterpret_cast<const int64_t*>(ship_near.data() + 0xab0u) == 1300LL &&
+              *reinterpret_cast<const int64_t*>(ship_near.data() + 0xab8u) == 2400LL &&
+              *reinterpret_cast<const uint32_t*>(ship_near.data() + 0xac8u) == 0x03000011u &&
+              *reinterpret_cast<const int64_t*>(ship_far_hit.data() + 0xab0u) == 10000LL &&
+              *reinterpret_cast<const int64_t*>(ship_far_hit.data() + 0xab8u) == 20500LL &&
+              *reinterpret_cast<const uint32_t*>(ship_far_hit.data() + 0xac8u) == 0x07000022u &&
+              *reinterpret_cast<const int64_t*>(ship_far_stale.data() + 0xab8u) == 25500LL &&
+              *reinterpret_cast<const uint32_t*>(ship_far_stale.data() + 0xac8u) == 0xFFFFFFFFu,
+              "Phase 3H (3H-072..074): near & far move branches update distinct targets and write pos+0x20 from GalacticObjectConstView");
+
+        // 3) 3H-075 (+ 3H-069, 3H-070, 3H-071, 3H-072): Aura low-24 slot masking & CCountry/CFleet/CGalObj neighbor poison
+        constexpr uint32_t kAuraFleetH = 0x5A000003u; // high-byte gen 0x5A, low-24 slot 3
+        std::vector<uint8_t> null_country(0x40u, 0u), country_2(0x40u, 0u), emitter_country(0x40u, 0u);
+        *reinterpret_cast<uint32_t*>(null_country.data() + 0x1cu) = 0xDEAD1C1Cu; // CCountry -4 poison
+        *reinterpret_cast<uint32_t*>(null_country.data() + 0x20u) = 0xFFFFFFFFu;
+        *reinterpret_cast<uint32_t*>(null_country.data() + 0x24u) = 0xBEEF2424u; // CCountry +4 poison
+        *reinterpret_cast<uint32_t*>(country_2.data() + 0x1cu)    = 0xDEAD1C1Cu;
+        *reinterpret_cast<uint32_t*>(country_2.data() + 0x20u)    = 0x3C000002u; // slot 2, gen 0x3C
+        *reinterpret_cast<uint32_t*>(country_2.data() + 0x24u)    = 0xBEEF2424u;
+
+        uint64_t country_slots[8]{};
+        country_slots[2u * 2u + 1u] = reinterpret_cast<uint64_t>(country_2.data());
+        uint8_t country_pool[0x40]{};
+        *reinterpret_cast<uint64_t**>(country_pool + 0x18u) = country_slots;
+        *reinterpret_cast<uint32_t*>(country_pool + 0x20u)  = 4u;
+        *reinterpret_cast<uint8_t**>(mock_exe + mts::s4_micro_rva::kCountryPoolPtr) = country_pool;
+        *reinterpret_cast<uint8_t**>(mock_exe + mts::s4_micro_rva::kNullCountryPtr) = null_country.data();
+
+        std::vector<uint8_t> null_fleet(0x1380u, 0u), fleet_3(0x1380u, 0u), combat_obj(0x400u, 0u);
+        *reinterpret_cast<void***>(null_fleet.data() + 0x18u)   = s_vt_false;
+        *reinterpret_cast<uint32_t*>(null_fleet.data() + 0x2cu) = 0xDEAD2C2Cu; // CFleet -4 poison
+        *reinterpret_cast<uint32_t*>(null_fleet.data() + 0x30u) = 0xFFFFFFFFu;
+        *reinterpret_cast<uint32_t*>(null_fleet.data() + 0x34u) = 0xBEEF3434u; // CFleet +4 poison
+
+        *reinterpret_cast<int32_t*>(combat_obj.data() + 0x32cu) = 1;
+        *reinterpret_cast<void***>(fleet_3.data() + 0x18u)      = hi_vt_true;
+        *reinterpret_cast<uint32_t*>(fleet_3.data() + 0x2cu)    = 0xDEAD2C2Cu; // CFleet -4 poison
+        *reinterpret_cast<uint32_t*>(fleet_3.data() + 0x30u)    = kAuraFleetH;
+        *reinterpret_cast<uint32_t*>(fleet_3.data() + 0x34u)    = 0xBEEF3434u; // CFleet +4 poison
+        *reinterpret_cast<void***>(fleet_3.data() + 0x38u)      = s_vt_fc;
+        uint32_t own_ship_h = 0x02000004u, emit_ship_h = 0x02000006u;
+        *reinterpret_cast<uint32_t**>(fleet_3.data() + 0x320u)  = &own_ship_h;
+        *reinterpret_cast<int32_t*>(fleet_3.data() + 0x32cu)    = 1;
+        *reinterpret_cast<uint32_t*>(fleet_3.data() + 0x448u)   = 0x3C000002u;
+        *reinterpret_cast<int32_t*>(fleet_3.data() + 0x7b4u)    = 1;
+        *reinterpret_cast<uint8_t**>(fleet_3.data() + 0x810u)   = combat_obj.data();
+        *reinterpret_cast<int32_t*>(fleet_3.data() + 0x1330u)   = -1;
+
+        *reinterpret_cast<int32_t*>(ship_aura_own.data() + 0x9dcu)  = 7;
+        *reinterpret_cast<uint32_t*>(ship_aura_own.data() + 0xa58u) = kAuraFleetH;
+        *reinterpret_cast<int32_t*>(ship_aura_emit.data() + 0xa0cu) = 11;
+        *reinterpret_cast<uint32_t**>(sys_5.data() + 0x1280u)       = &emit_ship_h;
+        *reinterpret_cast<int32_t*>(sys_5.data() + 0x128cu)         = 1;
+
+        uint8_t f_coord[0x30]{};
+        *reinterpret_cast<uint32_t*>(f_coord + 0x20u) = 0x09000005u;
+        g_p3h.fleet_coord_ptr = f_coord;
+        g_p3h.emitter_owner   = emitter_country.data();
+        g_p3h.expected_fowner = country_2.data();
+
+        uint64_t fleet_slots[16]{};
+        fleet_slots[3u * 2u + 1u] = reinterpret_cast<uint64_t>(fleet_3.data());
+        uint8_t fleet_pool[0x40]{};
+        *reinterpret_cast<uint64_t**>(fleet_pool + 0x18u) = fleet_slots;
+        *reinterpret_cast<uint32_t*>(fleet_pool + 0x20u)  = 8u;
+        *reinterpret_cast<int32_t*>(fleet_pool + 0x24u)   = 3;
+        *reinterpret_cast<uint8_t**>(mock_exe + mts::s4_micro_rva::kFleetPoolPtr) = fleet_pool;
+        *reinterpret_cast<uint8_t**>(mock_exe + mts::s4_micro_rva::kNullFleetPtr) = null_fleet.data();
+
+        std::vector<uint8_t> aura_data(8u * 0x98u, 0u);
+        std::vector<uint32_t> aura_inline_bufs(8u * 3u * 4u, 0u);
+        for (size_t s = 0; s < 8u; ++s) {
+            for (size_t a = 0; a < 3u; ++a) {
+                uint8_t* ah = aura_data.data() + s * 0x98u + a * 0x30u;
+                *reinterpret_cast<uint32_t**>(ah + 0x08u) = &aura_inline_bufs[(s * 3u + a) * 4u];
+                *reinterpret_cast<int32_t*>(ah + 0x10u)   = 4;
+            }
+        }
+        *reinterpret_cast<uint8_t**>(mock_exe + mts::s4_micro_rva::kAuraDataArr + 0x08u) = aura_data.data();
+        *reinterpret_cast<int32_t*>(mock_exe + mts::s4_micro_rva::kAuraDataArr + 0x14u)  = 8;
+
+        std::vector<uint8_t> gs(0x320u, 0u);
+        uint32_t gs_fhandles[2] = { 0x5B000003u /* stale fleet gen -> skipped */, kAuraFleetH };
+        *reinterpret_cast<uint32_t**>(gs.data() + 0x2f0u) = gs_fhandles;
+        *reinterpret_cast<int32_t*>(gs.data() + 0x2fcu)   = 2;
+        *reinterpret_cast<uint8_t**>(mock_exe + mts::s4_micro_rva::kGameStatePtrGlobal) = gs.data();
+
+        mts::invoke_opt_s4_m2_for_test();
+        const uint8_t* slot3_entry = aura_data.data() + 3u * 0x98u;
+        const bool aura_hit_ok =
+            (sys5_poison_04 != 0u) &&
+            (g_p3h.aura_p2_calls == 1u) &&
+            (g_p3h.last_aura_entry == slot3_entry) &&
+            (g_p3h.last_aura_sum == 18) &&
+            (*reinterpret_cast<const int32_t*>(slot3_entry + 0x14u) == 1) &&
+            (*reinterpret_cast<const int32_t*>(slot3_entry + 0x74u) == 1) &&
+            (*reinterpret_cast<const int32_t*>(aura_data.data() + 0u * 0x98u + 0x90u) == 0);
+
+        // Stale CCountry gen on fleet+0x448 -> resolve_country_fast (3H-071) returns null_country -> emitter skipped (sum == 7)
+        *reinterpret_cast<uint32_t*>(fleet_3.data() + 0x448u) = 0x3D000002u;
+        mts::invoke_opt_s4_m2_for_test();
+        check(aura_hit_ok && g_p3h.aura_p2_calls == 2u && g_p3h.last_aura_sum == 7,
+              "Phase 3H (3H-069..072, 3H-075): aura masks fleet handle to low-24 slot 3 and validates CCountry/CFleet/CGalObj generations");
+
+        // 4) 3H-076 (+ 3H-069): Combat Robin-Hood lookup uses full 32-bit fleet key (not low-24 masked index)
+        constexpr int32_t kRhCap = 16, kRhMask = kRhCap - 1;
+        std::vector<uint8_t> rh_buckets((kRhCap + 4) * 0xC0u, 0u);
+        auto insert_rh = [&](uint32_t key, uint32_t tag) {
+            int32_t idx = static_cast<int32_t>(mts::s4m_fnv1a_u32(key)) & kRhMask;
+            uint8_t psl = 1u;
+            while (rh_buckets[static_cast<size_t>(idx) * 0xC0u + 0x04u] >= psl) { ++idx; ++psl; }
+            uint8_t* b = rh_buckets.data() + static_cast<size_t>(idx) * 0xC0u;
+            b[0x04u] = psl;
+            *reinterpret_cast<uint32_t*>(b + 0x08u) = key;
+            *reinterpret_cast<uint32_t*>(b + 0x10u) = tag;
+        };
+        insert_rh(0x00000003u, 0xBAD00003u); // low-24-only trap!
+        insert_rh(0x5B000003u, 0xBAD05B03u); // wrong-generation trap!
+        insert_rh(kAuraFleetH, 0xCAFE5A03u); // exact full 32-bit fleet key (0x5A000003u)
+
+        *reinterpret_cast<uint8_t**>(mock_exe + mts::s4_micro_rva::kFleetCombatBuffMap + 0x08u) = rh_buckets.data();
+        *reinterpret_cast<int32_t*>(mock_exe + mts::s4_micro_rva::kFleetCombatBuffMap + 0x10u)  = 3;
+        *reinterpret_cast<int32_t*>(mock_exe + mts::s4_micro_rva::kFleetCombatBuffMap + 0x14u)  = kRhMask;
+
+        uint8_t* combat_ships[1] = { ship_aura_own.data() };
+        *reinterpret_cast<uint8_t***>(mock_exe + mts::s4_micro_rva::kStaticShipPtrArr + 0x08u) = combat_ships;
+        *reinterpret_cast<int32_t*>(mock_exe + mts::s4_micro_rva::kStaticShipPtrArr + 0x10u)   = 1;
+        *reinterpret_cast<int32_t*>(mock_exe + mts::s4_micro_rva::kStaticShipPtrArr + 0x14u)   = 1;
+
+        mts::invoke_opt_s4_m4_for_test(nullptr, nullptr);
+        check(g_p3h.combat_calls == 1u && g_p3h.last_combat_tag == 0xCAFE5A03u,
+              "Phase 3H (3H-069, 3H-076): UpdateShipParallel probes combat map with full 32-bit CFleet key (distinguished from low-24 key)");
+
+        mts::configure_opt_s4_phase3h_for_test(
+            nullptr, false, false, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
+        mts::configure_opt_s4_micro_for_test(0, 1u, nullptr, nullptr, nullptr, nullptr, nullptr, false);
+    }
+
+    if (hi_vt_mem) VirtualFree(hi_vt_mem, 0, MEM_RELEASE);
+    VirtualFree(mock_exe, 0, MEM_RELEASE);
+}
+
 } // namespace
 
 int main() {
@@ -1442,6 +1844,7 @@ int main() {
     test_disabled_contract();
     test_live_detour_alignment();
     test_phase2a_s4_ship_array_header_migration();
-    std::printf("\n=== Summary: %d PASS, %d FAIL ===\n", g_pass, g_fail);
+    test_phase3h_entity_handle_views();
+    std::printf("\n=== Summary: %d passed, %d failed ===\n", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;
 }

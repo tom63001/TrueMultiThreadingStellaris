@@ -39,8 +39,10 @@
         "opt_ai",
         "opt_daily",
         "opt_distmatrix",
+        "opt_micro",
         "opt_s4_ai",
         "opt_s4_daily",
+        "opt_s4_micro",
         "opt_s5_daily",
         "opt_s7_interior",
         "opt_s7m_border",
@@ -189,6 +191,12 @@
           "functions": {
             "resolve_galobj_pool_entity": [
               "handle"
+            ],
+            "s9d_ship_should_render_in_sys": [
+              "handle"
+            ],
+            "hk_ShipGraphicsMgrUpdate": [
+              "handle"
             ]
           }
         },
@@ -220,12 +228,35 @@
               "handle"
             ]
           }
+        },
+        "opt_micro": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_gal_obj_from_handle": [
+              "handle"
+            ],
+            "move_towards_formation_core": [
+              "handle"
+            ]
+          }
+        },
+        "opt_s4_micro": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_gal_obj_fast": [
+              "handle"
+            ],
+            "s4_move_towards_formation_shadow": [
+              "handle"
+            ]
+          }
         }
       },
-      "candidate_consumers": [
-        "opt_micro",
-        "opt_s4_micro"
-      ]
+      "candidate_consumers": []
     },
     {
       "semantic_id": "stellaris.CShip",
@@ -266,10 +297,13 @@
       ],
       "consumers": [
         "opt_daily",
+        "opt_micro",
+        "opt_s4_micro",
         "opt_s5_daily",
         "opt_s8b_fleet_serial",
         "opt_s9a_phase4_fleet",
         "opt_s9b_weapon_target",
+        "opt_s9c_ship_dmgmath",
         "opt_s9d_sys3d_render"
       ],
       "consumer_contracts": {
@@ -353,13 +387,42 @@
               "handle"
             ]
           }
+        },
+        "opt_micro": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_ship_from_handle": [
+              "handle"
+            ]
+          }
+        },
+        "opt_s4_micro": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_ship_fast": [
+              "handle"
+            ],
+            "detour_hangar_micro": [
+              "handle"
+            ]
+          }
+        },
+        "opt_s9c_ship_dmgmath": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_ship_from_pool_handle": [
+              "handle"
+            ]
+          }
         }
       },
-      "candidate_consumers": [
-        "opt_micro",
-        "opt_s4_micro",
-        "opt_s9c_ship_dmgmath"
-      ]
+      "candidate_consumers": []
     },
     {
       "semantic_id": "stellaris.CFleet",
@@ -395,7 +458,9 @@
       ],
       "consumers": [
         "opt_daily",
+        "opt_micro",
         "opt_s4_daily",
+        "opt_s4_micro",
         "opt_s5_daily",
         "opt_s8b_fleet_serial",
         "opt_s9a_phase4_fleet",
@@ -473,11 +538,44 @@
               "handle"
             ]
           }
+        },
+        "opt_micro": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_fleet_from_handle": [
+              "handle"
+            ],
+            "detour_update_ship_parallel_range": [
+              "handle"
+            ],
+            "micro_phase4_fast": [
+              "handle"
+            ],
+            "micro_phase9_fast": [
+              "handle"
+            ]
+          }
+        },
+        "opt_s4_micro": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_fleet_fast": [
+              "handle"
+            ],
+            "s4m2_aura_p1_and_diff_worker": [
+              "handle"
+            ],
+            "s4m4_ship_par_worker": [
+              "handle"
+            ]
+          }
         }
       },
       "candidate_consumers": [
-        "opt_micro",
-        "opt_s4_micro",
         "opt_s9b_weapon_target"
       ]
     },
@@ -521,8 +619,10 @@
       "consumers": [
         "opt_ai",
         "opt_daily",
+        "opt_micro",
         "opt_s4_ai",
         "opt_s4_daily",
+        "opt_s4_micro",
         "opt_s5_daily",
         "opt_s7_interior",
         "opt_s7m_border",
@@ -680,11 +780,29 @@
               "handle"
             ]
           }
+        },
+        "opt_micro": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_country_from_handle": [
+              "handle"
+            ]
+          }
+        },
+        "opt_s4_micro": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_country_fast": [
+              "handle"
+            ]
+          }
         }
       },
       "candidate_consumers": [
-        "opt_micro",
-        "opt_s4_micro",
         "opt_s7m_army"
       ]
     },

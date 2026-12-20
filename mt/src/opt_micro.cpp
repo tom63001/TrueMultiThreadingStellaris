@@ -12,6 +12,10 @@
 #include <xmmintrin.h>
 
 #include "mts_sdk/array_view.h"
+#include "mts_sdk/country_view.h"
+#include "mts_sdk/fleet_view.h"
+#include "mts_sdk/galactic_object_view.h"
+#include "mts_sdk/ship_view.h"
 #include "win64_v462_9281/layouts.g.h"
 
 namespace mts {
@@ -175,6 +179,15 @@ using V462PdxArrayLayout = ::mts::sdk::gen::win64_v462_9281::CPdxArrayHeaderLayo
 template <typename ElemT>
 using V462PdxArrayConstView = ::mts::sdk::PdxArrayConstView<ElemT, V462PdxArrayLayout>;
 static_assert(sizeof(V462PdxArrayConstView<uint8_t*>) == sizeof(void*));
+
+using V462FleetConstView   = ::mts::sdk::FleetConstView<::mts::sdk::gen::win64_v462_9281::CFleetLayout>;
+using V462ShipConstView    = ::mts::sdk::ShipConstView<::mts::sdk::gen::win64_v462_9281::CShipLayout>;
+using V462CountryConstView = ::mts::sdk::CountryConstView<::mts::sdk::gen::win64_v462_9281::CCountryLayout>;
+using V462GalObjConstView  = ::mts::sdk::GalacticObjectConstView<::mts::sdk::gen::win64_v462_9281::CGalacticObjectLayout>;
+static_assert(sizeof(V462FleetConstView)   == sizeof(void*));
+static_assert(sizeof(V462ShipConstView)    == sizeof(void*));
+static_assert(sizeof(V462CountryConstView) == sizeof(void*));
+static_assert(sizeof(V462GalObjConstView)  == sizeof(void*));
 
 // 6 Detour prologues (all pdata=True, clean 5B stolen)
 constexpr uint8_t kSigSinQuarterTurn[12] = {
@@ -586,7 +599,7 @@ inline uint8_t* resolve_fleet_from_handle(uint32_t handle) {
         if (idx < *reinterpret_cast<const uint32_t*>(pool + 0x20)) {
             const uint8_t* const* slots = *reinterpret_cast<const uint8_t* const* const*>(pool + 0x18);
             uint8_t* obj = const_cast<uint8_t*>(slots[static_cast<size_t>(idx) * 2u + 1u]);
-            if (obj && *reinterpret_cast<const uint32_t*>(obj + 0x30) == handle) {
+            if (obj && V462FleetConstView::from_raw(obj).handle().raw() == handle) {
                 return obj;
             }
         }
@@ -601,7 +614,7 @@ inline uint8_t* resolve_ship_from_handle(uint32_t handle) {
         if (idx < *reinterpret_cast<const uint32_t*>(pool + 0x20)) {
             const uint8_t* const* slots = *reinterpret_cast<const uint8_t* const* const*>(pool + 0x18);
             uint8_t* obj = const_cast<uint8_t*>(slots[static_cast<size_t>(idx) * 2u + 1u]);
-            if (obj && *reinterpret_cast<const uint32_t*>(obj + 0x18) == handle) {
+            if (obj && V462ShipConstView::from_raw(obj).handle().raw() == handle) {
                 return obj;
             }
         }
@@ -616,7 +629,7 @@ inline uint8_t* resolve_country_from_handle(uint32_t handle) {
         if (idx < *reinterpret_cast<const uint32_t*>(pool + 0x20)) {
             const uint8_t* const* slots = *reinterpret_cast<const uint8_t* const* const*>(pool + 0x18);
             uint8_t* obj = const_cast<uint8_t*>(slots[static_cast<size_t>(idx) * 2u + 1u]);
-            if (obj && *reinterpret_cast<const uint32_t*>(obj + 0x20) == handle) {
+            if (obj && V462CountryConstView::from_raw(obj).handle().raw() == handle) {
                 return obj;
             }
         }
@@ -631,7 +644,7 @@ inline uint8_t* resolve_gal_obj_from_handle(uint32_t handle) {
         if (idx < *reinterpret_cast<const uint32_t*>(pool + 0x20)) {
             const uint8_t* const* slots = *reinterpret_cast<const uint8_t* const* const*>(pool + 0x18);
             uint8_t* obj = const_cast<uint8_t*>(slots[static_cast<size_t>(idx) * 2u + 1u]);
-            if (obj && *reinterpret_cast<const uint32_t*>(obj + 0x08) == handle) {
+            if (obj && V462GalObjConstView::from_raw(obj).handle().raw() == handle) {
                 return obj;
             }
         }
@@ -999,7 +1012,7 @@ void move_towards_formation_core(uint8_t* ship, uint8_t* pos, int64_t* angle_ptr
             const int64_t vx = fixed_mul_exact(fixed_mul_exact(fixed_div_exact(dx, dist), spd), 10000LL);
             const int64_t vy = fixed_mul_exact(fixed_mul_exact(fixed_div_exact(dy, dist), spd), 10000LL);
             const uint8_t* gal = g_micro.fn_coord_get_gal_obj(pos);
-            *reinterpret_cast<uint32_t*>(pos + 0x20) = *reinterpret_cast<const uint32_t*>(gal + 0x08);
+            *reinterpret_cast<uint32_t*>(pos + 0x20) = V462GalObjConstView::from_raw(gal).handle().raw();
             *reinterpret_cast<int64_t*>(pos + 0x08)  = cur_x + vx;
             *reinterpret_cast<int64_t*>(pos + 0x10)  = cur_y + vy;
             if (*reinterpret_cast<const uint8_t*>(pos + 0x25) != 0 &&
@@ -1062,7 +1075,7 @@ void move_towards_formation_core(uint8_t* ship, uint8_t* pos, int64_t* angle_ptr
     const int64_t mx = fixed_mul_exact(fixed_mul_exact(nx, new_spd), 10000LL);
     const int64_t my = fixed_mul_exact(fixed_mul_exact(ny, new_spd), 10000LL);
     const uint8_t* gal = resolve_gal_obj_from_handle(*reinterpret_cast<const uint32_t*>(pos + 0x20));
-    *reinterpret_cast<uint32_t*>(pos + 0x20) = *reinterpret_cast<const uint32_t*>(gal + 0x08);
+    *reinterpret_cast<uint32_t*>(pos + 0x20) = V462GalObjConstView::from_raw(gal).handle().raw();
     *reinterpret_cast<int64_t*>(pos + 0x08)  = cur_x + mx;
     *reinterpret_cast<int64_t*>(pos + 0x10)  = cur_y + my;
     if (*reinterpret_cast<const uint8_t*>(pos + 0x25) != 0 &&
@@ -1215,7 +1228,7 @@ void __fastcall detour_update_ship_parallel_range(void* ctx, const int32_t* rang
         }
 
         // Zero-copy read-only lookup in g_FleetCombatBuffMap (0 allocs, 0 copies, 0 frees!)
-        const uint32_t fleet_id = *reinterpret_cast<const uint32_t*>(fleet + 0x30);
+        const uint32_t fleet_id = V462FleetConstView::from_raw(fleet).handle().raw();
         const uint8_t* val_ptr  = probe_fleet_combat_map(map_hdr, fleet_id);
         const CombatTargetCacheRaw* cache_ptr = val_ptr
             ? reinterpret_cast<const CombatTargetCacheRaw*>(val_ptr)
@@ -1290,7 +1303,7 @@ extern "C" void __fastcall micro_phase4_fast(int64_t fleet_count) {
         g_micro.fn_build_target_cache(&local_cache, fleet);
         g_micro.fn_fleet_micro_combat(fleet, &local_cache);
 
-        const uint32_t key  = *reinterpret_cast<const uint32_t*>(fleet + 0x30);
+        const uint32_t key  = V462FleetConstView::from_raw(fleet).handle().raw();
         const uint32_t hash = fnv1a_u32(key);
         MapInsertResult res{};
         g_micro.fn_combat_map_insert(nullptr, &res, hash, &key, &g_micro.empty_cache);
@@ -1341,7 +1354,7 @@ extern "C" void __fastcall micro_phase9_fast(int64_t fleet_count) {
 
         // Missile manager at fleet + 0x910: skip hash lookup & 7-vector copy completely when size (+0x1c) <= 0!
         if (*reinterpret_cast<const int32_t*>(fleet + 0x910 + 0x1c) > 0) {
-            const uint32_t fleet_id = *reinterpret_cast<const uint32_t*>(fleet + 0x30);
+            const uint32_t fleet_id = V462FleetConstView::from_raw(fleet).handle().raw();
             const uint8_t* val_ptr  = probe_fleet_combat_map(map_hdr, fleet_id);
             const CombatTargetCacheRaw* cache_ptr = val_ptr
                 ? reinterpret_cast<const CombatTargetCacheRaw*>(val_ptr)
@@ -2090,6 +2103,73 @@ void configure_opt_micro_m1_for_test(
 
 void invoke_opt_micro_m1_for_test(uint8_t* game_state, int64_t r12_count) noexcept {
     micro_ship_serial_fast(game_state, r12_count);
+}
+
+void micro_test_configure_phase3h_env(const MicroPhase3HTestEnv* env) noexcept {
+    g_micro.pool.shutdown(false);
+    g_micro.exe_base               = env ? env->exe_base               : 0;
+    g_micro.sin_lut                = env ? const_cast<int32_t*>(env->sin_lut) : nullptr;
+    g_micro.fn_get_debug_tracker   = env ? env->fn_get_debug_tracker   : nullptr;
+    g_micro.fn_get_debug_slot      = env ? env->fn_get_debug_slot      : nullptr;
+    g_micro.fn_coord_get_gal_obj   = env ? env->fn_coord_get_gal_obj   : nullptr;
+    g_micro.fn_coord_update_z      = env ? env->fn_coord_update_z      : nullptr;
+    g_micro.fn_fixed_atan2         = env ? env->fn_fixed_atan2         : nullptr;
+    g_micro.fn_ship_micro_par_body = env ? env->fn_ship_micro_par_body : nullptr;
+    g_micro.fn_build_target_cache  = env ? env->fn_build_target_cache  : nullptr;
+    g_micro.fn_fleet_micro_combat  = env ? env->fn_fleet_micro_combat  : nullptr;
+    g_micro.fn_combat_map_insert   = env ? env->fn_combat_map_insert   : nullptr;
+    g_micro.fn_combat_cache_move   = env ? env->fn_combat_cache_move   : nullptr;
+    g_micro.fn_combat_cache_dtor   = env ? env->fn_combat_cache_dtor   : nullptr;
+    g_micro.fn_strikecraft_micro   = env ? env->fn_strikecraft_micro   : nullptr;
+    g_micro.fn_missile_micro       = env ? env->fn_missile_micro       : nullptr;
+    g_micro.m4_phase4_calls          = 0;
+    g_micro.m4_phase4_noncombat_skip = 0;
+    g_micro.m4_phase4_combat_insert  = 0;
+    g_micro.m4_phase9_calls          = 0;
+    g_micro.m4_phase9_missiles_run   = 0;
+    g_micro.m4_phase9_strikecraft    = 0;
+    if (env && env->exe_base != 0) {
+        init_empty_combat_cache(&g_micro.empty_cache);
+    } else {
+        std::memset(g_micro.empty_cache.raw, 0, sizeof(g_micro.empty_cache.raw));
+    }
+}
+
+uint8_t* micro_test_resolve_fleet(uint32_t handle) noexcept {
+    return resolve_fleet_from_handle(handle);
+}
+
+uint8_t* micro_test_resolve_ship(uint32_t handle) noexcept {
+    return resolve_ship_from_handle(handle);
+}
+
+uint8_t* micro_test_resolve_country(uint32_t handle) noexcept {
+    return resolve_country_from_handle(handle);
+}
+
+uint8_t* micro_test_resolve_gal_obj(uint32_t handle) noexcept {
+    return resolve_gal_obj_from_handle(handle);
+}
+
+void micro_test_move_towards_formation_core(uint8_t* ship, uint8_t* pos, int64_t* angle_ptr,
+                                            int64_t* dir_ptr, int64_t* speed_ptr) noexcept {
+    move_towards_formation_core(ship, pos, angle_ptr, dir_ptr, speed_ptr, false, nullptr);
+}
+
+void micro_test_update_ship_parallel_range(void* ctx, const int32_t* range) noexcept {
+    detour_update_ship_parallel_range(ctx, range);
+}
+
+void micro_test_phase4_fast(int64_t fleet_count) noexcept {
+    micro_phase4_fast(fleet_count);
+}
+
+void micro_test_phase9_fast(int64_t fleet_count) noexcept {
+    micro_phase9_fast(fleet_count);
+}
+
+const CombatTargetCacheRaw* micro_test_get_empty_cache() noexcept {
+    return &g_micro.empty_cache;
 }
 
 } // namespace mts

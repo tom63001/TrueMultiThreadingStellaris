@@ -281,6 +281,11 @@ struct S9cTestMockEnv {
 };
 
 void configure_s9c_test_mock_env(const S9cTestMockEnv* env) noexcept;
+void*   s9c_test_resolve_ship_from_pool_handle(uint32_t handle) noexcept;
+uint8_t s9c_test_invoke_comp_is_target_in_range_arc(
+    void*          weapon_comp,
+    const int64_t* range_sq_minmax,
+    const void*    target_coord) noexcept;
 
 // ============================================================================
 // Stage 9C Module Lifecycle, Verify Table & Telemetry Entry Points

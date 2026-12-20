@@ -196,4 +196,35 @@ OptModuleResult init_opt_micro(const MtContext& ctx);
 void            shutdown_opt_micro(bool process_terminating);
 void            append_opt_micro_json(char* buf, size_t buf_cap, size_t* pos);
 
+// Hermetic unit-test entry points for Phase 3H entity handle views (`mt/test/test_micro.cpp`).
+struct MicroPhase3HTestEnv {
+    uintptr_t      exe_base               = 0;
+    const int32_t* sin_lut                = nullptr;
+    void*          (__fastcall* fn_get_debug_tracker)()                                                                                                  = nullptr;
+    uint8_t*       (__fastcall* fn_get_debug_slot)(void* tracker)                                                                                        = nullptr;
+    uint8_t*       (__fastcall* fn_coord_get_gal_obj)(const uint8_t* coord)                                                                              = nullptr;
+    void           (__fastcall* fn_coord_update_z)(uint8_t* coord)                                                                                       = nullptr;
+    int64_t*       (__fastcall* fn_fixed_atan2)(int64_t* out, const int64_t* y, const int64_t* x)                                                        = nullptr;
+    void           (__fastcall* fn_ship_micro_par_body)(uint8_t* ship, uint32_t rng, const CombatTargetCacheRaw* cache)                                  = nullptr;
+    CombatTargetCacheRaw* (__fastcall* fn_build_target_cache)(CombatTargetCacheRaw* out, uint8_t* fleet)                                                 = nullptr;
+    void           (__fastcall* fn_fleet_micro_combat)(uint8_t* fleet, const CombatTargetCacheRaw* cache)                                                = nullptr;
+    void*          (__fastcall* fn_combat_map_insert)(void* dummy, void* out_iter, uint32_t hash, const uint32_t* key, const CombatTargetCacheRaw* val)  = nullptr;
+    void*          (__fastcall* fn_combat_cache_move)(void* dst, void* src)                                                                              = nullptr;
+    void           (__fastcall* fn_combat_cache_dtor)(void* cache)                                                                                       = nullptr;
+    void           (__fastcall* fn_strikecraft_micro)(uint8_t* sc_mgr)                                                                                   = nullptr;
+    void           (__fastcall* fn_missile_micro)(uint8_t* missile_mgr, const CombatTargetCacheRaw* cache)                                               = nullptr;
+};
+
+void                        micro_test_configure_phase3h_env(const MicroPhase3HTestEnv* env) noexcept;
+uint8_t*                    micro_test_resolve_fleet(uint32_t handle) noexcept;
+uint8_t*                    micro_test_resolve_ship(uint32_t handle) noexcept;
+uint8_t*                    micro_test_resolve_country(uint32_t handle) noexcept;
+uint8_t*                    micro_test_resolve_gal_obj(uint32_t handle) noexcept;
+void                        micro_test_move_towards_formation_core(uint8_t* ship, uint8_t* pos, int64_t* angle_ptr,
+                                                                   int64_t* dir_ptr, int64_t* speed_ptr) noexcept;
+void                        micro_test_update_ship_parallel_range(void* ctx, const int32_t* range) noexcept;
+void                        micro_test_phase4_fast(int64_t fleet_count) noexcept;
+void                        micro_test_phase9_fast(int64_t fleet_count) noexcept;
+const CombatTargetCacheRaw* micro_test_get_empty_cache() noexcept;
+
 } // namespace mts

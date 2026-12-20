@@ -20,9 +20,14 @@
 #include <new>
 #include <windows.h>
 
+#include "mts_sdk/ship_view.h"
+#include "win64_v462_9281/layouts.g.h"
+
 namespace mts::s9 {
 
 namespace {
+
+using V462ShipConstView = ::mts::sdk::ShipConstView<::mts::sdk::gen::win64_v462_9281::CShipLayout>;
 
 // ============================================================================
 // Audited 12-Byte Prologue Signatures (Stellaris v4.6.2 9281, TS=0x6b12a621)
@@ -507,7 +512,7 @@ __forceinline void* resolve_ship_from_pool_handle(uint32_t handle) noexcept {
             const uint8_t* const slots = *reinterpret_cast<const uint8_t* const*>(pool + 0x18);
             void* const ship = *reinterpret_cast<void* const*>(slots + static_cast<size_t>(idx) * 16u + 8u);
             if (ship != nullptr &&
-                *reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(ship) + 0x18) == handle) {
+                V462ShipConstView::from_raw(ship).handle().raw() == handle) {
                 return ship;
             }
         }
@@ -1567,6 +1572,18 @@ void configure_s9c_test_mock_env(const S9cTestMockEnv* env) noexcept {
 
     g_s9c.fn_check_firing_arc   = reinterpret_cast<CompCheckArcFn>(env->fn_check_firing_arc);
     g_s9c.fn_crandom_draw_int   = reinterpret_cast<CRandomDrawIntFn>(env->fn_crandom_draw_int);
+}
+
+void* s9c_test_resolve_ship_from_pool_handle(uint32_t handle) noexcept {
+    return resolve_ship_from_pool_handle(handle);
+}
+
+uint8_t s9c_test_invoke_comp_is_target_in_range_arc(
+    void*          weapon_comp,
+    const int64_t* range_sq_minmax,
+    const void*    target_coord) noexcept
+{
+    return hk_s9c3_comp_is_target_in_range_arc(weapon_comp, range_sq_minmax, target_coord);
 }
 
 // ============================================================================

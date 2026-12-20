@@ -17,8 +17,13 @@
 #include <random>
 #include <string>
 #include <thread>
+#include <type_traits>
+#include <utility>
 #include <vector>
 #include <windows.h>
+
+#include "mts_sdk/ship_view.h"
+#include "win64_v462_9281/layouts.g.h"
 
 namespace {
 
@@ -1338,6 +1343,185 @@ void test_hermetic_ci_mock_lifecycle() {
     VirtualFree(syn_base, 0, MEM_RELEASE);
 }
 
+// ============================================================================
+// [Test 7] Phase 3H (3H-078) ShipConstView::handle() Pool Resolution & S9C3
+// ============================================================================
+const uint8_t* __fastcall mock_p3h_ship20_get_coord(void* sub20) noexcept {
+    return static_cast<const uint8_t*>(sub20) + 0xa88u;
+}
+
+void test_phase3h_ship_const_view_pool_handle_resolution() {
+    std::printf("[Test 7] Phase 3H (3H-078) ShipConstView::handle() neighbor poison, pool edges & sentinel vs nullptr...\n");
+
+    using Layout = ::mts::sdk::gen::win64_v462_9281::CShipLayout;
+    using View   = ::mts::sdk::ShipConstView<Layout>;
+
+    static_assert(std::is_same_v<decltype(std::declval<const View&>().handle()),
+                                 ::mts::sdk::PdxRef<::mts::sdk::CShip>>,
+                  "ShipConstView::handle() must return PdxRef<CShip>");
+    static_assert(Layout::kHandleCanRead && !Layout::kHandleCanWrite,
+                  "CShipLayout.handle must be read-only");
+    static_assert(Layout::kHandleOffset.bytes() == 0x18u && Layout::kHandleSize == 4u,
+                  "CShipLayout.handle must be 4B at +0x18");
+
+    check(Layout::kHandleCanRead && !Layout::kHandleCanWrite &&
+          Layout::kHandleOffset.bytes() == 0x18u &&
+          View::from_raw(nullptr).is_null(),
+          "Phase 3H ShipConstView<CShipLayout> read-only PdxRef<CShip> traits at +0x18");
+
+    constexpr uint32_t kPoisonLo = 0xDEADBEEFu; // +0x14
+    constexpr uint32_t kPoisonHi = 0xCAFEBABEu; // +0x1c
+
+    alignas(16) uint8_t live_ship[0xC00]  = {};
+    alignas(16) uint8_t stale_ship[0xC00] = {};
+    alignas(16) uint8_t null_ship[0xC00]  = {};
+
+    uintptr_t vt_ship20[4] = {};
+    vt_ship20[1] = reinterpret_cast<uintptr_t>(&mock_p3h_ship20_get_coord);
+    uintptr_t* p_vt20 = vt_ship20;
+
+    for (uint8_t* s : { live_ship, stale_ship, null_ship }) {
+        std::memcpy(s + 0x20u, &p_vt20, sizeof(p_vt20));
+        std::memcpy(s + 0x14u, &kPoisonLo, sizeof(kPoisonLo));
+        std::memcpy(s + 0x1cu, &kPoisonHi, sizeof(kPoisonHi));
+    }
+
+    constexpr uint32_t kLiveHandle      = 0x80000001u; // slot 1, high-bit gen 0x80
+    constexpr uint32_t kStaleShipHandle = 0x81000002u; // slot 2, gen 0x81 stored on ship
+    constexpr uint32_t kStaleQueryH     = 0x82000002u; // slot 2, gen 0x82 queried (mismatch!)
+    constexpr uint32_t kNullShipHandle  = 0xFFFFFFFFu;
+
+    std::memcpy(live_ship  + 0x18u, &kLiveHandle,      sizeof(kLiveHandle));
+    std::memcpy(stale_ship + 0x18u, &kStaleShipHandle, sizeof(kStaleShipHandle));
+    std::memcpy(null_ship  + 0x18u, &kNullShipHandle,  sizeof(kNullShipHandle));
+
+    // Poison stale_ship neighbors +0x14 and +0x1c with kStaleQueryH so any off-by-4 read falsely matches!
+    std::memcpy(stale_ship + 0x14u, &kStaleQueryH, sizeof(kStaleQueryH));
+    std::memcpy(stale_ship + 0x1cu, &kStaleQueryH, sizeof(kStaleQueryH));
+
+    // Pool with cap=4: slot 0 = empty (nullptr), slot 1 = live_ship, slot 2 = stale_ship, slot 3 = empty
+    alignas(16) uint8_t pool_slots[16 * 4] = {};
+    void* p_live  = live_ship;
+    void* p_stale = stale_ship;
+    std::memcpy(pool_slots + 1u * 16u + 8u, &p_live,  sizeof(p_live));
+    std::memcpy(pool_slots + 2u * 16u + 8u, &p_stale, sizeof(p_stale));
+
+    alignas(16) uint8_t ship_pool[0x40] = {};
+    uint8_t* p_slots = pool_slots;
+    uint32_t pool_cap = 4u;
+    std::memcpy(ship_pool + 0x18u, &p_slots,  sizeof(p_slots));
+    std::memcpy(ship_pool + 0x20u, &pool_cap, sizeof(pool_cap));
+
+    alignas(16) uint8_t zero_cap_pool[0x40] = {};
+    uint32_t zero_cap = 0u;
+    std::memcpy(zero_cap_pool + 0x18u, &p_slots,  sizeof(p_slots));
+    std::memcpy(zero_cap_pool + 0x20u, &zero_cap, sizeof(zero_cap));
+
+    const uint8_t* active_pool_ptr = ship_pool;
+    const uint8_t* null_pool_ptr   = nullptr;
+    const uint8_t* empty_pool_ptr  = zero_cap_pool;
+    void*          sentinel_ptr    = null_ship;
+    void*          null_ship_zero  = nullptr;
+
+    mts::s9::S9cTestMockEnv env{};
+    env.va_ship_get_coord = reinterpret_cast<uintptr_t>(&mock_p3h_ship20_get_coord);
+
+    // 1. Empty pool (p_ship_pool == nullptr, *p_ship_pool == nullptr, and cap == 0): sentinel vs nullptr
+    env.p_ship_pool = nullptr;
+    env.p_null_ship = &sentinel_ptr;
+    mts::s9::configure_s9c_test_mock_env(&env);
+    check(mts::s9::s9c_test_resolve_ship_from_pool_handle(kLiveHandle) == null_ship,
+          "3H-078 null p_ship_pool returns non-null null_ship sentinel");
+
+    env.p_ship_pool = &null_pool_ptr;
+    mts::s9::configure_s9c_test_mock_env(&env);
+    check(mts::s9::s9c_test_resolve_ship_from_pool_handle(kLiveHandle) == null_ship,
+          "3H-078 *p_ship_pool == nullptr returns non-null null_ship sentinel");
+
+    env.p_ship_pool = &empty_pool_ptr;
+    mts::s9::configure_s9c_test_mock_env(&env);
+    check(mts::s9::s9c_test_resolve_ship_from_pool_handle(0u) == null_ship,
+          "3H-078 empty pool (cap == 0) returns non-null null_ship sentinel");
+
+    env.p_null_ship = nullptr;
+    mts::s9::configure_s9c_test_mock_env(&env);
+    check(mts::s9::s9c_test_resolve_ship_from_pool_handle(0u) == nullptr,
+          "3H-078 empty pool with p_null_ship == nullptr returns nullptr (distinct from sentinel)");
+
+    env.p_ship_pool = &null_pool_ptr;
+    env.p_null_ship = &null_ship_zero;
+    mts::s9::configure_s9c_test_mock_env(&env);
+    check(mts::s9::s9c_test_resolve_ship_from_pool_handle(kLiveHandle) == nullptr,
+          "3H-078 *p_ship_pool == nullptr with *p_null_ship == nullptr returns nullptr");
+
+    // 2. Active pool: live match, OOB capacity, empty slot, stale generation (sentinel vs nullptr)
+    env.p_ship_pool = &active_pool_ptr;
+    env.p_null_ship = &sentinel_ptr;
+    mts::s9::configure_s9c_test_mock_env(&env);
+
+    check(mts::s9::s9c_test_resolve_ship_from_pool_handle(kLiveHandle) == live_ship,
+          "3H-078 matching high-bit handle resolves exact live_ship under +0x14/+0x1c poison");
+    check(mts::s9::s9c_test_resolve_ship_from_pool_handle(0x80000004u) == null_ship &&
+          mts::s9::s9c_test_resolve_ship_from_pool_handle(0xFFFFFFFFu) == null_ship,
+          "3H-078 OOB capacity (idx == cap and 0x00FFFFFF) returns null_ship sentinel");
+    check(mts::s9::s9c_test_resolve_ship_from_pool_handle(0x00000000u) == null_ship &&
+          mts::s9::s9c_test_resolve_ship_from_pool_handle(0x80000003u) == null_ship,
+          "3H-078 empty slot (nullptr slot object) returns null_ship sentinel");
+    check(mts::s9::s9c_test_resolve_ship_from_pool_handle(kStaleQueryH) == null_ship &&
+          mts::s9::s9c_test_resolve_ship_from_pool_handle(0x00000002u) == null_ship &&
+          mts::s9::s9c_test_resolve_ship_from_pool_handle(kStaleShipHandle) == stale_ship,
+          "3H-078 stale generation rejects mismatched high byte despite +0x14/+0x1c handle poison");
+
+    env.p_null_ship = nullptr;
+    mts::s9::configure_s9c_test_mock_env(&env);
+    check(mts::s9::s9c_test_resolve_ship_from_pool_handle(kLiveHandle) == live_ship &&
+          mts::s9::s9c_test_resolve_ship_from_pool_handle(0x80000004u) == nullptr &&
+          mts::s9::s9c_test_resolve_ship_from_pool_handle(0x00000000u) == nullptr &&
+          mts::s9::s9c_test_resolve_ship_from_pool_handle(kStaleQueryH) == nullptr,
+          "3H-078 OOB, empty slot, and stale generation return nullptr when p_null_ship is unbound");
+
+    // 3. End-to-end S9C3 consumer parity (live ship in-range vs fallback null_ship out-of-range)
+    env.p_null_ship = &sentinel_ptr;
+    mts::s9::configure_s9c_test_mock_env(&env);
+
+    const int64_t live_xy[2] = { 1000000LL, -2000000LL };
+    const int64_t null_xy[2] = { 90000000LL, 90000000LL };
+    std::memcpy(live_ship + 0xaa8u + 0x08u, &live_xy[0], 8);
+    std::memcpy(live_ship + 0xaa8u + 0x10u, &live_xy[1], 8);
+    std::memcpy(null_ship + 0xaa8u + 0x08u, &null_xy[0], 8);
+    std::memcpy(null_ship + 0xaa8u + 0x10u, &null_xy[1], 8);
+
+    alignas(16) uint8_t parent60[0x100]   = {};
+    alignas(16) uint8_t tmpl50[0x1200]    = {};
+    alignas(16) uint8_t weapon_comp[0x100] = {};
+    uint8_t* p_par60  = parent60;
+    uint8_t* p_tmpl50 = tmpl50;
+    std::memcpy(weapon_comp + 0x50u, &p_tmpl50, 8);
+    std::memcpy(weapon_comp + 0x60u, &p_par60,  8);
+    weapon_comp[0xc0u] = 0u; // 360-degree turret
+
+    const int64_t range_sq[2]     = { 0LL, 5000000LL };
+    const int64_t target_coord[3] = { 0LL, 1050000LL, -2050000LL };
+
+    std::memcpy(parent60 + 0x80u, &kLiveHandle, 4);
+    const uint8_t hit_live = mts::s9::s9c_test_invoke_comp_is_target_in_range_arc(weapon_comp, range_sq, target_coord);
+    std::memcpy(parent60 + 0x80u, &kStaleQueryH, 4);
+    const uint8_t hit_stale = mts::s9::s9c_test_invoke_comp_is_target_in_range_arc(weapon_comp, range_sq, target_coord);
+
+    const bool poison_intact =
+        *reinterpret_cast<const uint32_t*>(live_ship  + 0x14u) == kPoisonLo &&
+        *reinterpret_cast<const uint32_t*>(live_ship  + 0x1cu) == kPoisonHi &&
+        *reinterpret_cast<const uint32_t*>(stale_ship + 0x14u) == kStaleQueryH &&
+        *reinterpret_cast<const uint32_t*>(stale_ship + 0x1cu) == kStaleQueryH &&
+        *reinterpret_cast<const uint32_t*>(null_ship  + 0x14u) == kPoisonLo &&
+        *reinterpret_cast<const uint32_t*>(null_ship  + 0x1cu) == kPoisonHi;
+
+    check(hit_live == 1u && hit_stale == 0u && poison_intact,
+          "3H-078 S9C3 consumer resolves live ship vs stale->null_ship sentinel with +0x14/+0x1c poison intact");
+
+    mts::s9::configure_s9c_test_mock_env(nullptr);
+}
+
 } // namespace
 
 int main() {
@@ -1349,6 +1533,7 @@ int main() {
     test_avx2_multi_mod_lookup();
     test_live_pe_detours_and_shadow_verify();
     test_hermetic_ci_mock_lifecycle();
+    test_phase3h_ship_const_view_pool_handle_resolution();
 
     std::printf("\n=== Summary: %d passed, %d failed ===\n", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;

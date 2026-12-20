@@ -12,6 +12,10 @@
 #include <xmmintrin.h>
 
 #include "mts_sdk/array_view.h"
+#include "mts_sdk/country_view.h"
+#include "mts_sdk/fleet_view.h"
+#include "mts_sdk/galactic_object_view.h"
+#include "mts_sdk/ship_view.h"
 #include "win64_v462_9281/layouts.g.h"
 
 namespace mts {
@@ -350,6 +354,11 @@ using V462PdxArrayLayout = ::mts::sdk::gen::win64_v462_9281::CPdxArrayHeaderLayo
 template <typename ElemT>
 using V462PdxArrayConstView = ::mts::sdk::PdxArrayConstView<ElemT, V462PdxArrayLayout>;
 static_assert(sizeof(V462PdxArrayConstView<uint8_t*>) == sizeof(void*));
+
+using V462FleetConstView   = ::mts::sdk::FleetConstView<::mts::sdk::gen::win64_v462_9281::CFleetLayout>;
+using V462ShipConstView    = ::mts::sdk::ShipConstView<::mts::sdk::gen::win64_v462_9281::CShipLayout>;
+using V462CountryConstView = ::mts::sdk::CountryConstView<::mts::sdk::gen::win64_v462_9281::CCountryLayout>;
+using V462GalObjConstView  = ::mts::sdk::GalacticObjectConstView<::mts::sdk::gen::win64_v462_9281::CGalacticObjectLayout>;
 
 // 5 Detour prologues (all pdata=True, clean 5B stolen)
 constexpr uint8_t kSigFleetMoveMgrMicro[12] = {
@@ -846,7 +855,7 @@ inline uint8_t* resolve_fleet_fast(const uint8_t* pool, uint8_t* null_fleet, uin
         if (idx < *reinterpret_cast<const uint32_t*>(pool + 0x20)) {
             const uint8_t* const* slots = *reinterpret_cast<const uint8_t* const* const*>(pool + 0x18);
             uint8_t* obj = const_cast<uint8_t*>(slots[static_cast<size_t>(idx) * 2u + 1u]);
-            if (obj && *reinterpret_cast<const uint32_t*>(obj + 0x30) == handle) {
+            if (obj && V462FleetConstView::from_raw(obj).handle().raw() == handle) {
                 return obj;
             }
         }
@@ -860,7 +869,7 @@ inline uint8_t* resolve_ship_fast(const uint8_t* pool, uint8_t* null_ship, uint3
         if (idx < *reinterpret_cast<const uint32_t*>(pool + 0x20)) {
             const uint8_t* const* slots = *reinterpret_cast<const uint8_t* const* const*>(pool + 0x18);
             uint8_t* obj = const_cast<uint8_t*>(slots[static_cast<size_t>(idx) * 2u + 1u]);
-            if (obj && *reinterpret_cast<const uint32_t*>(obj + 0x18) == handle) {
+            if (obj && V462ShipConstView::from_raw(obj).handle().raw() == handle) {
                 return obj;
             }
         }
@@ -874,7 +883,7 @@ inline uint8_t* resolve_country_fast(const uint8_t* pool, uint8_t* null_country,
         if (idx < *reinterpret_cast<const uint32_t*>(pool + 0x20)) {
             const uint8_t* const* slots = *reinterpret_cast<const uint8_t* const* const*>(pool + 0x18);
             uint8_t* obj = const_cast<uint8_t*>(slots[static_cast<size_t>(idx) * 2u + 1u]);
-            if (obj && *reinterpret_cast<const uint32_t*>(obj + 0x20) == handle) {
+            if (obj && V462CountryConstView::from_raw(obj).handle().raw() == handle) {
                 return obj;
             }
         }
@@ -888,7 +897,7 @@ inline uint8_t* resolve_gal_obj_fast(const uint8_t* pool, uint8_t* null_gal, uin
         if (idx < *reinterpret_cast<const uint32_t*>(pool + 0x20)) {
             const uint8_t* const* slots = *reinterpret_cast<const uint8_t* const* const*>(pool + 0x18);
             uint8_t* obj = const_cast<uint8_t*>(slots[static_cast<size_t>(idx) * 2u + 1u]);
-            if (obj && *reinterpret_cast<const uint32_t*>(obj + 0x08) == handle) {
+            if (obj && V462GalObjConstView::from_raw(obj).handle().raw() == handle) {
                 return obj;
             }
         }
@@ -1362,7 +1371,7 @@ inline void s4_move_towards_formation_shadow(uint8_t* ship, int64_t two_pi, int6
             const int64_t vx = s4m_fixed_mul_exact(s4m_fixed_mul_exact(s4_fixed_div_exact(dx, dist), spd), 10000LL);
             const int64_t vy = s4m_fixed_mul_exact(s4m_fixed_mul_exact(s4_fixed_div_exact(dy, dist), spd), 10000LL);
             const uint8_t* gal = g_s4m.fn_coord_get_gal(pos);
-            *reinterpret_cast<uint32_t*>(pos + 0x20) = *reinterpret_cast<const uint32_t*>(gal + 0x08);
+            *reinterpret_cast<uint32_t*>(pos + 0x20) = V462GalObjConstView::from_raw(gal).handle().raw();
             *reinterpret_cast<int64_t*>(pos + 0x08)  = cur_x + vx;
             *reinterpret_cast<int64_t*>(pos + 0x10)  = cur_y + vy;
             if (pos[0x25] != 0 && *reinterpret_cast<const int64_t*>(pos + 0x18) == 0) {
@@ -1421,7 +1430,7 @@ inline void s4_move_towards_formation_shadow(uint8_t* ship, int64_t two_pi, int6
     const int64_t mx = s4m_fixed_mul_exact(s4m_fixed_mul_exact(nx, new_spd), 10000LL);
     const int64_t my = s4m_fixed_mul_exact(s4m_fixed_mul_exact(ny, new_spd), 10000LL);
     const uint8_t* gal = resolve_gal_obj_fast(gal_pool, null_gal, *reinterpret_cast<const uint32_t*>(pos + 0x20));
-    *reinterpret_cast<uint32_t*>(pos + 0x20) = *reinterpret_cast<const uint32_t*>(gal + 0x08);
+    *reinterpret_cast<uint32_t*>(pos + 0x20) = V462GalObjConstView::from_raw(gal).handle().raw();
     *reinterpret_cast<int64_t*>(pos + 0x08)  = cur_x + mx;
     *reinterpret_cast<int64_t*>(pos + 0x10)  = cur_y + my;
     if (pos[0x25] != 0 && *reinterpret_cast<const int64_t*>(pos + 0x18) == 0) {
@@ -1848,7 +1857,7 @@ void s4m2_aura_p1_and_diff_worker(uint32_t tid, uint32_t nthreads, void* user_ct
         }
 
         uint8_t* const fleet    = fleets[i];
-        const uint32_t slot_idx = (*reinterpret_cast<const uint32_t*>(fleet + 0x30)) & 0xFFFFFFu;
+        const uint32_t slot_idx = V462FleetConstView::from_raw(fleet).handle().raw() & 0xFFFFFFu;
         uint8_t* const aura_out = aura_base + static_cast<size_t>(slot_idx) * 0x98u;
 
         // Reset slot sizes in-place (preserves inline/heap capacity, ZERO 2.3MB clear!)
@@ -2326,7 +2335,7 @@ void s4m4_ship_par_worker(uint32_t tid, uint32_t nthreads, void* user_ctx) {
             const uint8_t* fleet   = resolve_fleet_fast(fpool, null_fleet, fhandle);
             if (!is_fleet_in_combat_ship_check(fleet)) continue;
 
-            const uint32_t fleet_id = *reinterpret_cast<const uint32_t*>(fleet + 0x30);
+            const uint32_t fleet_id = V462FleetConstView::from_raw(fleet).handle().raw();
             const uint8_t* val_ptr  = s4_probe_fleet_combat_map(map_hdr, fleet_id);
             const void* cache_ptr   = val_ptr
                 ? static_cast<const void*>(val_ptr)
@@ -2666,7 +2675,7 @@ void __fastcall detour_hangar_micro(uint8_t* hangar, const void* ctx_ptr) {
     }
     const uint32_t ship_handle = *reinterpret_cast<const uint32_t*>(section + 0x80);
     uint8_t* ship              = *reinterpret_cast<uint8_t* const*>(ctx + 0x00);
-    if (!ship || *reinterpret_cast<const uint32_t*>(ship + 0x18) != ship_handle) {
+    if (!ship || V462ShipConstView::from_raw(ship).handle().raw() != ship_handle) {
         const uintptr_t b = g_s4m.exe_base;
         const uint8_t* spool = *reinterpret_cast<const uint8_t* const*>(b + s4_micro_rva::kShipPoolPtr);
         uint8_t* null_ship   = *reinterpret_cast<uint8_t**>(b + s4_micro_rva::kNullShipPtr);
@@ -3284,6 +3293,48 @@ void invoke_opt_s4_m3_for_test(uint8_t* game_state) noexcept {
 
 void invoke_opt_s4_m4_for_test(void* a1, void* a2) noexcept {
     detour_update_ship_par_top(a1, a2);
+}
+
+void configure_opt_s4_phase3h_for_test(
+    int32_t* sin_lut,
+    bool     has_avx2,
+    bool     aura_ready,
+    uint8_t* (__fastcall* fn_coord_get_gal)(const uint8_t*),
+    void     (__fastcall* fn_coord_update_z)(uint8_t*),
+    int64_t* (__fastcall* fn_fixed_atan2)(int64_t*, const int64_t*, const int64_t*),
+    void     (__fastcall* fn_aura_buf_resize)(void*, int32_t),
+    void     (__fastcall* fn_ship_aura_p2)(uint8_t*, const void*, const void*, const void*, int32_t),
+    uint8_t* (__fastcall* fn_ship_get_owner)(uint8_t*),
+    uint8_t  (__fastcall* fn_country_hostile)(uint8_t*, uint8_t*),
+    uint8_t  (__fastcall* fn_country_friendly)(uint8_t*, uint8_t*, uint8_t),
+    void     (__fastcall* orig_hangar_micro)(uint8_t*, const void*)) noexcept
+{
+    g_s4m.sin_lut             = sin_lut;
+    g_s4m.has_avx2            = has_avx2;
+    g_s4m.aura_statics_ready  = aura_ready;
+    g_s4m.fn_coord_get_gal    = fn_coord_get_gal;
+    g_s4m.fn_coord_update_z   = fn_coord_update_z;
+    g_s4m.fn_fixed_atan2      = fn_fixed_atan2;
+    g_s4m.fn_aura_buf_resize  = fn_aura_buf_resize;
+    g_s4m.fn_ship_aura_p2     = fn_ship_aura_p2;
+    g_s4m.fn_ship_get_owner   = fn_ship_get_owner;
+    g_s4m.fn_country_hostile  = fn_country_hostile;
+    g_s4m.fn_country_friendly = fn_country_friendly;
+    g_s4m.orig_hangar_micro   = orig_hangar_micro;
+    g_s4m.aura_fleets.clear();
+    g_s4m.aura_dirty_ships.clear();
+    for (uint32_t t = 0; t < S4MicroWorkerPool::kMaxWorkers; ++t) {
+        g_s4m.aura_fleet_buckets[t].clear();
+        g_s4m.aura_changed_fleets[t].clear();
+    }
+}
+
+void invoke_opt_s4_m2_for_test() noexcept {
+    detour_ship_aura_mgr();
+}
+
+void invoke_opt_s4_m6_for_test(uint8_t* hangar, const void* ctx_ptr) noexcept {
+    detour_hangar_micro(hangar, ctx_ptr);
 }
 
 } // namespace mts

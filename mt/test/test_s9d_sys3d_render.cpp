@@ -20,6 +20,7 @@
 #include <vector>
 #include <windows.h>
 
+#include "mts_sdk/galactic_object_view.h"
 #include "win64_v462_9281/layouts.g.h"
 
 namespace {
@@ -1584,6 +1585,371 @@ void test_live_4_detour_battle_simulation() {
     VirtualFree(img, 0, MEM_RELEASE);
 }
 
+// ============================================================================
+// 9. Phase 3H (3H-079..080): CGalacticObject.handle View Migration & Edge Cases
+// ============================================================================
+std::atomic<uint64_t> g_p3h_get_sys_calls{ 0 };
+std::atomic<uint64_t> g_p3h_should_show_calls{ 0 };
+
+const void* __fastcall p3h_spy_ship_get_sys_sub40(const void* sub40) {
+    g_p3h_get_sys_calls.fetch_add(1u, std::memory_order_relaxed);
+    return *reinterpret_cast<const void* const*>(static_cast<const uint8_t*>(sub40) + 0x20u);
+}
+
+uint8_t __fastcall p3h_spy_mgr_should_show_ship(const void*, const void*) {
+    g_p3h_should_show_calls.fetch_add(1u, std::memory_order_relaxed);
+    return 0u;
+}
+
+void test_phase3h_galobj_handle_views() {
+    using GalView = ::mts::sdk::GalacticObjectConstView<
+        ::mts::sdk::gen::win64_v462_9281::CGalacticObjectLayout>;
+
+    // 1. Direct GalacticObjectConstView nullptr + neighbor poison (+0x04 / +0x0c) around +0x08
+    alignas(8) uint8_t raw_gal_msb[0x20]{};
+    alignas(8) uint8_t raw_gal_sent[0x20]{};
+    *reinterpret_cast<uint32_t*>(raw_gal_msb  + 0x04u) = 0xDEADBEEFu;
+    *reinterpret_cast<uint32_t*>(raw_gal_msb  + 0x08u) = 0x80000000u;
+    *reinterpret_cast<uint32_t*>(raw_gal_msb  + 0x0cu) = 0xCAFEBABEu;
+    *reinterpret_cast<uint32_t*>(raw_gal_sent + 0x04u) = 0xBAADF00Du;
+    *reinterpret_cast<uint32_t*>(raw_gal_sent + 0x08u) = 0xFFFFFFFFu;
+    *reinterpret_cast<uint32_t*>(raw_gal_sent + 0x0cu) = 0x80000000u;
+    check(GalView::from_raw(nullptr).is_null() &&
+          GalView::from_raw(raw_gal_msb).handle().raw() == 0x80000000u &&
+          static_cast<int32_t>(GalView::from_raw(raw_gal_msb).handle().raw()) == static_cast<int32_t>(0x80000000u) &&
+          GalView::from_raw(raw_gal_sent).handle().raw() == 0xFFFFFFFFu &&
+          static_cast<int32_t>(GalView::from_raw(raw_gal_sent).handle().raw()) == -1,
+          "Phase 3H: GalacticObjectConstView preserves 0x80000000/0xffffffff bit patterns under +0x04/+0x0c poison and handles nullptr");
+
+    constexpr size_t kImageSpan = 0x03500000u;
+    auto* img = static_cast<uint8_t*>(
+        VirtualAlloc(nullptr, kImageSpan, MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+    check(img != nullptr, "Phase 3H: reserved synthetic image");
+    if (!img) return;
+
+    // High-VA vtable page so +0x04 of live CGalacticObject (vt @ +0x00..+0x07) carries non-zero high-32-bit poison
+    uint8_t* hi_vt_page = nullptr;
+    for (uintptr_t hint : { 0x00000BEE00000000ULL, 0x00000BAD00000000ULL, 0x0000135700000000ULL, 0x0000246800000000ULL }) {
+        hi_vt_page = static_cast<uint8_t*>(
+            VirtualAlloc(reinterpret_cast<void*>(hint), 0x1000u, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+        if (hi_vt_page) break;
+    }
+    if (!hi_vt_page) {
+        hi_vt_page = static_cast<uint8_t*>(VirtualAlloc(nullptr, 0x1000u, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+    }
+    check(hi_vt_page != nullptr, "Phase 3H: allocated high-VA vtable page for live +0x04 neighbor poison");
+    if (!hi_vt_page) {
+        VirtualFree(img, 0, MEM_RELEASE);
+        return;
+    }
+
+    const S9DSys3dRenderVerifyEntry* entries = nullptr;
+    const size_t n_ent = get_s9d_sys3d_render_verify_table(&entries);
+    for (size_t i = 0; i < n_ent; ++i) {
+        commit_page_rwx(img, entries[i].rva, 64u);
+        uint8_t* p = img + entries[i].rva;
+        std::memcpy(p, entries[i].expected_bytes, entries[i].len);
+        if (entries[i].expected_bytes[11] == 0x55u) {
+            p[12] = 0x5Du; p[13] = 0xC3u;
+        } else if (entries[i].expected_bytes[10] == 0x48u && entries[i].expected_bytes[11] == 0x89u) {
+            p[12] = 0x74u; p[13] = 0x24u; p[14] = 0x18u; p[15] = 0xC3u;
+        } else if (entries[i].expected_bytes[11] == 0x48u) {
+            p[12] = 0x89u; p[13] = 0x70u; p[14] = 0x20u; p[15] = 0xC3u;
+        } else {
+            p[12] = 0xC3u;
+        }
+    }
+
+    struct HelperBinding { uint32_t rva; void* fn; };
+    const HelperBinding helpers[] = {
+        { s9d_rva::kFnRetTrue,                  reinterpret_cast<void*>(&mock_ret_true) },
+        { s9d_rva::kFnRetFalse,                 reinterpret_cast<void*>(&mock_ret_false) },
+        { s9d_rva::kFnShipGetCoordVt1,          reinterpret_cast<void*>(&mock_ship_get_coord_sub20) },
+        { s9d_rva::kFnShipIsInSystemVt70,       reinterpret_cast<void*>(&mock_ret_false) },
+        { s9d_rva::kTrailEffectAssign,          reinterpret_cast<void*>(&mock_trail_assign_0x0151bd80) },
+        { s9d_rva::kTrailEffectUpdate,          reinterpret_cast<void*>(&mock_trail_update_0x0151bee0) },
+        { s9d_rva::kMgrRemoveShipGraphicsAt,    reinterpret_cast<void*>(&mock_mgr_remove_ship_gfx) },
+        { s9d_rva::kMgrUpdateFleetEffects,      reinterpret_cast<void*>(&mock_mgr_update_fleet_fx) },
+        { s9d_rva::kMgrShouldShowShipInSys,     reinterpret_cast<void*>(&p3h_spy_mgr_should_show_ship) },
+        { s9d_rva::kShieldHitUpdateFx,          reinterpret_cast<void*>(&mock_shield_hit_update_0x0152ac10) },
+        { s9d_rva::kShieldHitReleaseFx,         reinterpret_cast<void*>(&mock_shield_hit_release_0x0152a9d0) },
+        { s9d_rva::kShieldHitMoveAssign,        reinterpret_cast<void*>(&mock_shield_hit_move_0x010b8010) },
+        { s9d_rva::kShieldHitRemoveRange,       reinterpret_cast<void*>(&mock_shield_hit_remove_range_0x010baab0) },
+        { s9d_rva::kShipGraphicsSyncOverride,   reinterpret_cast<void*>(&mock_noop_2arg) },
+        { s9d_rva::kShipGraphicsOrderSpecial,   reinterpret_cast<void*>(&mock_order_special_0) },
+        { s9d_rva::kShipGraphicsDeathKinematic, reinterpret_cast<void*>(&mock_noop_3arg_f) },
+        { s9d_rva::kShipShouldRenderInSys,      reinterpret_cast<void*>(&mock_ret_false) },
+        { s9d_rva::kShipGraphicsEnsureEntities, reinterpret_cast<void*>(&mock_ensure_entities) },
+        { s9d_rva::kShipGraphicsUpdatePose,     reinterpret_cast<void*>(&mock_update_pose) },
+        { s9d_rva::kCalcHullRatioFixed,         reinterpret_cast<void*>(&mock_calc_hull_ratio) },
+        { s9d_rva::kGetShipColorSource,         reinterpret_cast<void*>(&mock_get_ship_color_src) },
+        { s9d_rva::kCopyShipColorUniforms,      reinterpret_cast<void*>(&mock_copy_color_uniforms) },
+        { s9d_rva::kShipGraphicsApplyShader,    reinterpret_cast<void*>(&mock_apply_shader) },
+        { s9d_rva::kShipGraphicsUpdateJumpFx,   reinterpret_cast<void*>(&mock_update_work_beam) },
+        { s9d_rva::kShipGraphicsUpdateMiaFx,    reinterpret_cast<void*>(&mock_update_mia_fx) },
+        { s9d_rva::kShipGraphicsUpdateDmgFx,    reinterpret_cast<void*>(&mock_update_dmg_fx) },
+        { s9d_rva::kShipGraphicsUpdateAuraFx,   reinterpret_cast<void*>(&mock_update_aura_fx) },
+        { s9d_rva::kShipGraphicsStartDeathFade, reinterpret_cast<void*>(&mock_start_death_fade) },
+        { s9d_rva::kShipGraphicsDestroyMeshes,  reinterpret_cast<void*>(&mock_destroy_meshes) },
+        { s9d_rva::kGfxReleaseEffectHandle,     reinterpret_cast<void*>(&mock_gfx_release_handle) },
+        { s9d_rva::kGfxStopEffectHandle,        reinterpret_cast<void*>(&mock_gfx_stop_handle) },
+        { s9d_rva::kCArrayU32RemoveRange,       reinterpret_cast<void*>(&mock_u32_remove_range) },
+        { s9d_rva::kGetObserverOrLocalCountry,  reinterpret_cast<void*>(&mock_get_observer_country) },
+    };
+    for (const auto& hb : helpers) {
+        commit_page_rwx(img, hb.rva, 32u);
+        write_abs_jmp_thunk(img + hb.rva, hb.fn);
+    }
+
+    const uint32_t data_rvas[] = {
+        s9d_rva::kVtableShipGraphics, s9d_rva::kTrailFadeStepFloat, s9d_rva::kFixedDivisorFloat,
+        s9d_rva::kInMidTickRenderFlag, s9d_rva::kInMidTickRenderFlag2, s9d_rva::kSdlVideoDevicePtr,
+        s9d_rva::kFleetPoolPtr, s9d_rva::kNullCountryPtr, s9d_rva::kNullFleetPtr, s9d_rva::kNullShipPtr,
+        s9d_rva::kNullGalObjPtr, s9d_rva::kGameStatePtr, s9d_rva::kShipPoolPtr, s9d_rva::kGalObjPoolPtr,
+        s9d_rva::kMgrSpawnGuardByte, s9d_rva::kAppRootForDestroyPtr, s9d_rva::kInGameIdlerPtr,
+        s9d_rva::kMgrTimestampWindowFloat, s9d_rva::kDebugSpawnDmgFxByte, s9d_rva::kDebugRaycastDrawByte,
+        s9d_rva::kDebugDissolveOverrideByte, s9d_rva::kGraphicsPtr,
+    };
+    for (uint32_t r : data_rvas) commit_page_rwx(img, r, 64u);
+    *reinterpret_cast<float*>(img + s9d_rva::kTrailFadeStepFloat)      = kTestFadeThresh;
+    *reinterpret_cast<float*>(img + s9d_rva::kFixedDivisorFloat)       = 100000.0f;
+    *reinterpret_cast<float*>(img + s9d_rva::kMgrTimestampWindowFloat) = 2.0f;
+    FlushInstructionCache(GetCurrentProcess(), img, kImageSpan);
+
+    SetEnvironmentVariableW(L"MTS_OPT_S9D_SYS3D_RENDER", L"1");
+    SetEnvironmentVariableW(L"MTS_OPT_S9D_SUBTICK_DEDUP", L"0");
+    SetEnvironmentVariableW(L"MTS_OPT_S9D_MGR_UPDATE", L"1");
+    SetEnvironmentVariableW(L"MTS_OPT_S9D_SHIP_GFX", L"1");
+
+    MtContext ctx{};
+    ctx.exe_base           = reinterpret_cast<uintptr_t>(img);
+    ctx.physical_cores     = 8u;
+    ctx.logical_processors = 16u;
+    const OptModuleResult init_res = init_s9d_sys3d_render(ctx);
+    check(init_res.installed && init_res.hooks_ok == 4u, "Phase 3H: installed 4/4 S9D detours");
+
+    auto** vt_hi_true  = reinterpret_cast<void**>(hi_vt_page + 0x100u);
+    auto** vt_hi_false = reinterpret_cast<void**>(hi_vt_page + 0x200u);
+    for (int i = 0; i < 32; ++i) {
+        vt_hi_true[i]  = img + s9d_rva::kFnRetTrue;
+        vt_hi_false[i] = img + s9d_rva::kFnRetFalse;
+    }
+    void* vt_ship_sub20[32]{};
+    vt_ship_sub20[0x08 / 8] = img + s9d_rva::kFnShipGetCoordVt1;
+    vt_ship_sub20[0x70 / 8] = reinterpret_cast<void*>(&mock_ret_true);
+    void* vt_ship_sub40[32]{};
+    vt_ship_sub40[0x80 / 8] = reinterpret_cast<void*>(&p3h_spy_ship_get_sys_sub40);
+    void* vt_ship_sub518[8]{};
+    vt_ship_sub518[0x10 / 8] = reinterpret_cast<void*>(&mock_ship_get_design_sub518);
+    *reinterpret_cast<void***>(g_mock_observer_country + 0x18u) = vt_hi_false;
+
+    // CGalacticObject instances with live +0x04 high-VA vtable poison and +0x0c cross-handle poison
+    std::vector<uint8_t> sys_msb(0x40, 0u), sys_low0(0x40, 0u), sys_neg2(0x40, 0u), null_gal(0x40, 0u);
+    *reinterpret_cast<void***>(sys_msb.data())            = vt_hi_true;
+    *reinterpret_cast<uint32_t*>(sys_msb.data()  + 0x08u) = 0x80000000u; // INT32_MIN (gen 0x80, slot 0)
+    *reinterpret_cast<uint32_t*>(sys_msb.data()  + 0x0cu) = 0xFFFFFFFFu; // +0x0c poison
+    *reinterpret_cast<void***>(sys_low0.data())           = vt_hi_true;
+    *reinterpret_cast<uint32_t*>(sys_low0.data() + 0x08u) = 0x00000000u; // same slot 0, gen 0x00
+    *reinterpret_cast<uint32_t*>(sys_low0.data() + 0x0cu) = 0x80000000u; // +0x0c poison carries 0x80000000!
+    *reinterpret_cast<void***>(sys_neg2.data())           = vt_hi_true;
+    *reinterpret_cast<uint32_t*>(sys_neg2.data() + 0x08u) = 0xFF000005u; // negative signed handle (gen 0xFF, slot 5)
+    *reinterpret_cast<uint32_t*>(sys_neg2.data() + 0x0cu) = 0x80000000u; // +0x0c poison
+    *reinterpret_cast<void***>(null_gal.data())           = vt_hi_false; // IsValid() == false!
+    *reinterpret_cast<uint32_t*>(null_gal.data() + 0x08u) = 0xFFFFFFFFu; // -1 sentinel handle
+    *reinterpret_cast<uint32_t*>(null_gal.data() + 0x0cu) = 0x80000000u; // +0x0c poison carries 0x80000000!
+
+    std::vector<uint8_t> gal_slots(16u * 16u, 0u);
+    *reinterpret_cast<uint8_t**>(gal_slots.data() + 0u * 16u + 8u) = sys_msb.data();
+    *reinterpret_cast<uint8_t**>(gal_slots.data() + 5u * 16u + 8u) = sys_neg2.data();
+    std::vector<uint8_t> gal_pool(0x38, 0u);
+    *reinterpret_cast<uint8_t**>(gal_pool.data() + V462RefDbHdr::kSlotsOffset.bytes())    = gal_slots.data();
+    *reinterpret_cast<uint32_t*>(gal_pool.data() + V462RefDbHdr::kCapacityOffset.bytes()) = 16u;
+    *reinterpret_cast<int32_t*>(gal_pool.data()  + V462RefDbHdr::kMaxIdOffset.bytes())    = 15;
+
+    std::vector<uint8_t> ord_null(0x40, 0u), fleet_1(0x1300, 0u), null_fleet(0x1300, 0u);
+    *reinterpret_cast<void***>(ord_null.data())           = vt_hi_false;
+    const uint32_t fh1 = 0x01000001u;
+    *reinterpret_cast<void***>(fleet_1.data() + 0x18u)    = vt_hi_true;
+    *reinterpret_cast<uint32_t*>(fleet_1.data() + 0x30u)  = fh1;
+    *reinterpret_cast<uint8_t**>(fleet_1.data() + 0x2c8u) = ord_null.data();
+    *reinterpret_cast<uint32_t*>(fleet_1.data() + 0x690u) = 5u;
+    *reinterpret_cast<void***>(null_fleet.data() + 0x18u) = vt_hi_false;
+    std::vector<uint8_t> fleet_slots(4u * 16u, 0u), fleet_pool(0x38, 0u);
+    *reinterpret_cast<uint8_t**>(fleet_slots.data() + 1u * 16u + 8u) = fleet_1.data();
+    *reinterpret_cast<uint8_t**>(fleet_pool.data() + V462RefDbHdr::kSlotsOffset.bytes())    = fleet_slots.data();
+    *reinterpret_cast<uint32_t*>(fleet_pool.data() + V462RefDbHdr::kCapacityOffset.bytes()) = 4u;
+    *reinterpret_cast<int32_t*>(fleet_pool.data()  + V462RefDbHdr::kMaxIdOffset.bytes())    = 1;
+
+    std::vector<uint8_t> ship_size_obj(0x140, 0u), design_sec0(0x20, 0u), design_obj(0x40, 0u);
+    *reinterpret_cast<void***>(ship_size_obj.data())        = vt_hi_true;
+    *reinterpret_cast<uint8_t**>(design_sec0.data() + 8u)   = ship_size_obj.data();
+    *reinterpret_cast<uint8_t**>(design_obj.data() + 0x20u) = design_sec0.data();
+
+    auto init_ship = [&](std::vector<uint8_t>& s, uint32_t sh, uint8_t* sys_ptr, uint32_t coord_sys, int32_t reg_idx) {
+        s.assign(0x1340, 0u);
+        *reinterpret_cast<void***>(s.data())            = vt_hi_true;
+        *reinterpret_cast<uint32_t*>(s.data() + 0x18u)  = sh;
+        *reinterpret_cast<void***>(s.data() + 0x20u)    = vt_ship_sub20;
+        *reinterpret_cast<void***>(s.data() + 0x40u)    = vt_ship_sub40;
+        *reinterpret_cast<uint8_t**>(s.data() + 0x60u)  = sys_ptr;
+        *reinterpret_cast<uint32_t*>(s.data() + 0x510u) = (1u << 11u);
+        *reinterpret_cast<void***>(s.data() + 0x518u)   = vt_ship_sub518;
+        *reinterpret_cast<uint8_t**>(s.data() + 0x520u) = design_obj.data();
+        *reinterpret_cast<uint32_t*>(s.data() + 0xa58u) = fh1;
+        *reinterpret_cast<uint32_t*>(s.data() + 0xac8u) = coord_sys;
+        *reinterpret_cast<int64_t*>(s.data() + 0xb00u)  = 100000LL;
+        *reinterpret_cast<int64_t*>(s.data() + 0xfb8u)  = 100000LL;
+        *reinterpret_cast<int32_t*>(s.data() + 0x100cu) = reg_idx;
+    };
+
+    // Ships: 0=active in 0x80000000, 1=active in 0xFF000005, 2=unregistered probe in 0x80000000, 3=unregistered probe in 0x00000000
+    std::vector<uint8_t> sh0, sh1, sh_probe_msb, sh_probe_low0, null_ship;
+    init_ship(sh0,           0x01000000u, sys_msb.data(),  0x80000000u,  0);
+    init_ship(sh1,           0x01000001u, sys_neg2.data(), 0xFF000005u,  1);
+    init_ship(sh_probe_msb,  0x01000002u, sys_msb.data(),  0x80000000u, -1);
+    init_ship(sh_probe_low0, 0x01000003u, sys_low0.data(), 0x00000000u, -1);
+    init_ship(null_ship,     0xFFFFFFFFu, null_gal.data(), 0xFFFFFFFFu, -1);
+    *reinterpret_cast<void***>(null_ship.data()) = vt_hi_false;
+
+    std::vector<uint8_t> ship_slots(8u * 16u, 0u), ship_pool(0x38, 0u);
+    *reinterpret_cast<uint8_t**>(ship_slots.data() + 0u * 16u + 8u) = sh0.data();
+    *reinterpret_cast<uint8_t**>(ship_slots.data() + 1u * 16u + 8u) = sh1.data();
+    *reinterpret_cast<uint8_t**>(ship_slots.data() + 2u * 16u + 8u) = sh_probe_msb.data();
+    *reinterpret_cast<uint8_t**>(ship_slots.data() + 3u * 16u + 8u) = sh_probe_low0.data();
+    *reinterpret_cast<uint8_t**>(ship_pool.data() + V462RefDbHdr::kSlotsOffset.bytes())    = ship_slots.data();
+    *reinterpret_cast<uint32_t*>(ship_pool.data() + V462RefDbHdr::kCapacityOffset.bytes()) = 8u;
+    *reinterpret_cast<int32_t*>(ship_pool.data()  + V462RefDbHdr::kMaxIdOffset.bytes())    = 3;
+
+    std::vector<uint32_t> all_ships = { 0x01000000u, 0x01000001u, 0x01000002u, 0x01000003u };
+    std::vector<uint8_t> fake_gs(0x400, 0u), fake_idler(0xc00, 0u);
+    *reinterpret_cast<uint32_t**>(fake_gs.data() + s9d_rva::kGameStateAllShipsDataOff) = all_ships.data();
+    *reinterpret_cast<int32_t*>(fake_gs.data()   + s9d_rva::kGameStateAllShipsSizeOff) = 4;
+
+    *reinterpret_cast<uint8_t**>(img + s9d_rva::kGameStatePtr)   = fake_gs.data();
+    *reinterpret_cast<uint8_t**>(img + s9d_rva::kInGameIdlerPtr) = fake_idler.data();
+    *reinterpret_cast<uint8_t**>(img + s9d_rva::kGalObjPoolPtr)  = gal_pool.data();
+    *reinterpret_cast<uint8_t**>(img + s9d_rva::kNullGalObjPtr)  = null_gal.data();
+    *reinterpret_cast<uint8_t**>(img + s9d_rva::kShipPoolPtr)    = ship_pool.data();
+    *reinterpret_cast<uint8_t**>(img + s9d_rva::kNullShipPtr)    = null_ship.data();
+    *reinterpret_cast<uint8_t**>(img + s9d_rva::kFleetPoolPtr)   = fleet_pool.data();
+    *reinterpret_cast<uint8_t**>(img + s9d_rva::kNullFleetPtr)   = null_fleet.data();
+
+    std::vector<uint8_t> dummy_ent(0x180, 0u), ent_slots(2u * s9d_rva::kShipEntitySlotStride, 0u);
+    dummy_ent[0x158u] = 1u;
+    std::vector<uint8_t> base_sg(2u * s9d_rva::kShipGraphicsStride, 0u), active_trails(2u * s9d_rva::kTrailEffectStride, 0u);
+    for (size_t i = 0; i < 2u; ++i) {
+        uint8_t* sl = ent_slots.data() + i * s9d_rva::kShipEntitySlotStride;
+        *reinterpret_cast<uint8_t**>(sl + 8u) = dummy_ent.data();
+        uint8_t* sg = base_sg.data() + i * s9d_rva::kShipGraphicsStride;
+        *reinterpret_cast<uintptr_t*>(sg)         = reinterpret_cast<uintptr_t>(img + s9d_rva::kVtableShipGraphics);
+        *reinterpret_cast<uint32_t*>(sg + 0x1cu)  = static_cast<uint32_t>(0x01000000u + i);
+        *reinterpret_cast<uint8_t**>(sg + 0x48u)  = sl;
+        *reinterpret_cast<int32_t*>(sg + 0x54u)   = 1;
+        *reinterpret_cast<uint32_t*>(sg + 0x2d8u) = 0xFFFFFFFFu;
+    }
+
+    auto fn_tf  = reinterpret_cast<void(__fastcall*)(void*, float, void*)>(img + s9d_rva::kShipGraphicsTransform);
+    auto fn_mgr = reinterpret_cast<void(__fastcall*)(void*, float, float, void*)>(img + s9d_rva::kShipGraphicsMgrUpdate);
+    std::vector<uint8_t> mgr(0x100, 0u);
+
+    // 2. 3H-079 (s9d_ship_should_render_in_sys via S9D3): flag early-exit, -1/0xffffffff early-exit,
+    //    and 0x80000000 signed 32-bit equality under +0x04=0xDEADBEEF / +0x0c=0x80000000 raw neighbor poison!
+    reset_s9d_sys3d_render_stats_for_test();
+    g_p3h_get_sys_calls.store(0u);
+    *reinterpret_cast<int32_t*>(fake_idler.data() + s9d_rva::kIdlerViewedSysOff) = static_cast<int32_t>(0x80000000u);
+
+    // Flag early-exit (bit 11 clear, and bit 11+bit 8 both set) + viewed_sys == -1 (0xFFFFFFFFu):
+    // bind ship+0x60 to nullptr so any non-short-circuited vt[0x80] read would crash or bump g_p3h_get_sys_calls!
+    *reinterpret_cast<uint8_t**>(sh0.data() + 0x60u)  = nullptr;
+    *reinterpret_cast<uint32_t*>(sh0.data() + 0x510u) = 0u; // bit 11 clear -> early exit
+    fn_tf(base_sg.data(), 0.016f, mgr.data() + 0x60u);
+    *reinterpret_cast<uint32_t*>(sh0.data() + 0x510u) = (1u << 11u) | (1u << 8u); // bit 8 set -> early exit
+    fn_tf(base_sg.data(), 0.016f, mgr.data() + 0x60u);
+    *reinterpret_cast<uint32_t*>(sh0.data() + 0x510u) = (1u << 11u);
+    *reinterpret_cast<uint8_t**>(sh0.data() + 0x60u)  = raw_gal_sent; // +0x08 == 0xFFFFFFFF (-1)
+    *reinterpret_cast<int32_t*>(fake_idler.data() + s9d_rva::kIdlerViewedSysOff) = static_cast<int32_t>(0xFFFFFFFFu); // -1
+    fn_tf(base_sg.data(), 0.016f, mgr.data() + 0x60u);
+    check(g_p3h_get_sys_calls.load() == 0u && get_s9d_sys3d_render_stats().transform_fast_calls == 0u,
+          "Phase 3H (3H-079): flag early-exit (+0x510 bit11==0 / bit8==1) and viewed_sys==-1 (0xffffffff) skip vt[0x80] and return false");
+
+    // Exact signed 32-bit comparison at viewed_sys == 0x80000000 (INT32_MIN) with raw +0x04/+0x0c poison
+    *reinterpret_cast<int32_t*>(fake_idler.data() + s9d_rva::kIdlerViewedSysOff) = static_cast<int32_t>(0x80000000u);
+    *reinterpret_cast<uint8_t**>(sh0.data() + 0x60u) = raw_gal_msb; // +0x04=0xDEADBEEF, +0x08=0x80000000, +0x0c=0xCAFEBABE
+    fn_tf(base_sg.data(), 0.016f, mgr.data() + 0x60u);
+    const uint64_t tf_after_match = get_s9d_sys3d_render_stats().transform_fast_calls;
+
+    alignas(8) uint8_t raw_gal_low0_poison[0x20]{};
+    *reinterpret_cast<uint32_t*>(raw_gal_low0_poison + 0x04u) = 0x80000000u;
+    *reinterpret_cast<uint32_t*>(raw_gal_low0_poison + 0x08u) = 0x00000000u; // low-24 matches, bit 31 differs!
+    *reinterpret_cast<uint32_t*>(raw_gal_low0_poison + 0x0cu) = 0x80000000u;
+    *reinterpret_cast<uint8_t**>(sh0.data() + 0x60u) = raw_gal_low0_poison;
+    fn_tf(base_sg.data(), 0.016f, mgr.data() + 0x60u);
+    *reinterpret_cast<uint8_t**>(sh0.data() + 0x60u) = null_gal.data(); // null object (+0x08=0xFFFFFFFF, +0x0c=0x80000000)
+    fn_tf(base_sg.data(), 0.016f, mgr.data() + 0x60u);
+    check(tf_after_match == 1u && g_p3h_get_sys_calls.load() == 3u &&
+          get_s9d_sys3d_render_stats().transform_fast_calls == 1u,
+          "Phase 3H (3H-079): 0x80000000 signed equality matches exact handle and rejects 0x00000000 / null_gal (0xffffffff) despite +0x04/+0x0c poison");
+
+    *reinterpret_cast<uint8_t**>(sh0.data() + 0x60u) = sys_msb.data();
+
+    // 3. 3H-080 + 3H-079 (hk_ShipGraphicsMgrUpdate): view switching across 0x80000000 <-> 0xFF000005 <-> null_gal/nullptr/-1
+    void** view_vt_holder = vt_hi_true;
+    void*  view_ctx_obj   = &view_vt_holder;
+    std::vector<uint8_t> work_sg;
+    auto run_mgr_for_view = [&](int32_t vsys) -> uint64_t {
+        work_sg = base_sg;
+        *reinterpret_cast<uint8_t**>(mgr.data() + 0x08u) = work_sg.data();
+        *reinterpret_cast<int32_t*>(mgr.data() + 0x10u)  = 2;
+        *reinterpret_cast<int32_t*>(mgr.data() + 0x14u)  = 2;
+        *reinterpret_cast<uint8_t**>(mgr.data() + 0x20u) = active_trails.data();
+        *reinterpret_cast<int32_t*>(mgr.data() + 0x28u)  = 2;
+        *reinterpret_cast<int32_t*>(mgr.data() + 0x2cu)  = 2;
+        *reinterpret_cast<int32_t*>(fake_idler.data() + s9d_rva::kIdlerViewedSysOff) = vsys;
+        const uint64_t p0 = g_mock_pose_calls.load();
+        fn_mgr(mgr.data(), 0.016f, 0.016f, view_ctx_obj);
+        return g_mock_pose_calls.load() - p0;
+    };
+
+    g_p3h_should_show_calls.store(0u);
+    const uint64_t pose_msb = run_mgr_for_view(static_cast<int32_t>(0x80000000u));
+    const int32_t  rem_msb  = *reinterpret_cast<const int32_t*>(mgr.data() + 0x14u);
+    const uint32_t surv_msb = *reinterpret_cast<const uint32_t*>(work_sg.data() + 0x1cu);
+    const uint64_t show_msb = g_p3h_should_show_calls.load(); // only sh_probe_msb (0x80000000), NOT sh_probe_low0 (0x00000000)!
+
+    const uint64_t pose_neg2 = run_mgr_for_view(static_cast<int32_t>(0xFF000005u));
+    const int32_t  rem_neg2  = *reinterpret_cast<const int32_t*>(mgr.data() + 0x14u);
+    const uint32_t surv_neg2 = *reinterpret_cast<const uint32_t*>(work_sg.data() + 0x1cu);
+    const uint64_t show_neg2 = g_p3h_should_show_calls.load() - show_msb;
+
+    // Unmapped handle 0x80000009 -> resolves to null_gal (+0x08=0xFFFFFFFF, IsValid()==false, +0x0c=0x80000000 poison!)
+    const uint64_t pose_null_obj = run_mgr_for_view(static_cast<int32_t>(0x80000009u));
+    const int32_t  rem_null_obj  = *reinterpret_cast<const int32_t*>(mgr.data() + 0x14u);
+    const uint64_t show_null_obj = g_p3h_should_show_calls.load() - show_msb - show_neg2;
+
+    // Also test gal_obj == nullptr (when kNullGalObjPtr == nullptr) and Galaxy View (-1 / 0xFFFFFFFF), then switch back to 0x80000000
+    *reinterpret_cast<uint8_t**>(img + s9d_rva::kNullGalObjPtr) = nullptr;
+    const uint64_t pose_null_ptr = run_mgr_for_view(static_cast<int32_t>(0x80000009u));
+    *reinterpret_cast<uint8_t**>(img + s9d_rva::kNullGalObjPtr) = null_gal.data();
+    const uint64_t pose_gal_view = run_mgr_for_view(static_cast<int32_t>(0xFFFFFFFFu));
+    const uint64_t pose_back_msb = run_mgr_for_view(static_cast<int32_t>(0x80000000u));
+
+    check(pose_msb == 1u && rem_msb == 1 && surv_msb == 0x01000000u && show_msb == 1u &&
+          pose_neg2 == 1u && rem_neg2 == 1 && surv_neg2 == 0x01000001u && show_neg2 == 0u &&
+          pose_null_obj == 0u && rem_null_obj == 0 && show_null_obj == 0u &&
+          pose_null_ptr == 0u && pose_gal_view == 0u && pose_back_msb == 1u,
+          "Phase 3H (3H-080): hk_ShipGraphicsMgrUpdate switches cleanly across 0x80000000, 0xFF000005, null_gal (IsValid=false), nullptr, and -1 under +0x04/+0x0c poison");
+
+    shutdown_s9d_sys3d_render(false);
+    mts_uninstall_all_detours();
+    SetEnvironmentVariableW(L"MTS_OPT_S9D_SYS3D_RENDER", nullptr);
+    SetEnvironmentVariableW(L"MTS_OPT_S9D_SUBTICK_DEDUP", nullptr);
+    SetEnvironmentVariableW(L"MTS_OPT_S9D_MGR_UPDATE", nullptr);
+    SetEnvironmentVariableW(L"MTS_OPT_S9D_SHIP_GFX", nullptr);
+
+    VirtualFree(hi_vt_page, 0, MEM_RELEASE);
+    VirtualFree(img, 0, MEM_RELEASE);
+}
+
 } // namespace
 
 int main() {
@@ -1599,6 +1965,7 @@ int main() {
     test_timestamp_window_compaction();
     test_win64_xmm_float_and_stack5_detour_abi();
     test_live_4_detour_battle_simulation();
+    test_phase3h_galobj_handle_views();
 
     const int passed = g_pass.load();
     const int failed = g_fail.load();

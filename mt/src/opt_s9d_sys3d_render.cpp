@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstring>
 
+#include "mts_sdk/galactic_object_view.h"
 #include "mts_sdk/ref_database_view.h"
 #include "win64_v462_9281/layouts.g.h"
 
@@ -307,6 +308,8 @@ using V462FleetRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
     V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CFleetLayout>;
 using V462GalObjRefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
     V462RefDbHeaderLayout, V462RefDbSlotLayout, ::mts::sdk::gen::win64_v462_9281::CGalacticObjectLayout>;
+using V462GalObjConstView = ::mts::sdk::GalacticObjectConstView<
+    ::mts::sdk::gen::win64_v462_9281::CGalacticObjectLayout>;
 
 inline uint8_t* resolve_ship_pool_entity(
     const uint8_t*                        pool,
@@ -397,7 +400,7 @@ inline bool s9d_ship_should_render_in_sys(const uint8_t* ship, int32_t viewed_sy
     }
     const uint8_t* const sub40 = ship + 0x40u;
     const auto* sys_obj = static_cast<const uint8_t*>(s9d_call_vt_cptr<0x80>(sub40));
-    return (*reinterpret_cast<const int32_t*>(sys_obj + 0x08u) == viewed_sys_h);
+    return (static_cast<int32_t>(V462GalObjConstView::from_raw(sys_obj).handle().raw()) == viewed_sys_h);
 }
 
 // All 8 civilian work-beam leaf order IDs checked across 0x010b1414..0x010b1920
@@ -1044,7 +1047,7 @@ void __fastcall hk_ShipGraphicsMgrUpdate(
                 null_gal);
             if (gal_obj != nullptr) {
                 g_s9d.frame_ctx.viewed_galobj_handle =
-                    *reinterpret_cast<const uint32_t*>(gal_obj + 0x08u);
+                    V462GalObjConstView::from_raw(gal_obj).handle().raw();
                 g_s9d.frame_ctx.viewed_galobj_valid =
                     s9d_call_is_valid_devirt(gal_obj, 0x08u);
             }
