@@ -1,0 +1,18 @@
+{
+  "baseline": "c714138a3789473ff0df4e43893a896b131abaa04dbd366b73ab3749f09e2bd9",
+  "target": "win64_v462_9281",
+  "modules": ["opt_s7m_species_ethic"],
+  "required_reads": [
+    ["opt_s7m_species_ethic", "compute_unique_base_species_fast", "CColony", "kPopGroupsDataOffset"],
+    ["opt_s7m_species_ethic", "compute_unique_base_species_fast", "CColony", "kPopGroupsCountOffset"],
+    ["opt_s7m_species_ethic", "find_pop_group_fast", "CColony", "kPopGroupsDataOffset"],
+    ["opt_s7m_species_ethic", "find_pop_group_fast", "CColony", "kPopGroupsCountOffset"]
+  ],
+  "allowed_paths": [
+    "mt/abi/win64/v462_9281/layouts/entities.json",
+    "mt/src/opt_s7m_species_ethic.cpp",
+    "mt/src/opt_s7m_species_ethic.h",
+    "mt/test/test_s7m_species_ethic.cpp"
+  ],
+  "tests": ["test_s7m_species_ethic"]
+}

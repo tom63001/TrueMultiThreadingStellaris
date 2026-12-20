@@ -1,0 +1,39 @@
+{
+  "baseline": "a9ed2a0ff3f233211b23155ab0b161c51b2b377254d910ba174aac7a7914533d",
+  "target": "win64_v462_9281",
+  "modules": [
+    "opt_s8d_storm_vis",
+    "opt_s7m_colony",
+    "opt_s8c_pop_daily"
+  ],
+  "required_reads": [
+    ["opt_s8d_storm_vis", "detour_country_get_unique_species", "CColony", "kPopGroupsCountOffset"],
+    ["opt_s8d_storm_vis", "detour_country_get_unique_species", "CColony", "kPopGroupsDataOffset"],
+    ["opt_s7m_colony", "extract_pop_group_ethic_key", "CPopGroup", "kColonyHandleOffset"],
+    ["opt_s7m_colony", "eval_pop_ethic_weights_fast_internal", "CPopGroup", "kColonyHandleOffset"],
+    ["opt_s7m_colony", "detour_calc_pop_ethic_weights", "CPopGroup", "kColonyHandleOffset"],
+    ["opt_s8c_pop_daily", "hk_pop_group_daily_serial", "CPopGroup", "kColonyHandleOffset"],
+    ["opt_s8c_pop_daily", "eval_prepass2_slaver_bit", "CPopGroup", "kColonyHandleOffset"],
+    ["opt_s8c_pop_daily", "hk_pop_group_daily_prepass2", "CPopGroup", "kColonyHandleOffset"]
+  ],
+  "allowed_paths": [
+    "mt/abi/win64/v462_9281/layouts/entities.json",
+    "mt/sdk/generated/.mts_generated_manifest.json",
+    "mt/sdk/generated/win64_v462_9281/layouts.g.h",
+    "mt/sdk/include/mts_sdk/pop_group_view.h",
+    "mt/src/opt_s8d_storm_vis.cpp",
+    "mt/src/opt_s8d_storm_vis.h",
+    "mt/test/test_s8d_storm_vis.cpp",
+    "mt/src/opt_s7m_colony.cpp",
+    "mt/src/opt_s7m_colony.h",
+    "mt/test/test_s7m_colony.cpp",
+    "mt/src/opt_s8c_pop_daily.cpp",
+    "mt/src/opt_s8c_pop_daily.h",
+    "mt/test/test_s8c_pop_daily.cpp"
+  ],
+  "tests": [
+    "test_s8d_storm_vis",
+    "test_s7m_colony",
+    "test_s8c_pop_daily"
+  ]
+}
