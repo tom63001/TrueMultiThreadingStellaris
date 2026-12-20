@@ -16,6 +16,9 @@
 #include <vector>
 
 #include "mts_sdk/colony_view.h"
+#include "mts_sdk/country_view.h"
+#include "mts_sdk/pop_group_view.h"
+#include "mts_sdk/ref_database_view.h"
 #include "mts_sdk/species_view.h"
 #include "win64_v462_9281/layouts.g.h"
 
@@ -23,6 +26,11 @@ namespace mts::s7m {
 
 namespace {
 
+using V462PoolLayout = sdk::PdxRefDatabaseLayout<
+    sdk::gen::win64_v462_9281::CPdxRefDatabaseHeaderLayout,
+    sdk::gen::win64_v462_9281::CPdxRefDatabaseSlotLayout>;
+using V462CountryConstView  = sdk::CountryConstView<sdk::gen::win64_v462_9281::CCountryLayout>;
+using V462PopGroupConstView = sdk::PopGroupConstView<sdk::gen::win64_v462_9281::CPopGroupLayout>;
 using V462ColonyConstView  = ::mts::sdk::ColonyConstView<::mts::sdk::gen::win64_v462_9281::CColonyLayout>;
 using V462SpeciesConstView = ::mts::sdk::SpeciesConstView<::mts::sdk::gen::win64_v462_9281::CSpeciesLayout>;
 
@@ -162,32 +170,59 @@ inline bool call_vfn_is_valid(const void* obj) noexcept {
     return fn ? (fn(obj) != 0) : false;
 }
 
-// Resolves a 24-bit slot + 8-bit generation entity handle in a Clausewitz CEntityPool.
-// Note: `handle_off` is +0x10 for CPopGroup/CSpecies/CArmy and +0x20 for CCountry.
+// The slot layout is common to all four pools. Each caller owns the null
+// object and the generation check for its specific entity type.
+struct ArmyModulePoolEntry;
+
+inline void* resolve_entity_pool_slot(const uint8_t* pool, uint32_t handle) noexcept {
+    if (!pool) return nullptr;
+
+    const auto db = sdk::PdxRefDatabaseView<ArmyModulePoolEntry, V462PoolLayout>::from_raw(pool);
+    const uint32_t slot = handle & 0x00FFFFFFu;
+    const uint32_t cap = db.capacity();
+    if (slot >= cap) return nullptr;
+
+    const auto slots = db.slots_view_for_capacity(cap);
+    if (!slots) return nullptr;
+    return slots.object_at(slot);
+}
+
+inline void* resolve_country_handle(uint32_t handle) noexcept {
+    void* const null_ent = *reinterpret_cast<void* const*>(g_exe_base + army_rva::kGblNullCountry);
+    const auto* pool = *reinterpret_cast<const uint8_t* const*>(g_exe_base + army_rva::kGblCountryPool);
+    void* const ent = resolve_entity_pool_slot(pool, handle);
+    return ent && V462CountryConstView::from_raw(ent).handle().raw() == handle ? ent : null_ent;
+}
+
+inline void* resolve_pop_group_handle(uint32_t handle) noexcept {
+    void* const null_ent = *reinterpret_cast<void* const*>(g_exe_base + army_rva::kGblNullPopGroup);
+    const auto* pool = *reinterpret_cast<const uint8_t* const*>(g_exe_base + army_rva::kGblPopGroupPool);
+    void* const ent = resolve_entity_pool_slot(pool, handle);
+    return ent && V462PopGroupConstView::from_raw(ent).handle().raw() == handle ? ent : null_ent;
+}
+
+inline void* resolve_species_handle(uint32_t handle) noexcept {
+    void* const null_ent = *reinterpret_cast<void* const*>(g_exe_base + army_rva::kGblNullSpecies);
+    const auto* pool = *reinterpret_cast<const uint8_t* const*>(g_exe_base + army_rva::kGblSpeciesPool);
+    void* const ent = resolve_entity_pool_slot(pool, handle);
+    return ent && V462SpeciesConstView::from_raw(ent).handle().raw() == handle ? ent : null_ent;
+}
+
+// Only CArmy still uses the legacy resolver. Its self-handle layout has not
+// been verified independently of the caller.
 inline void* resolve_entity_pool_handle(
-    uintptr_t pool_gbl_rva,
-    uintptr_t null_gbl_rva,
-    uint32_t  handle,
-    size_t    handle_off) noexcept
+    uintptr_t pool_gbl_rva, uintptr_t null_gbl_rva, uint32_t handle, size_t handle_off) noexcept
 {
     void* const null_ent = *reinterpret_cast<void* const*>(g_exe_base + null_gbl_rva);
-    const uint8_t* const pool = *reinterpret_cast<const uint8_t* const*>(g_exe_base + pool_gbl_rva);
-    if (!pool) return null_ent;
-
-    const uint32_t slot = handle & 0x00FFFFFFu;
-    const uint32_t cap  = *reinterpret_cast<const uint32_t*>(pool + 0x20u);
-    if (slot >= cap) return null_ent;
-
-    const uintptr_t entries_base = *reinterpret_cast<const uintptr_t*>(pool + 0x18u);
-    if (!entries_base) return null_ent;
-
-    void* const ent = *reinterpret_cast<void* const*>(
-        entries_base + static_cast<size_t>(slot) * 16u + 8u);
+    const auto* pool = *reinterpret_cast<const uint8_t* const*>(g_exe_base + pool_gbl_rva);
+    void* const ent = resolve_entity_pool_slot(pool, handle);
     if (!ent) return null_ent;
+    const uint32_t ent_handle = *reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(ent) + handle_off);
+    return ent_handle == handle ? ent : null_ent;
+}
 
-    const uint32_t ent_handle = *reinterpret_cast<const uint32_t*>(
-        static_cast<const uint8_t*>(ent) + handle_off);
-    return (ent_handle == handle) ? ent : null_ent;
+inline void* resolve_army_handle(uint32_t handle) noexcept {
+    return resolve_entity_pool_handle(army_rva::kGblArmyPool, army_rva::kGblNullArmy, handle, 0x10u);
 }
 
 inline void* resolve_colony_owner_country(const uint8_t* colony) noexcept {
@@ -201,8 +236,7 @@ inline void* resolve_colony_owner_country(const uint8_t* colony) noexcept {
     uint32_t tmp_handle = 0xFFFFFFFFu;
     const uint32_t* p_handle = get_h(scope_obj, &tmp_handle);
     const uint32_t country_h = p_handle ? *p_handle : tmp_handle;
-    return resolve_entity_pool_handle(
-        army_rva::kGblCountryPool, army_rva::kGblNullCountry, country_h, 0x20u);
+    return resolve_country_handle(country_h);
 }
 
 // ============================================================================
@@ -508,8 +542,8 @@ void verify_s7m3_steady_skip(void* colony, uint8_t can_spawn, uint8_t arg2) {
         handles_before.assign(def_arr_before, def_arr_before + def_cnt_before);
         hp_before.resize(static_cast<size_t>(def_cnt_before), 0);
         for (int32_t j = 0; j < def_cnt_before; ++j) {
-            const auto* army = static_cast<const uint8_t*>(resolve_entity_pool_handle(
-                army_rva::kGblArmyPool, army_rva::kGblNullArmy, handles_before[static_cast<size_t>(j)], 0x10u));
+            const auto* army = static_cast<const uint8_t*>(
+                resolve_army_handle(handles_before[static_cast<size_t>(j)]));
             hp_before[static_cast<size_t>(j)] = army ? *reinterpret_cast<const int64_t*>(army + 0x140u) : 0;
         }
     }
@@ -540,8 +574,7 @@ void verify_s7m3_steady_skip(void* colony, uint8_t can_spawn, uint8_t arg2) {
                     ok = false;
                     break;
                 }
-                const auto* army = static_cast<const uint8_t*>(resolve_entity_pool_handle(
-                    army_rva::kGblArmyPool, army_rva::kGblNullArmy, def_arr_after[j], 0x10u));
+                const auto* army = static_cast<const uint8_t*>(resolve_army_handle(def_arr_after[j]));
                 const int64_t hp_now = army ? *reinterpret_cast<const int64_t*>(army + 0x140u) : 0;
                 if (hp_now != hp_before[static_cast<size_t>(j)]) {
                     ok = false;
@@ -690,12 +723,10 @@ void __fastcall hk_colony_update_defense_armies(void* colony, uint8_t can_spawn,
         size_t num_sp = 0;
 
         for (int32_t i = 0; i < pg_count; ++i) {
-            void* const pg = resolve_entity_pool_handle(
-                army_rva::kGblPopGroupPool, army_rva::kGblNullPopGroup, pg_handles[i], 0x10u);
+            void* const pg = resolve_pop_group_handle(pg_handles[i]);
             const auto* pg_bytes = static_cast<const uint8_t*>(pg);
             const uint32_t sp_h = *reinterpret_cast<const uint32_t*>(pg_bytes + 0x198u);
-            void* const sp = resolve_entity_pool_handle(
-                army_rva::kGblSpeciesPool, army_rva::kGblNullSpecies, sp_h, 0x10u);
+            void* const sp = resolve_species_handle(sp_h);
             const int32_t pop_sz = *reinterpret_cast<const int32_t*>(pg_bytes + 0x3d0u);
 
             bool found = false;
@@ -741,12 +772,10 @@ void __fastcall hk_colony_update_defense_armies(void* colony, uint8_t can_spawn,
         // Modded pop-scoped spawn_chance modifier fallback: evaluate per pop_group.
         g_s7m3_unique_species_eval.fetch_add(static_cast<uint64_t>(pg_count), std::memory_order_relaxed);
         for (int32_t i = 0; i < pg_count; ++i) {
-            void* const pg = resolve_entity_pool_handle(
-                army_rva::kGblPopGroupPool, army_rva::kGblNullPopGroup, pg_handles[i], 0x10u);
+            void* const pg = resolve_pop_group_handle(pg_handles[i]);
             const auto* pg_bytes = static_cast<const uint8_t*>(pg);
             const uint32_t sp_h = *reinterpret_cast<const uint32_t*>(pg_bytes + 0x198u);
-            void* const sp = resolve_entity_pool_handle(
-                army_rva::kGblSpeciesPool, army_rva::kGblNullSpecies, sp_h, 0x10u);
+            void* const sp = resolve_species_handle(sp_h);
             if (!g_fn_can_species_spawn_def(rules_ptr, owner_country, sp)) {
                 continue;
             }
@@ -789,12 +818,10 @@ void __fastcall hk_colony_update_defense_armies(void* colony, uint8_t can_spawn,
     }
 
     for (int32_t j = 0; j < def_count; ++j) {
-        const auto* army_bytes = static_cast<const uint8_t*>(resolve_entity_pool_handle(
-            army_rva::kGblArmyPool, army_rva::kGblNullArmy, def_handles[j], 0x10u));
+        const auto* army_bytes = static_cast<const uint8_t*>(resolve_army_handle(def_handles[j]));
         const void* const at = *reinterpret_cast<const void* const*>(army_bytes + 0x138u);
         const uint32_t army_sp_h = *reinterpret_cast<const uint32_t*>(army_bytes + 0x168u);
-        const auto* army_sp = static_cast<const uint8_t*>(resolve_entity_pool_handle(
-            army_rva::kGblSpeciesPool, army_rva::kGblNullSpecies, army_sp_h, 0x10u));
+        const auto* army_sp = static_cast<const uint8_t*>(resolve_species_handle(army_sp_h));
         const uint32_t army_sp_id = V462SpeciesConstView::from_raw(army_sp).handle().raw();
         existing_ptr[j] = S7mExistingArmySlot{ at, army_sp_id };
     }
@@ -902,8 +929,7 @@ void* __fastcall hk_namelist_gen_seq_army_name(
     }
 
     for (int32_t i = 0; i < army_count; ++i) {
-        const auto* army_bytes = static_cast<const uint8_t*>(resolve_entity_pool_handle(
-            army_rva::kGblArmyPool, army_rva::kGblNullArmy, army_handles[i], 0x10u));
+        const auto* army_bytes = static_cast<const uint8_t*>(resolve_army_handle(army_handles[i]));
         const auto* ap = reinterpret_cast<const S7mPersistentName*>(army_bytes + 0xe0u);
 
         bool needs_lit_hash = false;

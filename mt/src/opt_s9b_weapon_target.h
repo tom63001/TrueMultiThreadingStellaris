@@ -334,6 +334,9 @@ struct S9bTestHarnessConfig {
 
 bool s9b_configure_test_harness(const S9bTestHarnessConfig& cfg) noexcept;
 void s9b_reset_test_harness() noexcept;
+const uint8_t* s9b_test_resolve_ship(const uint8_t* pool, const uint8_t* sentinel, uint32_t h) noexcept;
+const uint8_t* s9b_test_resolve_fleet(const uint8_t* pool, const uint8_t* sentinel, uint32_t h) noexcept;
+const uint8_t* s9b_test_resolve_projectile(const uint8_t* pool, const uint8_t* sentinel, uint32_t h) noexcept;
 
 // Direct production detour entry points exposed for unit & live-detour tests
 S9bCombatTarget* __fastcall s9b_detour_select_weapon_target(

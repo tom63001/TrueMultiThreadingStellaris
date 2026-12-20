@@ -233,6 +233,34 @@ public:
         return read_field<std::int32_t>(base_, header_layout::kMaxIdOffset);
     }
 
+    // The caller already read the header and validated the index. Keep the
+    // original slots load after that check without a second capacity read.
+    [[nodiscard]] PdxRefDatabaseSlotsView<EntityT, LayoutT> slots_view_for_capacity(
+        std::uint32_t capacity) const noexcept
+    {
+        static_assert(!std::is_void_v<slot_layout>);
+        static_assert(header_layout::kSlotsCanRead &&
+                      sizeof(typename header_layout::SlotsValueType) == sizeof(void*));
+        const auto raw = read_field<typename header_layout::SlotsValueType>(base_, header_layout::kSlotsOffset);
+        return PdxRefDatabaseSlotsView<EntityT, LayoutT>::from_raw_parts(
+            reinterpret_cast<const std::uint8_t*>(raw), capacity);
+    }
+
+    // Precondition: live pool, non-null slot storage, idx < capacity.
+    // For paths that explicitly handle null storage use slots_view_for_capacity.
+    [[nodiscard]] void* object_at_in_bounds(std::uint32_t idx) const noexcept {
+        static_assert(header_layout::kSlotsCanRead &&
+                      sizeof(typename header_layout::SlotsValueType) == sizeof(void*));
+        static_assert(slot_layout::kHasKnownExactSize && slot_layout::kKnownExactSize > 0u);
+        static_assert(slot_layout::kObjectCanRead &&
+                      sizeof(typename slot_layout::ObjectValueType) == sizeof(void*));
+        const auto raw = read_field<typename header_layout::SlotsValueType>(base_, header_layout::kSlotsOffset);
+        const auto* slot = reinterpret_cast<const std::uint8_t*>(raw) +
+                           static_cast<std::size_t>(idx) * slot_layout::kKnownExactSize;
+        return reinterpret_cast<void*>(
+            read_field<typename slot_layout::ObjectValueType>(slot, slot_layout::kObjectOffset));
+    }
+
     [[nodiscard]] PdxRefDatabaseSlotsView<EntityT, LayoutT> slots_view() const noexcept {
         static_assert(!std::is_void_v<header_layout> && !std::is_void_v<slot_layout>,
                       "PdxRefDatabaseView::slots_view() requires non-void HeaderLayout and SlotLayout");

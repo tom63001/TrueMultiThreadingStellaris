@@ -210,6 +210,9 @@
             ],
             "extract_stellaris_hyperlane_input": [
               "handle"
+            ],
+            "lookup_galactic_object": [
+              "handle"
             ]
           }
         },
@@ -385,6 +388,9 @@
             ],
             "populate_target_cache_entry_fast": [
               "handle"
+            ],
+            "resolve_ship_fast": [
+              "handle"
             ]
           }
         },
@@ -464,7 +470,8 @@
         "opt_s5_daily",
         "opt_s8b_fleet_serial",
         "opt_s9a_phase4_fleet",
-        "opt_s9d_sys3d_render"
+        "opt_s9d_sys3d_render",
+        "opt_s9b_weapon_target"
       ],
       "consumer_contracts": {
         "opt_daily": {
@@ -573,11 +580,19 @@
               "handle"
             ]
           }
+        },
+        "opt_s9b_weapon_target": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_fleet_fast": [
+              "handle"
+            ]
+          }
         }
       },
-      "candidate_consumers": [
-        "opt_s9b_weapon_target"
-      ]
+      "candidate_consumers": []
     },
     {
       "semantic_id": "stellaris.CCountry",
@@ -629,7 +644,8 @@
         "opt_s7m_colony",
         "opt_s8b_fleet_serial",
         "opt_s8c_pop_daily",
-        "opt_s8d_storm_vis"
+        "opt_s8d_storm_vis",
+        "opt_s7m_army"
       ],
       "consumer_contracts": {
         "opt_daily": {
@@ -778,6 +794,9 @@
             ],
             "handle_bypass_dist_query": [
               "handle"
+            ],
+            "lookup_country": [
+              "handle"
             ]
           }
         },
@@ -800,11 +819,19 @@
               "handle"
             ]
           }
+        },
+        "opt_s7m_army": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_country_handle": [
+              "handle"
+            ]
+          }
         }
       },
-      "candidate_consumers": [
-        "opt_s7m_army"
-      ]
+      "candidate_consumers": []
     },
     {
       "semantic_id": "stellaris.CStarbase",
@@ -1210,7 +1237,8 @@
         "opt_s7m_species_ethic",
         "opt_s8a_popmod_lazy",
         "opt_s8c_pop_daily",
-        "opt_s8d_storm_vis"
+        "opt_s8d_storm_vis",
+        "opt_s7m_army"
       ],
       "consumer_contracts": {
         "opt_s7m_colony": {
@@ -1284,11 +1312,19 @@
               "handle"
             ]
           }
+        },
+        "opt_s7m_army": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_pop_group_handle": [
+              "handle"
+            ]
+          }
         }
       },
-      "candidate_consumers": [
-        "opt_s7m_army"
-      ]
+      "candidate_consumers": []
     },
     {
       "semantic_id": "stellaris.CBypass",
@@ -1326,7 +1362,8 @@
         "opt_s4_ai",
         "opt_s7_interior",
         "opt_s7m_border",
-        "opt_s8d_storm_vis"
+        "opt_s8d_storm_vis",
+        "opt_ai"
       ],
       "consumer_contracts": {
         "opt_s4_ai": {
@@ -1380,11 +1417,19 @@
               "handle"
             ]
           }
+        },
+        "opt_ai": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "lookup_bypass": [
+              "handle"
+            ]
+          }
         }
       },
-      "candidate_consumers": [
-        "opt_ai"
-      ]
+      "candidate_consumers": []
     },
     {
       "semantic_id": "stellaris.CMegastructure",
@@ -1666,6 +1711,9 @@
           ],
           "functions": {
             "hk_colony_update_defense_armies": [
+              "handle"
+            ],
+            "resolve_species_handle": [
               "handle"
             ]
           }

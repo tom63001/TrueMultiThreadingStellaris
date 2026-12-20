@@ -25,6 +25,9 @@
 namespace {
 
 constexpr size_t kFixturePopGroupHandleOff = 0x10u;
+constexpr size_t kFixturePoolSlotsPtrOff = 0x18u;
+constexpr size_t kFixturePoolCapacityOff = 0x20u;
+constexpr size_t kFixturePoolMaxIdOff = 0x24u;
 
 int g_pass = 0;
 int g_fail = 0;
@@ -165,14 +168,14 @@ struct MockEntityPool {
     void init(uint32_t capacity) {
         std::memset(raw, 0, sizeof(raw));
         slots.assign(capacity, MockEntityPoolSlot16{ 0ULL, nullptr });
-        *reinterpret_cast<MockEntityPoolSlot16**>(raw + mts::s8::s8a_rva::kPoolSlotsPtrOff) = slots.data();
-        *reinterpret_cast<uint32_t*>(raw + mts::s8::s8a_rva::kPoolCapacityOff)              = capacity;
-        *reinterpret_cast<int32_t*>(raw + mts::s8::s8a_rva::kPoolMaxIdOff)                  = -1;
+        *reinterpret_cast<MockEntityPoolSlot16**>(raw + kFixturePoolSlotsPtrOff) = slots.data();
+        *reinterpret_cast<uint32_t*>(raw + kFixturePoolCapacityOff)              = capacity;
+        *reinterpret_cast<int32_t*>(raw + kFixturePoolMaxIdOff)                  = -1;
     }
 
     void set_slot(uint32_t slot_idx, void* pg_ptr) noexcept {
         slots[slot_idx].ptr = pg_ptr;
-        int32_t& max_id = *reinterpret_cast<int32_t*>(raw + mts::s8::s8a_rva::kPoolMaxIdOff);
+        int32_t& max_id = *reinterpret_cast<int32_t*>(raw + kFixturePoolMaxIdOff);
         if (pg_ptr && static_cast<int32_t>(slot_idx) > max_id) {
             max_id = static_cast<int32_t>(slot_idx);
         }
@@ -1243,6 +1246,75 @@ void wait_for_srw_exclusive_waiter(PSRWLOCK srw) noexcept {
     }
 }
 
+void test_phase3i_pool_readers() {
+    using namespace mts::s8;
+    constexpr uint32_t handle = 0xE7000007u;
+    MockEntityPool pool{};
+    pool.init(2049u);
+    MockCPopGroup pg{}, sentinel{};
+    pg.init(handle, 37);
+    sentinel.init(0xFFFFFFFFu, 0);
+    pool.set_slot(7u, &pg);
+    auto& capacity = *reinterpret_cast<uint32_t*>(pool.raw + kFixturePoolCapacityOff);
+    auto& max_id = *reinterpret_cast<int32_t*>(pool.raw + kFixturePoolMaxIdOff);
+    auto& storage = *reinterpret_cast<MockEntityPoolSlot16**>(pool.raw + kFixturePoolSlotsPtrOff);
+    int dummy = 0;
+    auto tooltip = [&]() { s8a_detour_mod_get_tooltip(pg.mod_bytes(), &dummy, nullptr); };
+    auto rejected = [&]() {
+        const auto before = get_s8a_popmod_lazy_stats();
+        tooltip();
+        const auto after = get_s8a_popmod_lazy_stats();
+        return after.tooltip_non_popgroup == before.tooltip_non_popgroup + 1u &&
+               after.tooltip_materialized == before.tooltip_materialized &&
+               pg.children_size() == 0 && s8a_is_popgroup_handle_elided_for_test(handle);
+    };
+
+    // The sampling decision must use capacity, independent of the low max_id.
+    auto cfg = make_base_harness_cfg(&pool, &sentinel);
+    cfg.verify_enabled = true;
+    check(s8a_configure_test_harness(cfg), "3I.1 configure pop group pool");
+    for (uint32_t cap : {2049u, 2049u, 2048u}) {
+        capacity = cap;
+        mock_clear_mod(pg.mod_bytes(), nullptr);
+        s8a_detour_rebuild_popgroup_mod(&pg, pg.node_bytes());
+    }
+    const auto st = get_s8a_popmod_lazy_stats();
+    check(st.verify_checks == 2u && st.verify_mismatches == 0u, "3I.1 verify sampling at 2048/2049");
+
+    capacity = 7u;
+    check(rejected(), "3I.1 mapped slot equal to capacity rejected");
+    capacity = 8u;
+    storage = nullptr;
+    check(rejected(), "3I.1 mapped null slot storage rejected");
+    storage = pool.slots.data();
+    pool.set_slot(7u, nullptr);
+    check(rejected(), "3I.1 mapped empty slot rejected");
+    pool.set_slot(7u, &pg);
+
+    s8a_force_mod_map_overflow_for_test();
+    max_id = -1;
+    check(rejected(), "3I.1 overflow scan honors signed negative max_id");
+    max_id = 6;
+    check(rejected(), "3I.1 overflow scan stops after max_id");
+    max_id = 7;
+    storage = nullptr;
+    check(rejected(), "3I.1 overflow scan accepts absent storage");
+    storage = pool.slots.data();
+    tooltip();
+    check(pg.children_size() == 6 && !s8a_is_popgroup_handle_elided_for_test(handle),
+          "3I.1 overflow scan finds last sparse slot at inclusive max_id");
+
+    // The address and generation both match. Only the original sentinel guard rejects it.
+    cfg.popgroup_null = &pg;
+    cfg.verify_enabled = false;
+    check(s8a_configure_test_harness(cfg), "3I.1 configure matching sentinel");
+    s8a_detour_rebuild_popgroup_mod(&pg, pg.node_bytes());
+    check(rejected(), "3I.1 exact null object rejected before materialization");
+    s8a_reset_test_harness();
+    pg.destroy();
+    sentinel.destroy();
+}
+
 void test_phase3f_popgroup_const_view_handle() {
     using Layout = ::mts::sdk::gen::win64_v462_9281::CPopGroupLayout;
     using View   = ::mts::sdk::PopGroupConstView<Layout>;
@@ -1376,6 +1448,7 @@ int main() {
     test_detour_engine_env_gating_and_json();
     test_16_thread_concurrent_stress();
     test_phase3f_popgroup_const_view_handle();
+    test_phase3i_pool_readers();
 
     std::printf("[test_s8a_popmod_lazy] %d passed, %d failed\n", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;

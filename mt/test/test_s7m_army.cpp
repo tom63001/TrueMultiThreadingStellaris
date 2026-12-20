@@ -1794,6 +1794,47 @@ void test_phase3f_colony_and_species_views() {
     run_case(pg_handles, 4, 2, 2, &ds, &df, &dpg, &dsp, &dorig);
     const bool dedup_hit = (ds == 1 && df == 0 && dpg == 4 && dsp == 3 && dorig == 0);
 
+    // Phase 3I.1: each missing entity breaks this exact two-army match.
+    // Exercise the production wrappers through the detour, including CArmy's
+    // still-independent raw handle read. Only the original tags may match.
+    auto check_pool = [&](uint32_t pool_rva, std::vector<uint8_t>& pool, std::vector<PoolSlot>& slots,
+                          uint32_t idx, size_t handle_off, const char* label) {
+        auto fallback = [&]() {
+            run_case(pg_handles, 4, 2, 2, &ds, &df, &dpg, &dsp, &dorig);
+            return ds == 0 && df == 1 && dorig == 1;
+        };
+        void* const obj = slots[idx].ptr;
+        auto& tag = *reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(obj) + handle_off);
+        tag ^= 0x80000000u;
+        const bool stale = fallback();
+        tag ^= 0x80000000u;
+        slots[idx].ptr = nullptr;
+        const bool empty = fallback();
+        slots[idx].ptr = obj;
+
+        // Invalid storage must never be dereferenced when capacity is zero.
+        auto& capacity = *reinterpret_cast<uint32_t*>(pool.data() + 0x20u);
+        auto& storage = *reinterpret_cast<void**>(pool.data() + 0x18u);
+        capacity = 0;
+        storage = noaccess_pg;
+        const bool out_of_bounds = fallback();
+        capacity = static_cast<uint32_t>(slots.size());
+        storage = nullptr;
+        const bool no_storage = fallback();
+        storage = slots.data();
+        auto& global_pool = *reinterpret_cast<void**>(img + pool_rva);
+        global_pool = nullptr;
+        const bool missing = fallback();
+        global_pool = pool.data();
+        run_case(pg_handles, 4, 2, 2, &ds, &df, &dpg, &dsp, &dorig);
+        check(stale && empty && out_of_bounds && no_storage && missing &&
+              ds == 1 && df == 0 && dorig == 0, label);
+    };
+    check_pool(army_rva::kGblCountryPool, country_pool, country_slots, 1, 0x20u, "3I.1 country pool guards");
+    check_pool(army_rva::kGblPopGroupPool, pg_pool, pg_slots, 2, 0x10u, "3I.1 pop group pool guards");
+    check_pool(army_rva::kGblSpeciesPool, sp_pool, sp_slots, 3, 0x10u, "3I.1 species pool guards");
+    check_pool(army_rva::kGblArmyPool, army_pool, army_slots, 1, 0x10u, "3I.1 army pool guards");
+
     // Replace second-seen winner SpC with third-seen tie-loser SpA -> must reject steady-state
     *reinterpret_cast<uint32_t*>(armies[0].data() + 0x168u) = kSpA;
     run_case(pg_handles, 4, 2, 2, &ds, &df, &dpg, &dsp, &dorig);

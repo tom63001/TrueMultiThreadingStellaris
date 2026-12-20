@@ -1455,6 +1455,7 @@ struct P3hMockState {
     const uint8_t* last_aura_entry = nullptr;
     int32_t        last_aura_sum   = -1;
     uint32_t       aura_p2_calls   = 0;
+    int32_t        resize_to       = -1;
     uint32_t       last_combat_tag = 0;
     uint32_t       combat_calls    = 0;
     uint32_t       orig_hangar_fb  = 0;
@@ -1468,7 +1469,7 @@ static int64_t* __fastcall mock_p3h_fixed_atan2(int64_t* out, const int64_t*, co
     return out;
 }
 static uint8_t* __fastcall mock_p3h_fleet_get_coord(void*) { return g_p3h.fleet_coord_ptr; }
-static void __fastcall mock_p3h_aura_resize(void*, int32_t) {}
+static void __fastcall mock_p3h_aura_resize(void*, int32_t n) { g_p3h.resize_to = n; }
 static void __fastcall mock_p3h_ship_aura_p2(uint8_t*, const void* arr0, const void*, const void*, int32_t sum) {
     g_p3h.last_aura_entry = static_cast<const uint8_t*>(arr0);
     g_p3h.last_aura_sum   = sum;
@@ -1729,9 +1730,11 @@ void test_phase3h_entity_handle_views() {
         *reinterpret_cast<uint32_t*>(fleet_3.data() + 0x30u)    = kAuraFleetH;
         *reinterpret_cast<uint32_t*>(fleet_3.data() + 0x34u)    = 0xBEEF3434u; // CFleet +4 poison
         *reinterpret_cast<void***>(fleet_3.data() + 0x38u)      = s_vt_fc;
-        uint32_t own_ship_h = 0x02000004u, emit_ship_h = 0x02000006u;
-        *reinterpret_cast<uint32_t**>(fleet_3.data() + 0x320u)  = &own_ship_h;
-        *reinterpret_cast<int32_t*>(fleet_3.data() + 0x32cu)    = 1;
+        // 3I: exercise +4 lookahead on a hit, hole, stale generation and idx == capacity.
+        uint32_t own_ids[] = {1u, 8u, 0xFFFFFFFFu, 3u, 0x02000004u, 1u, 0x03000004u, 8u};
+        uint32_t emit_ship_h = 0x02000006u;
+        *reinterpret_cast<uint32_t**>(fleet_3.data() + 0x320u)  = own_ids;
+        *reinterpret_cast<int32_t*>(fleet_3.data() + 0x32cu)    = static_cast<int32_t>(std::size(own_ids));
         *reinterpret_cast<uint32_t*>(fleet_3.data() + 0x448u)   = 0x3C000002u;
         *reinterpret_cast<int32_t*>(fleet_3.data() + 0x7b4u)    = 1;
         *reinterpret_cast<uint8_t**>(fleet_3.data() + 0x810u)   = combat_obj.data();
@@ -1771,10 +1774,32 @@ void test_phase3h_entity_handle_views() {
         *reinterpret_cast<int32_t*>(mock_exe + mts::s4_micro_rva::kAuraDataArr + 0x14u)  = 8;
 
         std::vector<uint8_t> gs(0x320u, 0u);
-        uint32_t gs_fhandles[2] = { 0x5B000003u /* stale fleet gen -> skipped */, kAuraFleetH };
-        *reinterpret_cast<uint32_t**>(gs.data() + 0x2f0u) = gs_fhandles;
-        *reinterpret_cast<int32_t*>(gs.data() + 0x2fcu)   = 2;
         *reinterpret_cast<uint8_t**>(mock_exe + mts::s4_micro_rva::kGameStatePtrGlobal) = gs.data();
+
+        // 3I: independent fleet header. No active handles, so only signed max_id controls growth.
+        alignas(8) uint8_t sparse[0x30]{};
+        auto& active_pool = *reinterpret_cast<uint8_t**>(mock_exe + mts::s4_micro_rva::kFleetPoolPtr);
+        auto& max_id = *reinterpret_cast<int32_t*>(sparse + 0x24);
+        *reinterpret_cast<uint8_t**>(sparse + 0x18) = mock_exe; // PAGE_NOACCESS
+        *reinterpret_cast<uint32_t*>(sparse + 0x20) = 64;
+        active_pool = sparse;
+        for (int32_t id : {-1, 7, 12}) {
+            max_id = id;
+            g_p3h.resize_to = -1;
+            mts::invoke_opt_s4_m2_for_test();
+            check(g_p3h.resize_to == (id == 12 ? 13 : -1),
+                  "3I S4: aura resize follows max_id + 1, including empty and exact fit");
+        }
+
+        active_pool = fleet_pool;
+        uint32_t gs_fhandles[] = {1u, 8u, 0xFFFFFFFFu, 2u, kAuraFleetH, 1u, 0x5B000003u, 8u};
+        *reinterpret_cast<uint32_t**>(gs.data() + 0x2f0u) = gs_fhandles;
+        *reinterpret_cast<int32_t*>(gs.data() + 0x2fcu)   = static_cast<int32_t>(std::size(gs_fhandles));
+        fleet_slots[3u * 2u] = 0xBAD0BAD0BAD0BAD0ULL;
+        *reinterpret_cast<uint32_t*>(fleet_pool + 0x20u) = 3u;
+        mts::invoke_opt_s4_m2_for_test();
+        check(g_p3h.aura_p2_calls == 0u, "3I S4: idx == capacity skips a populated fleet slot");
+        *reinterpret_cast<uint32_t*>(fleet_pool + 0x20u) = 4u;
 
         mts::invoke_opt_s4_m2_for_test();
         const uint8_t* slot3_entry = aura_data.data() + 3u * 0x98u;

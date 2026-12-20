@@ -8,12 +8,16 @@
 #include <malloc.h>
 
 #include "mts_sdk/pop_group_view.h"
+#include "mts_sdk/ref_database_view.h"
 #include "win64_v462_9281/layouts.g.h"
 
 namespace mts::s8 {
 
 namespace {
 
+using V462PopGroupPool = sdk::PdxRefDatabaseView<sdk::CPopGroup, sdk::PdxRefDatabaseLayout<
+    sdk::gen::win64_v462_9281::CPdxRefDatabaseHeaderLayout,
+    sdk::gen::win64_v462_9281::CPdxRefDatabaseSlotLayout>>;
 using V462PopGroupConstView = ::mts::sdk::PopGroupConstView<::mts::sdk::gen::win64_v462_9281::CPopGroupLayout>;
 
 // ============================================================================
@@ -771,6 +775,7 @@ __forceinline void maybe_materialize_for_tooltip(const void* mod) noexcept {
         return;
     }
 
+    const auto db = V462PopGroupPool::from_raw(pool);
     const uintptr_t mod_addr = reinterpret_cast<uintptr_t>(mod);
     uint32_t slot_idx = 0u;
     bool found = mod_map_lookup(mod_addr, &slot_idx);
@@ -779,15 +784,15 @@ __forceinline void maybe_materialize_for_tooltip(const void* mod) noexcept {
         // Rare 100-hour-campaign overflow fallback: `mod` is a valid CModifier*
         // passed to GetTooltip; only scan CEntityPool pointer array if m_Children is empty.
         if (*reinterpret_cast<const int32_t*>(static_cast<const uint8_t*>(mod) + s8a_rva::kModChildrenSizeOff) == 0) {
-            const uint32_t pool_cap = *reinterpret_cast<const uint32_t*>(pool + s8a_rva::kPoolCapacityOff);
-            const int32_t  max_id   = *reinterpret_cast<const int32_t*>(pool + s8a_rva::kPoolMaxIdOff);
-            const uint8_t* slots    = *reinterpret_cast<const uint8_t* const*>(pool + s8a_rva::kPoolSlotsPtrOff);
+            const uint32_t pool_cap = db.capacity();
+            const int32_t  max_id   = db.max_id();
+            const auto     slots    = db.slots_view_for_capacity(pool_cap);
             if (slots && max_id >= 0) {
                 const uint32_t lim = (static_cast<uint32_t>(max_id) < pool_cap)
                                          ? (static_cast<uint32_t>(max_id) + 1u)
                                          : pool_cap;
                 for (uint32_t i = 0; i < lim; ++i) {
-                    const uint8_t* cand = *reinterpret_cast<const uint8_t* const*>(slots + static_cast<size_t>(i) * 16u + 8u);
+                    const auto* cand = static_cast<const uint8_t*>(slots.object_at(i));
                     if (cand && reinterpret_cast<uintptr_t>(cand + s8a_rva::kPopGroupModOff) == mod_addr) {
                         slot_idx = i;
                         found    = true;
@@ -804,20 +809,20 @@ __forceinline void maybe_materialize_for_tooltip(const void* mod) noexcept {
     }
 
     // Verify `slot_idx` against CEntityPool<CPopGroup> BEFORE touching `pg` fields
-    const uint32_t pool_cap  = *reinterpret_cast<const uint32_t*>(pool + s8a_rva::kPoolCapacityOff);
+    const uint32_t pool_cap  = db.capacity();
     const uint32_t committed = g_committed_slots.load(std::memory_order_acquire);
     if (slot_idx >= pool_cap || slot_idx >= committed) {
         ++st->tooltip_non_popgroup;
         return;
     }
 
-    const uint8_t* const slots_base = *reinterpret_cast<const uint8_t* const*>(pool + s8a_rva::kPoolSlotsPtrOff);
+    const auto slots_base = db.slots_view_for_capacity(pool_cap);
     if (!slots_base) {
         ++st->tooltip_non_popgroup;
         return;
     }
 
-    uint8_t* const pg = *reinterpret_cast<uint8_t* const*>(slots_base + static_cast<size_t>(slot_idx) * 16u + 8u);
+    auto* const pg = static_cast<uint8_t*>(slots_base.object_at(slot_idx));
     const void* const null_sentinel = resolve_popgroup_null_sentinel();
     if (!pg || pg == null_sentinel || (pg + s8a_rva::kPopGroupModOff) != static_cast<const uint8_t*>(mod)) {
         ++st->tooltip_non_popgroup;
@@ -1002,7 +1007,7 @@ void __fastcall s8a_detour_rebuild_popgroup_mod(void* pg_ptr, void* node_ptr) {
     // calls on large late-game pools so 90-day live verify runs stay fast.
     if (g_s8a.verify_enabled && st->in_shadow_verify == 0u) {
         uint8_t* const pool = resolve_popgroup_pool();
-        const uint32_t pool_cap = pool ? *reinterpret_cast<const uint32_t*>(pool + s8a_rva::kPoolCapacityOff) : 0u;
+        const uint32_t pool_cap = pool ? V462PopGroupPool::from_raw(pool).capacity() : 0u;
         const bool do_sample = (pool_cap <= 2048u) || ((st->rebuild_elided & 63ULL) == 1ULL);
         if (do_sample) {
             st->in_shadow_verify = 1u;
@@ -1582,6 +1587,13 @@ void s8a_reset_test_harness() noexcept {
     g_s8a = S8aRuntimeState{};
     clear_lazy_tables();
     zero_all_thread_stats();
+}
+
+void s8a_force_mod_map_overflow_for_test() noexcept {
+    if (!g_s8a.test_mode) return;
+    // Simulate a failed insertion while preserving the published elision tags.
+    std::memset(g_mod_keys, 0, static_cast<size_t>(kModHashCap) * sizeof(uintptr_t));
+    g_mod_map_overflow.store(1u, std::memory_order_release);
 }
 
 bool s8a_is_popgroup_handle_elided_for_test(uint32_t pg_handle) noexcept {

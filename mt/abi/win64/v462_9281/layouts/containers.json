@@ -228,7 +228,15 @@
         "opt_s8c_pop_daily",
         "opt_s8d_storm_vis",
         "opt_s9a_phase4_fleet",
-        "opt_s9d_sys3d_render"
+        "opt_s9d_sys3d_render",
+        "opt_ai",
+        "opt_distmatrix",
+        "opt_s7m_army",
+        "opt_s8a_popmod_lazy",
+        "opt_s9b_weapon_target",
+        "opt_s9c_ship_dmgmath",
+        "opt_micro",
+        "opt_s4_micro"
       ],
       "consumer_contracts": {
         "opt_daily": {
@@ -637,14 +645,172 @@
               "capacity"
             ]
           }
+        },
+        "opt_ai": {
+          "required_fields": [
+            "capacity",
+            "slots",
+            "max_id"
+          ],
+          "functions": {
+            "lookup_pool_entity": [
+              "capacity",
+              "slots"
+            ],
+            "extract_stellaris_hyperlane_input": [
+              "capacity",
+              "max_id",
+              "slots"
+            ]
+          }
+        },
+        "opt_distmatrix": {
+          "required_fields": [
+            "capacity",
+            "slots",
+            "max_id"
+          ],
+          "functions": {
+            "resolve_galactic_object": [
+              "capacity",
+              "slots"
+            ],
+            "detour_recalc_galactic_distance_matrix": [
+              "max_id"
+            ]
+          }
+        },
+        "opt_s7m_army": {
+          "required_fields": [
+            "capacity",
+            "slots"
+          ],
+          "functions": {
+            "resolve_entity_pool_slot": [
+              "capacity",
+              "slots"
+            ]
+          }
+        },
+        "opt_s8a_popmod_lazy": {
+          "required_fields": [
+            "capacity",
+            "max_id",
+            "slots"
+          ],
+          "functions": {
+            "maybe_materialize_for_tooltip": [
+              "capacity",
+              "max_id",
+              "slots"
+            ],
+            "s8a_detour_rebuild_popgroup_mod": [
+              "capacity"
+            ]
+          }
+        },
+        "opt_s9b_weapon_target": {
+          "required_fields": [
+            "capacity",
+            "slots"
+          ],
+          "functions": {
+            "resolve_pool_entity": [
+              "capacity",
+              "slots"
+            ]
+          }
+        },
+        "opt_s9c_ship_dmgmath": {
+          "required_fields": [
+            "capacity",
+            "slots"
+          ],
+          "functions": {
+            "resolve_ship_from_pool_handle": [
+              "capacity",
+              "slots"
+            ]
+          }
+        },
+        "opt_micro": {
+          "required_fields": [
+            "capacity",
+            "slots"
+          ],
+          "functions": {
+            "resolve_fleet_from_handle": [
+              "capacity",
+              "slots"
+            ],
+            "resolve_ship_from_handle": [
+              "capacity",
+              "slots"
+            ],
+            "resolve_country_from_handle": [
+              "capacity",
+              "slots"
+            ],
+            "resolve_gal_obj_from_handle": [
+              "capacity",
+              "slots"
+            ],
+            "prefetch_ship_slot": [
+              "capacity",
+              "slots"
+            ],
+            "micro_phase4_fast": [
+              "capacity",
+              "slots"
+            ],
+            "micro_phase9_fast": [
+              "capacity",
+              "slots"
+            ]
+          }
+        },
+        "opt_s4_micro": {
+          "required_fields": [
+            "capacity",
+            "slots",
+            "max_id"
+          ],
+          "functions": {
+            "resolve_fleet_fast": [
+              "capacity",
+              "slots"
+            ],
+            "resolve_ship_fast": [
+              "capacity",
+              "slots"
+            ],
+            "resolve_country_fast": [
+              "capacity",
+              "slots"
+            ],
+            "resolve_gal_obj_fast": [
+              "capacity",
+              "slots"
+            ],
+            "prefetch_fleet_slot": [
+              "capacity",
+              "slots"
+            ],
+            "prefetch_ship_slot_hdr": [
+              "capacity",
+              "slots"
+            ],
+            "prefetch_ship_slot_aura": [
+              "capacity",
+              "slots"
+            ],
+            "detour_ship_aura_mgr": [
+              "max_id"
+            ]
+          }
         }
       },
-      "candidate_consumers": [
-        "opt_ai",
-        "opt_distmatrix",
-        "opt_s8a_popmod_lazy"
-      ],
-      "exclusions_note": "Six additional Win64 v4.6.2 modules (opt_ai, opt_distmatrix, opt_micro, opt_s4_micro, opt_s7m_army, opt_s9c_ship_dmgmath) plus core_infra probe read +0x18/+0x20 via raw literals or kPoolCapacityOffset rather than kPoolSlotsOff/kPoolCapOff/kPoolMaxIdOff and are tracked for Phase 3."
+      "candidate_consumers": []
     },
     {
       "semantic_id": "clausewitz.CPdxRefDatabaseSlot",
@@ -698,7 +864,15 @@
         "opt_s8c_pop_daily",
         "opt_s8d_storm_vis",
         "opt_s9a_phase4_fleet",
-        "opt_s9d_sys3d_render"
+        "opt_s9d_sys3d_render",
+        "opt_ai",
+        "opt_distmatrix",
+        "opt_s7m_army",
+        "opt_s8a_popmod_lazy",
+        "opt_s9b_weapon_target",
+        "opt_s9c_ship_dmgmath",
+        "opt_micro",
+        "opt_s4_micro"
       ],
       "consumer_contracts": {
         "opt_daily": {
@@ -980,14 +1154,128 @@
               "object"
             ]
           }
+        },
+        "opt_ai": {
+          "required_fields": [
+            "object"
+          ],
+          "functions": {
+            "lookup_pool_entity": [
+              "object"
+            ],
+            "extract_stellaris_hyperlane_input": [
+              "object"
+            ]
+          }
+        },
+        "opt_distmatrix": {
+          "required_fields": [
+            "object"
+          ],
+          "functions": {
+            "resolve_galactic_object": [
+              "object"
+            ]
+          }
+        },
+        "opt_s7m_army": {
+          "required_fields": [
+            "object"
+          ],
+          "functions": {
+            "resolve_entity_pool_slot": [
+              "object"
+            ]
+          }
+        },
+        "opt_s8a_popmod_lazy": {
+          "required_fields": [
+            "object"
+          ],
+          "functions": {
+            "maybe_materialize_for_tooltip": [
+              "object"
+            ]
+          }
+        },
+        "opt_s9b_weapon_target": {
+          "required_fields": [
+            "object"
+          ],
+          "functions": {
+            "resolve_pool_entity": [
+              "object"
+            ]
+          }
+        },
+        "opt_s9c_ship_dmgmath": {
+          "required_fields": [
+            "object"
+          ],
+          "functions": {
+            "resolve_ship_from_pool_handle": [
+              "object"
+            ]
+          }
+        },
+        "opt_micro": {
+          "required_fields": [
+            "object"
+          ],
+          "functions": {
+            "resolve_fleet_from_handle": [
+              "object"
+            ],
+            "resolve_ship_from_handle": [
+              "object"
+            ],
+            "resolve_country_from_handle": [
+              "object"
+            ],
+            "resolve_gal_obj_from_handle": [
+              "object"
+            ],
+            "prefetch_ship_slot": [
+              "object"
+            ],
+            "micro_phase4_fast": [
+              "object"
+            ],
+            "micro_phase9_fast": [
+              "object"
+            ]
+          }
+        },
+        "opt_s4_micro": {
+          "required_fields": [
+            "object"
+          ],
+          "functions": {
+            "resolve_fleet_fast": [
+              "object"
+            ],
+            "resolve_ship_fast": [
+              "object"
+            ],
+            "resolve_country_fast": [
+              "object"
+            ],
+            "resolve_gal_obj_fast": [
+              "object"
+            ],
+            "prefetch_fleet_slot": [
+              "object"
+            ],
+            "prefetch_ship_slot_hdr": [
+              "object"
+            ],
+            "prefetch_ship_slot_aura": [
+              "object"
+            ]
+          }
         }
       },
-      "candidate_consumers": [
-        "opt_ai",
-        "opt_distmatrix",
-        "opt_s8a_popmod_lazy"
-      ],
-      "exclusions_note": "opt_s8a_popmod_lazy reads only CPdxRefDatabaseHeader.max_id (+0x24) without dereferencing slots; six additional raw/aliased slot readers (opt_ai, opt_distmatrix, opt_micro, opt_s4_micro, opt_s7m_army, opt_s9c_ship_dmgmath) are tracked for Phase 3."
+      "candidate_consumers": []
     }
   ]
 }

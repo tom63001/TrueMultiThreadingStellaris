@@ -15,6 +15,7 @@
 #include "mts_sdk/country_view.h"
 #include "mts_sdk/fleet_view.h"
 #include "mts_sdk/galactic_object_view.h"
+#include "mts_sdk/ref_database_view.h"
 #include "mts_sdk/ship_view.h"
 #include "win64_v462_9281/layouts.g.h"
 
@@ -179,6 +180,12 @@ using V462PdxArrayLayout = ::mts::sdk::gen::win64_v462_9281::CPdxArrayHeaderLayo
 template <typename ElemT>
 using V462PdxArrayConstView = ::mts::sdk::PdxArrayConstView<ElemT, V462PdxArrayLayout>;
 static_assert(sizeof(V462PdxArrayConstView<uint8_t*>) == sizeof(void*));
+
+using V462RefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
+    ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseHeaderLayout,
+    ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseSlotLayout>;
+template <typename EntityT>
+using V462RefDbView = ::mts::sdk::PdxRefDatabaseView<EntityT, V462RefDbLayout>;
 
 using V462FleetConstView   = ::mts::sdk::FleetConstView<::mts::sdk::gen::win64_v462_9281::CFleetLayout>;
 using V462ShipConstView    = ::mts::sdk::ShipConstView<::mts::sdk::gen::win64_v462_9281::CShipLayout>;
@@ -596,9 +603,9 @@ inline uint8_t* resolve_fleet_from_handle(uint32_t handle) {
     const uint8_t* pool = *reinterpret_cast<const uint8_t* const*>(g_micro.exe_base + micro_rva::kFleetPoolPtr);
     if (pool) {
         const uint32_t idx = handle & 0xFFFFFFu;
-        if (idx < *reinterpret_cast<const uint32_t*>(pool + 0x20)) {
-            const uint8_t* const* slots = *reinterpret_cast<const uint8_t* const* const*>(pool + 0x18);
-            uint8_t* obj = const_cast<uint8_t*>(slots[static_cast<size_t>(idx) * 2u + 1u]);
+        const auto db = V462RefDbView<::mts::sdk::CFleet>::from_raw(pool);
+        if (idx < db.capacity()) {
+            uint8_t* obj = static_cast<uint8_t*>(db.object_at_in_bounds(idx));
             if (obj && V462FleetConstView::from_raw(obj).handle().raw() == handle) {
                 return obj;
             }
@@ -611,9 +618,9 @@ inline uint8_t* resolve_ship_from_handle(uint32_t handle) {
     const uint8_t* pool = *reinterpret_cast<const uint8_t* const*>(g_micro.exe_base + micro_rva::kShipPoolPtr);
     if (pool) {
         const uint32_t idx = handle & 0xFFFFFFu;
-        if (idx < *reinterpret_cast<const uint32_t*>(pool + 0x20)) {
-            const uint8_t* const* slots = *reinterpret_cast<const uint8_t* const* const*>(pool + 0x18);
-            uint8_t* obj = const_cast<uint8_t*>(slots[static_cast<size_t>(idx) * 2u + 1u]);
+        const auto db = V462RefDbView<::mts::sdk::CShip>::from_raw(pool);
+        if (idx < db.capacity()) {
+            uint8_t* obj = static_cast<uint8_t*>(db.object_at_in_bounds(idx));
             if (obj && V462ShipConstView::from_raw(obj).handle().raw() == handle) {
                 return obj;
             }
@@ -626,9 +633,9 @@ inline uint8_t* resolve_country_from_handle(uint32_t handle) {
     const uint8_t* pool = *reinterpret_cast<const uint8_t* const*>(g_micro.exe_base + micro_rva::kCountryPoolPtr);
     if (pool) {
         const uint32_t idx = handle & 0xFFFFFFu;
-        if (idx < *reinterpret_cast<const uint32_t*>(pool + 0x20)) {
-            const uint8_t* const* slots = *reinterpret_cast<const uint8_t* const* const*>(pool + 0x18);
-            uint8_t* obj = const_cast<uint8_t*>(slots[static_cast<size_t>(idx) * 2u + 1u]);
+        const auto db = V462RefDbView<::mts::sdk::CCountry>::from_raw(pool);
+        if (idx < db.capacity()) {
+            uint8_t* obj = static_cast<uint8_t*>(db.object_at_in_bounds(idx));
             if (obj && V462CountryConstView::from_raw(obj).handle().raw() == handle) {
                 return obj;
             }
@@ -641,9 +648,9 @@ inline uint8_t* resolve_gal_obj_from_handle(uint32_t handle) {
     const uint8_t* pool = *reinterpret_cast<const uint8_t* const*>(g_micro.exe_base + micro_rva::kGalObjPoolPtr);
     if (pool) {
         const uint32_t idx = handle & 0xFFFFFFu;
-        if (idx < *reinterpret_cast<const uint32_t*>(pool + 0x20)) {
-            const uint8_t* const* slots = *reinterpret_cast<const uint8_t* const* const*>(pool + 0x18);
-            uint8_t* obj = const_cast<uint8_t*>(slots[static_cast<size_t>(idx) * 2u + 1u]);
+        const auto db = V462RefDbView<::mts::sdk::CGalacticObject>::from_raw(pool);
+        if (idx < db.capacity()) {
+            uint8_t* obj = static_cast<uint8_t*>(db.object_at_in_bounds(idx));
             if (obj && V462GalObjConstView::from_raw(obj).handle().raw() == handle) {
                 return obj;
             }
@@ -655,9 +662,9 @@ inline uint8_t* resolve_gal_obj_from_handle(uint32_t handle) {
 inline void prefetch_ship_slot(const uint8_t* pool, uint32_t handle) {
     if (!pool) return;
     const uint32_t idx = handle & 0xFFFFFFu;
-    if (idx < *reinterpret_cast<const uint32_t*>(pool + 0x20)) {
-        const uint8_t* const* slots = *reinterpret_cast<const uint8_t* const* const*>(pool + 0x18);
-        const uint8_t* obj = slots[static_cast<size_t>(idx) * 2u + 1u];
+    const auto db = V462RefDbView<::mts::sdk::CShip>::from_raw(pool);
+    if (idx < db.capacity()) {
+        const uint8_t* obj = static_cast<const uint8_t*>(db.object_at_in_bounds(idx));
         if (obj) {
             _mm_prefetch(reinterpret_cast<const char*>(obj), _MM_HINT_T0);
             _mm_prefetch(reinterpret_cast<const char*>(obj + 0x9C0), _MM_HINT_T0);
@@ -1268,9 +1275,9 @@ extern "C" void __fastcall micro_phase4_fast(int64_t fleet_count) {
             const uint8_t* pool = *reinterpret_cast<const uint8_t* const*>(g_micro.exe_base + micro_rva::kFleetPoolPtr);
             if (pool) {
                 const uint32_t idx = handles[i + 4] & 0xFFFFFFu;
-                if (idx < *reinterpret_cast<const uint32_t*>(pool + 0x20)) {
-                    const uint8_t* const* slots = *reinterpret_cast<const uint8_t* const* const*>(pool + 0x18);
-                    const uint8_t* pf = slots[static_cast<size_t>(idx) * 2u + 1u];
+                const auto db = V462RefDbView<::mts::sdk::CFleet>::from_raw(pool);
+                if (idx < db.capacity()) {
+                    const uint8_t* pf = static_cast<const uint8_t*>(db.object_at_in_bounds(idx));
                     if (pf) {
                         _mm_prefetch(reinterpret_cast<const char*>(pf), _MM_HINT_T0);
                         _mm_prefetch(reinterpret_cast<const char*>(pf + 0x7b0), _MM_HINT_T0);
@@ -1334,9 +1341,9 @@ extern "C" void __fastcall micro_phase9_fast(int64_t fleet_count) {
             const uint8_t* pool = *reinterpret_cast<const uint8_t* const*>(g_micro.exe_base + micro_rva::kFleetPoolPtr);
             if (pool) {
                 const uint32_t idx = handles[i + 4] & 0xFFFFFFu;
-                if (idx < *reinterpret_cast<const uint32_t*>(pool + 0x20)) {
-                    const uint8_t* const* slots = *reinterpret_cast<const uint8_t* const* const*>(pool + 0x18);
-                    const uint8_t* pf = slots[static_cast<size_t>(idx) * 2u + 1u];
+                const auto db = V462RefDbView<::mts::sdk::CFleet>::from_raw(pool);
+                if (idx < db.capacity()) {
+                    const uint8_t* pf = static_cast<const uint8_t*>(db.object_at_in_bounds(idx));
                     if (pf) {
                         _mm_prefetch(reinterpret_cast<const char*>(pf + 0x910), _MM_HINT_T0);
                     }
@@ -2158,6 +2165,10 @@ void micro_test_move_towards_formation_core(uint8_t* ship, uint8_t* pos, int64_t
 
 void micro_test_update_ship_parallel_range(void* ctx, const int32_t* range) noexcept {
     detour_update_ship_parallel_range(ctx, range);
+}
+
+void micro_test_ship_aura_phase1(uint8_t* fleet, uint8_t* out) noexcept {
+    detour_ship_aura_phase1(fleet, out);
 }
 
 void micro_test_phase4_fast(int64_t fleet_count) noexcept {

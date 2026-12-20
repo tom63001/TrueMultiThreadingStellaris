@@ -448,6 +448,7 @@ struct AiBypassQueryTestEnv {
     MtLogFn   log_fn       = nullptr;
 };
 void          ai_test_configure_bypass_query_env(const AiBypassQueryTestEnv* env);
+uint64_t      ai_test_compute_country_weight(uintptr_t exe_base, const void* ai_country) noexcept;
 AiDistResult* ai_test_invoke_bypass_dist_weighted(void* country, AiDistResult* out, void* src, void* dst);
 
 } // namespace mts

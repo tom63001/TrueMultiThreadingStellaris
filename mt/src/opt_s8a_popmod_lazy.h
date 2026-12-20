@@ -126,10 +126,6 @@ inline constexpr size_t   kModDefStride            = 0xb0u;       // 176 bytes p
 inline constexpr size_t   kModDefCatMaskOff        = 0x9cu;       // uint32_t category bitmask inside CModifierDef
 inline constexpr size_t   kModMgrTrackDirtyOff     = 0x988u;      // uint8_t CModifierNodeManager::m_bTrackDirtyOnAdd
 
-inline constexpr size_t   kPoolSlotsPtrOff         = 0x18u;       // 16B slots array: { uint64_t meta, CPopGroup* ptr }
-inline constexpr size_t   kPoolCapacityOff         = 0x20u;       // uint32_t capacity
-inline constexpr size_t   kPoolMaxIdOff            = 0x24u;       // int32_t  max_id
-
 inline constexpr int64_t  kFixedScaleUnit          = 100000LL;    // 0x186a0 (Clausewitz 5-decimal fixed-point 1.0)
 
 } // namespace s8a_rva
@@ -238,6 +234,7 @@ struct S8aTestHarnessConfig {
 
 bool s8a_configure_test_harness(const S8aTestHarnessConfig& cfg) noexcept;
 void s8a_reset_test_harness() noexcept;
+void s8a_force_mod_map_overflow_for_test() noexcept;
 bool s8a_is_popgroup_handle_elided_for_test(uint32_t pg_handle) noexcept;
 
 // Direct production detour entry points exposed for hermetic & live-detour tests

@@ -1994,6 +1994,42 @@ void test_phase3g_ship_const_view_handle() {
     g_env = nullptr;
 }
 
+void test_phase3i_pool_resolution() {
+    std::printf("[3I.1] Ship, fleet and projectile pool resolution\n");
+    static_assert(offsetof(MockEntityPool, slots) == 0x18 && offsetof(MockEntityPool, capacity) == 0x20);
+    static_assert(sizeof(MockPoolSlot) == 16 && offsetof(MockPoolSlot, ptr) == 8);
+
+    // Independent byte fixtures. Keep the other two handle locations and both
+    // neighbours equal to the stale query so an incorrect offset is observable.
+    const auto exercise = [](auto resolve, size_t offset) {
+        constexpr uint32_t live = 0xE3000002u;
+        constexpr uint32_t stale = 0xE2000002u;
+        alignas(16) uint8_t entity[0x40]{};
+        alignas(16) uint8_t sentinel[0x40]{};
+        for (size_t i = 0; i < sizeof(entity); i += sizeof(stale))
+            std::memcpy(entity + i, &stale, sizeof(stale));
+        std::memcpy(entity + offset, &live, sizeof(live));
+        MockPoolSlot slots[3]{};
+        slots[2].meta = reinterpret_cast<uintptr_t>(sentinel);
+        slots[2].ptr = entity;
+        MockEntityPool pool{};
+        const auto* raw = reinterpret_cast<const uint8_t*>(&pool);
+        CHECK_TRUE(resolve(nullptr, sentinel, live) == sentinel, "null pool keeps sentinel");
+        pool.capacity = 2;
+        CHECK_TRUE(resolve(raw, sentinel, live) == sentinel, "idx == capacity skips absent slots");
+        pool.slots = slots;
+        pool.capacity = 3;
+        CHECK_TRUE(resolve(raw, sentinel, live) == entity, "last slot resolves full high-bit handle");
+        CHECK_TRUE(resolve(raw, sentinel, stale) == sentinel, "same slot, different generation");
+        CHECK_TRUE(resolve(raw, nullptr, stale) == nullptr, "unbound sentinel stays null");
+        slots[2].ptr = nullptr;
+        CHECK_TRUE(resolve(raw, sentinel, live) == sentinel, "empty object ignores nonempty metadata");
+    };
+    exercise(mts::s9::s9b_test_resolve_ship, 0x18u);
+    exercise(mts::s9::s9b_test_resolve_fleet, 0x30u);
+    exercise(mts::s9::s9b_test_resolve_projectile, 0x08u);
+}
+
 } // namespace
 
 int main() {
@@ -2008,6 +2044,7 @@ int main() {
     test_env_gate_and_live_x64_detour();
     std::fflush(stdout);
     test_phase3g_ship_const_view_handle();
+    test_phase3i_pool_resolution();
     std::fflush(stdout);
 
     std::printf("=== Summary: %d passed, %d failed ===\n", g_tests_passed, g_tests_failed);

@@ -14,8 +14,10 @@
 #include <thread>
 #include <vector>
 
+#include "mts_sdk/bypass_view.h"
 #include "mts_sdk/country_view.h"
 #include "mts_sdk/galactic_object_view.h"
+#include "mts_sdk/ref_database_view.h"
 #include "win64_v462_9281/layouts.g.h"
 
 namespace mts {
@@ -27,6 +29,12 @@ namespace {
 
 using V462GalObjConstView  = ::mts::sdk::GalacticObjectConstView<::mts::sdk::gen::win64_v462_9281::CGalacticObjectLayout>;
 using V462CountryConstView = ::mts::sdk::CountryConstView<::mts::sdk::gen::win64_v462_9281::CCountryLayout>;
+using V462BypassConstView  = ::mts::sdk::BypassConstView<::mts::sdk::gen::win64_v462_9281::CBypassLayout>;
+using V462RefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
+    ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseHeaderLayout,
+    ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseSlotLayout>;
+template <typename Entity>
+using V462RefDbView = ::mts::sdk::PdxRefDatabaseView<Entity, V462RefDbLayout>;
 
 constexpr uint8_t kSigGetBypassDistWeighted[12]  = {0x48,0x89,0x5c,0x24,0x10,0x48,0x89,0x74,0x24,0x18,0x48,0x89};
 constexpr uint8_t kSigGetBypassDistHops[12]      = {0x48,0x89,0x5c,0x24,0x10,0x48,0x89,0x74,0x24,0x18,0x48,0x89};
@@ -1572,32 +1580,55 @@ static AiThreadCache* get_or_alloc_ai_tls() noexcept {
     return tc;
 }
 
+// AI rejects sentinel objects before the handle read but never short-circuits
+// a raw handle of 0xFFFFFFFF. Keep these checks local to the AI resolver.
+// The three pools share only the header and slot layout. Each caller must
+// validate the generation using its own entity view.
+struct AiPoolEntity;
 static inline const uint8_t* lookup_pool_entity(
     const uint8_t* pool,
     uint32_t       handle,
-    size_t         entity_handle_offset,
     const uint8_t* null_sentinel) noexcept
 {
     if (!pool) {
         return nullptr;
     }
     const uint32_t idx = handle & 0x00FFFFFFu;
-    const uint32_t cap = *reinterpret_cast<const uint32_t*>(pool + ai_rva::kPoolCapacityOffset);
+    const auto db = V462RefDbView<AiPoolEntity>::from_raw(pool);
+    const uint32_t cap = db.capacity();
     if (idx >= cap) {
         return nullptr;
     }
-    const uint8_t* slots = *reinterpret_cast<const uint8_t* const*>(pool + ai_rva::kPoolSlotsOffset);
+    const auto slots = db.slots_view_for_capacity(cap);
     if (!slots) {
         return nullptr;
     }
-    const uint8_t* ent = *reinterpret_cast<const uint8_t* const*>(slots + static_cast<size_t>(idx) * 16u + 8u);
+    const uint8_t* ent = static_cast<const uint8_t*>(slots.object_at(idx));
     if (!ent || ent == null_sentinel) {
         return nullptr;
     }
-    if (*reinterpret_cast<const uint32_t*>(ent + entity_handle_offset) != handle) {
-        return nullptr;
-    }
     return ent;
+}
+
+static inline const uint8_t* lookup_galactic_object(
+    const uint8_t* pool, uint32_t handle, const uint8_t* null_sentinel) noexcept
+{
+    const uint8_t* ent = lookup_pool_entity(pool, handle, null_sentinel);
+    return ent && V462GalObjConstView::from_raw(ent).handle().raw() == handle ? ent : nullptr;
+}
+
+static inline const uint8_t* lookup_bypass(
+    const uint8_t* pool, uint32_t handle, const uint8_t* null_sentinel) noexcept
+{
+    const uint8_t* ent = lookup_pool_entity(pool, handle, null_sentinel);
+    return ent && V462BypassConstView::from_raw(ent).handle().raw() == handle ? ent : nullptr;
+}
+
+static inline const uint8_t* lookup_country(
+    const uint8_t* pool, uint32_t handle, const uint8_t* null_sentinel) noexcept
+{
+    const uint8_t* ent = lookup_pool_entity(pool, handle, null_sentinel);
+    return ent && V462CountryConstView::from_raw(ent).handle().raw() == handle ? ent : nullptr;
 }
 
 static inline bool is_valid_gal_obj_ptr(
@@ -1615,7 +1646,7 @@ static inline bool is_valid_gal_obj_ptr(
     if (idx >= static_cast<uint32_t>(num_nodes)) {
         return false;
     }
-    const uint8_t* resolved = lookup_pool_entity(gal_pool, handle, ai_rva::kGalObjHandleOffset, null_gal);
+    const uint8_t* resolved = lookup_galactic_object(gal_pool, handle, null_gal);
     if (resolved != sys_ptr) {
         return false;
     }
@@ -1637,13 +1668,14 @@ static bool extract_stellaris_hyperlane_input(
         return false;
     }
 
-    const uint32_t cap    = *reinterpret_cast<const uint32_t*>(gal_pool + ai_rva::kPoolCapacityOffset);
-    const int32_t  max_id = *reinterpret_cast<const int32_t*>(gal_pool + ai_rva::kPoolMaxIdOffset);
+    const auto db = V462RefDbView<::mts::sdk::CGalacticObject>::from_raw(gal_pool);
+    const uint32_t cap    = db.capacity();
+    const int32_t  max_id = db.max_id();
     const int32_t  n      = max_id + 1;
     if (n <= 0 || n > kAiMaxApspNodes || static_cast<uint32_t>(n) > cap) {
         return false;
     }
-    const uint8_t* slots = *reinterpret_cast<const uint8_t* const*>(gal_pool + ai_rva::kPoolSlotsOffset);
+    const auto slots = db.slots_view_for_capacity(cap);
     if (!slots) {
         return false;
     }
@@ -1666,7 +1698,7 @@ static bool extract_stellaris_hyperlane_input(
 
     for (int32_t u = 0; u < n; ++u) {
         out_input->row_ptr[static_cast<size_t>(u)] = static_cast<uint32_t>(out_input->edges.size());
-        const uint8_t* sys = *reinterpret_cast<const uint8_t* const*>(slots + static_cast<size_t>(u) * 16u + 8u);
+        const uint8_t* sys = static_cast<const uint8_t*>(slots.object_at(static_cast<uint32_t>(u)));
         if (!sys || sys == null_gal) {
             continue;
         }
@@ -1690,7 +1722,7 @@ static bool extract_stellaris_hyperlane_input(
                 if (tidx >= static_cast<uint32_t>(n) || tidx == static_cast<uint32_t>(u)) {
                     continue;
                 }
-                const uint8_t* tsys = lookup_pool_entity(gal_pool, th, ai_rva::kGalObjHandleOffset, null_gal);
+                const uint8_t* tsys = lookup_galactic_object(gal_pool, th, null_gal);
                 if (!tsys) {
                     continue;
                 }
@@ -1726,13 +1758,13 @@ static bool extract_stellaris_hyperlane_input(
             const uint32_t* bdata = *reinterpret_cast<const uint32_t* const*>(sys + ai_rva::kGalObjBpDataOffset);
             if (bdata && bp_pool) {
                 for (int32_t bi = 0; bi < bcnt; ++bi) {
-                    const uint8_t* bp = lookup_pool_entity(bp_pool, bdata[bi], ai_rva::kBypassHandleOffset, null_bp);
+                    const uint8_t* bp = lookup_bypass(bp_pool, bdata[bi], null_bp);
                     if (!bp) continue;
                     const int32_t   ccnt  = *reinterpret_cast<const int32_t*>(bp + ai_rva::kBypassConnCntOffset);
                     const uint32_t* cdata = *reinterpret_cast<const uint32_t* const*>(bp + ai_rva::kBypassConnDataOffset);
                     if (ccnt > 0 && cdata) {
                         for (int32_t ci = 0; ci < ccnt; ++ci) {
-                            const uint8_t* dbp = lookup_pool_entity(bp_pool, cdata[ci], ai_rva::kBypassHandleOffset, null_bp);
+                            const uint8_t* dbp = lookup_bypass(bp_pool, cdata[ci], null_bp);
                             if (!dbp) continue;
                             const uint32_t dsh = *reinterpret_cast<const uint32_t*>(dbp + ai_rva::kBypassSystemOffset);
                             const uint32_t dsi = dsh & 0x00FFFFFFu;
@@ -1881,7 +1913,7 @@ static uint64_t compute_country_bypass_hash(
 
     auto hash_bp = [&](uint32_t bph) {
         h = fnv1a_mix_u64(h, bph);
-        const uint8_t* bp = lookup_pool_entity(bp_pool, bph, ai_rva::kBypassHandleOffset, null_bp);
+        const uint8_t* bp = lookup_bypass(bp_pool, bph, null_bp);
         if (!bp) return;
         const uint32_t sh   = *reinterpret_cast<const uint32_t*>(bp + ai_rva::kBypassSystemOffset);
         const uint8_t* type = *reinterpret_cast<const uint8_t* const*>(bp + ai_rva::kBypassTypePtrOffset);
@@ -1925,7 +1957,7 @@ static uint64_t compute_country_bypass_hash(
             h = fnv1a_mix_u64(h, static_cast<uint64_t>(all_cnt));
             if (all_bp && all_cnt > 0) {
                 for (int32_t i = 0; i < all_cnt; ++i) {
-                    const uint8_t* bp = lookup_pool_entity(bp_pool, all_bp[i], ai_rva::kBypassHandleOffset, null_bp);
+                    const uint8_t* bp = lookup_bypass(bp_pool, all_bp[i], null_bp);
                     if (!bp) continue;
                     const uint8_t* type = *reinterpret_cast<const uint8_t* const*>(bp + ai_rva::kBypassTypePtrOffset);
                     if (type && *reinterpret_cast<const uint8_t*>(type + ai_rva::kBpTypeAlwaysFlagOff) != 0u) {
@@ -1982,13 +2014,13 @@ static bool extract_country_bypass_edges(
     out_edges->reserve(static_cast<size_t>((std::max)(ub_cnt, 16)) * 4u);
 
     auto emit_from_src_bp = [&](uint32_t src_bph, bool force_always) {
-        const uint8_t* src_bp = lookup_pool_entity(bp_pool, src_bph, ai_rva::kBypassHandleOffset, null_bp);
+        const uint8_t* src_bp = lookup_bypass(bp_pool, src_bph, null_bp);
         if (!src_bp) return;
 
         const uint32_t src_sys_h = *reinterpret_cast<const uint32_t*>(src_bp + ai_rva::kBypassSystemOffset);
         const uint32_t src_idx   = src_sys_h & 0x00FFFFFFu;
         if (src_idx >= static_cast<uint32_t>(n)) return;
-        const uint8_t* src_sys = lookup_pool_entity(gal_pool, src_sys_h, ai_rva::kGalObjHandleOffset, null_gal);
+        const uint8_t* src_sys = lookup_galactic_object(gal_pool, src_sys_h, null_gal);
         if (!src_sys || !sys_contains_bypass(src_sys, src_bph)) return;
 
         const int32_t   ccnt  = *reinterpret_cast<const int32_t*>(src_bp + ai_rva::kBypassConnCntOffset);
@@ -2000,13 +2032,13 @@ static bool extract_country_bypass_edges(
             if (!force_always && !sorted_array_contains(sorted_ub, ub_cnt, dst_bph)) {
                 continue;
             }
-            const uint8_t* dst_bp = lookup_pool_entity(bp_pool, dst_bph, ai_rva::kBypassHandleOffset, null_bp);
+            const uint8_t* dst_bp = lookup_bypass(bp_pool, dst_bph, null_bp);
             if (!dst_bp) continue;
 
             const uint32_t dst_sys_h = *reinterpret_cast<const uint32_t*>(dst_bp + ai_rva::kBypassSystemOffset);
             const uint32_t dst_idx   = dst_sys_h & 0x00FFFFFFu;
             if (dst_idx >= static_cast<uint32_t>(n) || dst_idx == src_idx) continue;
-            const uint8_t* dst_sys = lookup_pool_entity(gal_pool, dst_sys_h, ai_rva::kGalObjHandleOffset, null_gal);
+            const uint8_t* dst_sys = lookup_galactic_object(gal_pool, dst_sys_h, null_gal);
             if (!dst_sys) continue;
 
             int64_t w_cost = ai_rva::kFixedOne;
@@ -2036,7 +2068,7 @@ static bool extract_country_bypass_edges(
         }
         for (int32_t i = 0; i < all_cnt; ++i) {
             const uint32_t bph = all_bp[i];
-            const uint8_t* bp  = lookup_pool_entity(bp_pool, bph, ai_rva::kBypassHandleOffset, null_bp);
+            const uint8_t* bp  = lookup_bypass(bp_pool, bph, null_bp);
             if (!bp) continue;
             const uint8_t* type = *reinterpret_cast<const uint8_t* const*>(bp + ai_rva::kBypassTypePtrOffset);
             const bool is_always = (type != nullptr) &&
@@ -2357,7 +2389,7 @@ static uint64_t compute_ai_country_weight(uintptr_t exe_base, const void* ai_cou
     const uint32_t c_handle = *reinterpret_cast<const uint32_t*>(ai_c + ai_rva::kAiCountryHandleOffset);
     const uint8_t* c_pool   = *reinterpret_cast<const uint8_t* const*>(exe_base + ai_rva::kCountryPoolPtr);
     const uint8_t* null_c   = *reinterpret_cast<const uint8_t* const*>(exe_base + ai_rva::kNullCountryPtr);
-    const uint8_t* c        = lookup_pool_entity(c_pool, c_handle, ai_rva::kCountryHandleOffset, null_c);
+    const uint8_t* c        = lookup_country(c_pool, c_handle, null_c);
     if (!c) {
         return 0u;
     }
@@ -2898,6 +2930,10 @@ void ai_test_configure_bypass_query_env(const AiBypassQueryTestEnv* env) {
         g_ai.verify_limit       = 0u;
         g_ai.log_fn             = nullptr;
     }
+}
+
+uint64_t ai_test_compute_country_weight(uintptr_t exe_base, const void* ai_country) noexcept {
+    return compute_ai_country_weight(exe_base, ai_country);
 }
 
 AiDistResult* ai_test_invoke_bypass_dist_weighted(void* country, AiDistResult* out, void* src, void* dst) {

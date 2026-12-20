@@ -821,7 +821,18 @@ struct MockPoolSlot {
     uint64_t meta;
     void*    obj; // +0x08
 };
-static_assert(sizeof(MockPoolSlot) == 16, "MockPoolSlot must be 16 bytes");
+static_assert(sizeof(MockPoolSlot) == 16 && offsetof(MockPoolSlot, obj) == 8);
+
+// Check the pool samples independently of SDK and production offset constants.
+struct MockPoolHeader {
+    uint8_t reserved[0x18];
+    MockPoolSlot* slots;
+    uint32_t capacity;
+    int32_t max_id;
+};
+static_assert(offsetof(MockPoolHeader, slots) == 0x18);
+static_assert(offsetof(MockPoolHeader, capacity) == 0x20);
+static_assert(offsetof(MockPoolHeader, max_id) == 0x24);
 
 struct MockGalacticObject {
     uint8_t raw[0x660];
@@ -858,10 +869,8 @@ void test_stellaris_pool_layout_and_fallbacks() {
         systems[static_cast<size_t>(i)]    = &objs[static_cast<size_t>(i)];
     }
 
-    uint8_t pool_buf[0x30] = {};
-    *reinterpret_cast<void**>(pool_buf + mts::distmatrix_rva::kPoolSlotsOffset)      = slots.data();
-    *reinterpret_cast<uint32_t*>(pool_buf + mts::distmatrix_rva::kPoolCapacityOffset) = static_cast<uint32_t>(M);
-    *reinterpret_cast<uint32_t*>(pool_buf + mts::distmatrix_rva::kPoolMaxIdOffset)    = static_cast<uint32_t>(M - 1);
+    MockPoolHeader pool{{}, slots.data(), static_cast<uint32_t>(M), M - 1};
+    const auto* pool_buf = reinterpret_cast<const uint8_t*>(&pool);
 
     // Symmetric edges: 0<->1 (w=120000), 1<->2 (w=250000), plus a stale/invalid handle & self-loop on 0
     std::vector<MockHyperlane> e0 = {
@@ -914,6 +923,30 @@ void test_stellaris_pool_layout_and_fallbacks() {
     CHECK(!mts::extract_and_validate_csr_from_pool(pool_buf, &null_obj, M, systems, &g, &active, &reason),
           "Asymmetric edge weight should trigger fallback");
     CHECK(std::strcmp(reason, "asymmetric_hyperlanes") == 0, "Expected asymmetric_hyperlanes, got %s", reason);
+
+    // A negative edge to the last physical slot exposes an accidental
+    // resolution. Failed lookups must return null_obj, whose signed id is -1.
+    e0 = { {0, 0x05000003u, 0, -1, 0} };
+    e1.clear();
+    e2.clear();
+    bind_edges(0, e0);
+    bind_edges(1, e1);
+    bind_edges(2, e2);
+    auto skipped = [&]() {
+        return mts::extract_and_validate_csr_from_pool(pool_buf, &null_obj, M, systems, &g, &active, &reason)
+            && active == 1u && g.edges.empty();
+    };
+    pool.capacity = 3u;
+    CHECK(skipped(), "3I.1 target index equal to capacity must resolve to null_obj");
+    pool.capacity = 4u;
+    CHECK(!skipped() && std::strcmp(reason, "negative_edge_weight") == 0,
+          "3I.1 last valid slot must expose the negative edge");
+    slots[3].obj = nullptr;
+    CHECK(skipped(), "3I.1 empty slot must resolve to null_obj");
+    slots[3].obj = &null_obj;
+    CHECK(skipped(), "3I.1 sentinel slot must return null_obj");
+    pool.slots = nullptr;
+    CHECK(skipped(), "3I.1 null slots pointer must resolve to null_obj");
 
     std::printf("  [PASS] Exact pool offsets, generation-tag checks, dedup, self-loop/null skip, negative & asymmetric fallbacks verified\n");
 }
@@ -1201,10 +1234,8 @@ void test_phase3e_galactic_object_view() {
         slots[0x7FFF].obj = &obj_7fff;
         slots[0x8000].obj = &obj_8000;  // signed int16_t(-32768) < 0 -> must be skipped before systems[] check
 
-        uint8_t pool_buf[0x30] = {};
-        *reinterpret_cast<void**>(pool_buf + mts::distmatrix_rva::kPoolSlotsOffset)      = slots.data();
-        *reinterpret_cast<uint32_t*>(pool_buf + mts::distmatrix_rva::kPoolCapacityOffset) = kBoundCap;
-        *reinterpret_cast<int32_t*>(pool_buf + mts::distmatrix_rva::kPoolMaxIdOffset)     = kBoundM - 1;
+        MockPoolHeader pool{{}, slots.data(), kBoundCap, kBoundM - 1};
+        const auto* pool_buf = reinterpret_cast<const uint8_t*>(&pool);
 
         std::vector<MockHyperlane> edges_0 = {
             {0, (0x7Au << 24) | 0x7FFFu, 0, 180000, 0}, // exact +32767 boundary -> accepted
@@ -1329,16 +1360,13 @@ void test_phase3e_galactic_object_view() {
             bind_e(3u, e3);
             bind_e(63u, e63);
 
-            uint8_t pool_buf[0x30]      = {};
+            MockPoolHeader pool{{}, slots.data(), kCap, kM - 1};
             uint8_t gs_buf[0x800]       = {};
             uint8_t gal_mgr_buf[0x1100] = {};
-            *reinterpret_cast<void**>(pool_buf + mts::distmatrix_rva::kPoolSlotsOffset)      = slots.data();
-            *reinterpret_cast<uint32_t*>(pool_buf + mts::distmatrix_rva::kPoolCapacityOffset) = kCap;
-            *reinterpret_cast<int32_t*>(pool_buf + mts::distmatrix_rva::kPoolMaxIdOffset)     = kM - 1;
             *reinterpret_cast<void**>(gs_buf + mts::distmatrix_rva::kGameStateGalMgrOffset)   = gal_mgr_buf;
             *reinterpret_cast<int32_t*>(gal_mgr_buf + mts::distmatrix_rva::kGalMgrMaxIdOffset) = kM - 1;
 
-            *reinterpret_cast<void**>(mock_pe + mts::distmatrix_rva::kGalacticObjectPoolPtr) = pool_buf;
+            *reinterpret_cast<void**>(mock_pe + mts::distmatrix_rva::kGalacticObjectPoolPtr) = &pool;
             *reinterpret_cast<void**>(mock_pe + mts::distmatrix_rva::kNullGalacticObjectPtr) = &null_obj;
             *reinterpret_cast<void**>(mock_pe + mts::distmatrix_rva::kGameStatePtr)          = gs_buf;
 
@@ -1392,12 +1420,18 @@ void test_phase3e_galactic_object_view() {
                   "Expected hyperlane_target_not_in_systems, got %s", mts::get_opt_distmatrix_stats().last_fallback_reason);
 
             // Fallback 2: matrix upper bound M == 0x8000 > kMaxSafeSystems (32767)
-            *reinterpret_cast<int32_t*>(pool_buf + mts::distmatrix_rva::kPoolMaxIdOffset) = 0x7FFF;
+            pool.max_id = 0x7FFF;
             mts::distmatrix_test_invoke_recalc(reinterpret_cast<uintptr_t>(mock_pe), 2u, &p3e_mock_orig_recalc, nullptr, &sys_arr);
             CHECK(rt.orig_calls == 2u, "Expected fallback to orig_recalc_fn when M exceeds kMaxSafeSystems");
             CHECK(std::strcmp(mts::get_opt_distmatrix_stats().last_fallback_reason, "exceeds_max_safe_systems") == 0,
                   "Expected exceeds_max_safe_systems, got %s", mts::get_opt_distmatrix_stats().last_fallback_reason);
 
+            // The manager still reports 64 systems. The pool's signed -1 wins.
+            pool.max_id = -1;
+            mts::distmatrix_test_invoke_recalc(reinterpret_cast<uintptr_t>(mock_pe), 2u, &p3e_mock_orig_recalc, nullptr, &sys_arr);
+            CHECK(rt.orig_calls == 3u &&
+                  std::strcmp(mts::get_opt_distmatrix_stats().last_fallback_reason, "below_threshold_systems") == 0,
+                  "3I.1 empty pool must fall back before manager-size validation");
             g_p3e_rt = nullptr;
         }
 

@@ -813,6 +813,43 @@ void test_phase2a_ship_array_header_migration() {
     VirtualFree(mock_exe, 0, MEM_RELEASE);
 }
 
+// Raw offsets are independent of the SDK. Reuse only the sparse EXE mapping.
+void test_phase3i_micro_pools(uint8_t* exe) {
+    using namespace mts::micro_rva;
+    constexpr uint32_t live = 0xF1000002u;
+    auto probe = [&](auto resolve, uint32_t pool_rva, uint32_t null_rva, size_t handle_off) {
+        alignas(8) uint8_t hdr[0x30]{}, entity[0x40]{}, sentinel[0x40]{};
+        uint64_t slots[6] = {0, 0, 0, 0, 0xBAD0BAD0BAD0BAD0ULL, reinterpret_cast<uint64_t>(entity)};
+        auto& pool = *reinterpret_cast<uint8_t**>(exe + pool_rva);
+        auto& fallback = *reinterpret_cast<uint8_t**>(exe + null_rva);
+        auto* saved_pool = pool;
+        auto* saved_null = fallback;
+        fallback = sentinel;
+        pool = nullptr;
+        check(resolve(live) == sentinel, "3I Micro: absent pool uses entity sentinel");
+        pool = hdr;
+        auto& cap = *reinterpret_cast<uint32_t*>(hdr + 0x20);
+        *reinterpret_cast<uint32_t*>(entity + handle_off) = live;
+        *reinterpret_cast<int32_t*>(hdr + 0x24) = -1;
+        *reinterpret_cast<uint64_t**>(hdr + 0x18) = slots;
+        cap = 2;
+        check(resolve(live) == sentinel, "3I Micro: idx == capacity rejects physically present object");
+        cap = 3;
+        check(resolve(live) == entity && resolve(0xF2000002u) == sentinel &&
+              resolve(1u) == sentinel && resolve(0xFFFFFFFFu) == sentinel,
+              "3I Micro: tail slot, stale generation, hole and invalid handle");
+        *reinterpret_cast<uint64_t**>(hdr + 0x18) = reinterpret_cast<uint64_t*>(exe); // PAGE_NOACCESS
+        cap = 0;
+        check(resolve(0) == sentinel, "3I Micro: zero capacity skips inaccessible slot storage");
+        pool = saved_pool;
+        fallback = saved_null;
+    };
+    probe(mts::micro_test_resolve_fleet, kFleetPoolPtr, kNullFleetPtr, 0x30);
+    probe(mts::micro_test_resolve_ship, kShipPoolPtr, kNullShipPtr, 0x18);
+    probe(mts::micro_test_resolve_country, kCountryPoolPtr, kNullCountryPtr, 0x20);
+    probe(mts::micro_test_resolve_gal_obj, kGalObjPoolPtr, kNullGalObjPtr, 0x08);
+}
+
 void test_phase3h_entity_handle_views() {
     std::printf("[Test 8] Phase 3H 3H-060..068 CFleet/CShip/CCountry/CGalacticObject handle views & neighbor poison...\n");
 
@@ -1035,6 +1072,7 @@ void test_phase3h_entity_handle_views() {
         s_phase9_caches.push_back(cache);
     };
     mts::micro_test_configure_phase3h_env(&env);
+    test_phase3i_micro_pools(mock_exe);
 
     // 1. 3H-060..063: exact 32-bit handle matching, neighbor poison isolation, same-slot different-gen rejection & sentinels
     check(mts::micro_test_resolve_fleet(kFleet03H)     == fleet_03.data() &&
@@ -1074,9 +1112,9 @@ void test_phase3h_entity_handle_views() {
           "Phase 3H 3H-063: resolve_gal_obj_from_handle matches full 32-bit handle with +0x04/+0x0c poison and rejects same-slot stale gens");
 
     // 2. 3H-067 / 3H-066 / 3H-068: combat-table hash insertion + zero-copy full-key lookup in ShipParallel & Phase 9
-    const uint32_t p4_handles[2] = { 0x05000003u /* stale gen on slot 3 -> skipped */, kFleet03H };
+    const uint32_t p4_handles[] = { 0x05000003u, 1u, 8u, 0xFFFFFFFFu, kFleet03H, 1u, 8u };
     *reinterpret_cast<const uint32_t**>(mock_exe + mts::micro_rva::kStaticFleetHandleArr + 0x08u) = p4_handles;
-    mts::micro_test_phase4_fast(2);
+    mts::micro_test_phase4_fast(std::size(p4_handles));
     const uint8_t* probed_hit  = mts::probe_fleet_combat_map(map_hdr, kFleet03H);
     const uint8_t* probed_miss = mts::probe_fleet_combat_map(map_hdr, 0x05000003u);
     check(s_insert_calls == 1u &&
@@ -1101,9 +1139,9 @@ void test_phase3h_entity_handle_views() {
           s_shippar_caches[1] == mts::micro_test_get_empty_cache(),
           "Phase 3H 3H-066: detour_update_ship_parallel_range probes combat map with full 32-bit CFleet.handle and falls back on miss");
 
-    const uint32_t p9_handles[2] = { kFleet03H, kFleet04H };
+    const uint32_t p9_handles[] = { 0x05000003u, 1u, 8u, 0xFFFFFFFFu, kFleet03H, kFleet04H, 1u, 8u };
     *reinterpret_cast<const uint32_t**>(mock_exe + mts::micro_rva::kStaticFleetHandleArr + 0x08u) = p9_handles;
-    mts::micro_test_phase9_fast(2);
+    mts::micro_test_phase9_fast(std::size(p9_handles));
     check(s_phase9_caches.size() == 2u &&
           s_phase9_caches[0] == reinterpret_cast<const mts::CombatTargetCacheRaw*>(probed_hit) &&
           s_phase9_caches[1] == mts::micro_test_get_empty_cache(),
@@ -1168,6 +1206,24 @@ void test_phase3h_entity_handle_views() {
               *reinterpret_cast<const uint32_t*>(pos_far_stale + 0x20u) == 0xFFFFFFFFu,
               "Phase 3H 3H-065: far moving branch resolves pos+0x20 via pool, writes CGalacticObject.handle with +0x04/+0x0c poison, and maps stale gen to sentinel");
     }
+
+    // 3I: Fleet and ship lookahead must tolerate holes, stale handles and idx == cap.
+    uint32_t ids[] = {1u, 8u, 0xFFFFFFFFu, 0x01000005u, kShip05H, 1u, 8u};
+    uint8_t aura[0x98]{};
+    uint32_t hits[2]{};
+    *reinterpret_cast<uint32_t**>(aura + 0x08) = hits;
+    *reinterpret_cast<int32_t*>(aura + 0x10) = 2;
+    *reinterpret_cast<int32_t*>(ship_05.data() + 0x9dc) = 7;
+    *reinterpret_cast<uint32_t**>(fleet_03.data() + 0x320) = ids;
+    *reinterpret_cast<int32_t*>(fleet_03.data() + 0x32c) = static_cast<int32_t>(std::size(ids));
+    // The coordinate's system handle is zero, so the invalid-system sentinel stops the second scan.
+    void* coord_vt[] = {nullptr, reinterpret_cast<void*>(+[](void* sub) { return static_cast<uint8_t*>(sub); })};
+    *reinterpret_cast<void***>(fleet_03.data() + 0x38) = coord_vt;
+    *reinterpret_cast<void***>(null_gal.data()) = s_vt_false;
+    mts::micro_test_ship_aura_phase1(fleet_03.data(), aura);
+    check(*reinterpret_cast<int32_t*>(aura + 0x90) == 7 &&
+          *reinterpret_cast<int32_t*>(aura + 0x14) == 1 && hits[0] == kShip05H,
+          "3I Micro: ship lookahead preserves the single live aura entry");
 
     mts::micro_test_configure_phase3h_env(nullptr);
     VirtualFree(mock_exe, 0, MEM_RELEASE);

@@ -1522,6 +1522,41 @@ void test_phase3h_ship_const_view_pool_handle_resolution() {
     mts::s9::configure_s9c_test_mock_env(nullptr);
 }
 
+void test_phase3i_ship_pool_reads() {
+    std::printf("[Test 8] Phase 3I.1 ship pool capacity, slot storage and fallback\n");
+    constexpr uint32_t handle = 0xF1000001u;
+    alignas(16) uint8_t ship[0x20]{}, sentinel[0x20]{};
+    std::memcpy(ship + 0x18, &handle, sizeof(handle));
+    void* fallback = sentinel;
+    void* slots[] = { nullptr, nullptr, sentinel, ship };
+    void* empty_slots[] = { nullptr, nullptr, ship, nullptr };
+    alignas(16) uint8_t pool[0x30]{};
+    const uint8_t* pool_ptr = pool;
+    uint32_t capacity = 1;
+    std::memcpy(pool + 0x20, &capacity, sizeof(capacity));
+    mts::s9::S9cTestMockEnv env{};
+    env.p_ship_pool = &pool_ptr;
+    env.p_null_ship = &fallback;
+    mts::s9::configure_s9c_test_mock_env(&env);
+    using mts::s9::s9c_test_resolve_ship_from_pool_handle;
+    check(s9c_test_resolve_ship_from_pool_handle(handle) == sentinel,
+          "3I.1 idx == capacity rejects before accessing absent slots");
+    void** storage = slots;
+    capacity = 2;
+    std::memcpy(pool + 0x18, &storage, sizeof(storage));
+    std::memcpy(pool + 0x20, &capacity, sizeof(capacity));
+    check(s9c_test_resolve_ship_from_pool_handle(handle) == ship,
+          "3I.1 capacity growth exposes last slot object, ignoring metadata");
+    check(s9c_test_resolve_ship_from_pool_handle(handle ^ 0x01000000u) == sentinel,
+          "3I.1 stale handle in same slot falls back to sentinel");
+    storage = empty_slots;
+    std::memcpy(pool + 0x18, &storage, sizeof(storage));
+    fallback = nullptr;
+    check(s9c_test_resolve_ship_from_pool_handle(handle) == nullptr,
+          "3I.1 replaced slots and null fallback observed on next lookup");
+    mts::s9::configure_s9c_test_mock_env(nullptr);
+}
+
 } // namespace
 
 int main() {
@@ -1534,6 +1569,7 @@ int main() {
     test_live_pe_detours_and_shadow_verify();
     test_hermetic_ci_mock_lifecycle();
     test_phase3h_ship_const_view_pool_handle_resolution();
+    test_phase3i_ship_pool_reads();
 
     std::printf("\n=== Summary: %d passed, %d failed ===\n", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;

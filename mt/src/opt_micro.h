@@ -223,6 +223,7 @@ uint8_t*                    micro_test_resolve_gal_obj(uint32_t handle) noexcept
 void                        micro_test_move_towards_formation_core(uint8_t* ship, uint8_t* pos, int64_t* angle_ptr,
                                                                    int64_t* dir_ptr, int64_t* speed_ptr) noexcept;
 void                        micro_test_update_ship_parallel_range(void* ctx, const int32_t* range) noexcept;
+void                        micro_test_ship_aura_phase1(uint8_t* fleet, uint8_t* out) noexcept;
 void                        micro_test_phase4_fast(int64_t fleet_count) noexcept;
 void                        micro_test_phase9_fast(int64_t fleet_count) noexcept;
 const CombatTargetCacheRaw* micro_test_get_empty_cache() noexcept;

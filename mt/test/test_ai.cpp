@@ -885,7 +885,6 @@ void test8_phase3e_galobj_and_country_const_view() {
     using GalObjLayout = ::mts::sdk::gen::win64_v462_9281::CGalacticObjectLayout;
     using GalObjView   = ::mts::sdk::GalacticObjectConstView<GalObjLayout>;
     using GalObjRef    = ::mts::sdk::PdxRef<::mts::sdk::CGalacticObject>;
-    using RefDbHdr     = ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseHeaderLayout;
 
     static_assert(GalObjLayout::kHandleCanRead && !GalObjLayout::kHandleCanWrite);
     static_assert(GalObjLayout::kHandleOffset.bytes() == 0x08u && GalObjLayout::kHandleSize == 4u);
@@ -920,6 +919,8 @@ void test8_phase3e_galobj_and_country_const_view() {
                "Phase 3E GalacticObjectConstView: verbatim 32-bit round-trip (0, 0x02000005, 0x80000005, 0xFFFFFFFF) isolated from +0x04/+0x0c poison");
 
     struct Slot16 { uint64_t meta = 0; const void* ptr = nullptr; };
+    static_assert(sizeof(Slot16) == 16 && offsetof(Slot16, ptr) == 8);
+    // Keep pool and self-handle samples independent of both SDK and legacy offsets.
     struct SparsePool {
         uint8_t hdr[0x40]{};
         std::vector<Slot16> slots;
@@ -927,9 +928,9 @@ void test8_phase3e_galobj_and_country_const_view() {
             std::memset(hdr, 0, sizeof(hdr));
             slots.assign(cap, Slot16{});
             Slot16* sp = cap ? slots.data() : nullptr;
-            std::memcpy(hdr + RefDbHdr::kSlotsOffset.bytes(), &sp, 8u);
-            std::memcpy(hdr + RefDbHdr::kCapacityOffset.bytes(), &cap, 4u);
-            std::memcpy(hdr + RefDbHdr::kMaxIdOffset.bytes(), &max_id, 4u);
+            std::memcpy(hdr + 0x18u, &sp, 8u);
+            std::memcpy(hdr + 0x20u, &cap, 4u);
+            std::memcpy(hdr + 0x24u, &max_id, 4u);
         }
         void put(uint32_t idx, const void* obj) { slots[idx].ptr = obj; }
     };
@@ -955,6 +956,8 @@ void test8_phase3e_galobj_and_country_const_view() {
                        commit_rva(mts::ai_rva::kNullGalacticObjectPtr) &&
                        commit_rva(mts::ai_rva::kBypassPoolPtr) &&
                        commit_rva(mts::ai_rva::kNullBypassPtr) &&
+                       commit_rva(mts::ai_rva::kCountryPoolPtr) &&
+                       commit_rva(mts::ai_rva::kNullCountryPtr) &&
                        commit_rva(mts::ai_rva::kGameStatePtr) &&
                        commit_rva(mts::ai_rva::kGlobalDistMatrix) &&
                        commit_rva(mts::ai_rva::kHyperlaneBaseCostPtr) &&
@@ -1004,9 +1007,9 @@ void test8_phase3e_galobj_and_country_const_view() {
         std::vector<uint8_t> bp_type(0x680u, 0u), null_bp(0x90u, 0u), bp0(0x90u, 0u), bp1(0x90u, 0u);
         *reinterpret_cast<int32_t*>(bp_type.data() + mts::ai_rva::kBpTypeWindupOffset)   = 1;
         *reinterpret_cast<int32_t*>(bp_type.data() + mts::ai_rva::kBpTypeWinddownOffset) = 1;
-        *reinterpret_cast<uint32_t*>(null_bp.data() + mts::ai_rva::kBypassHandleOffset)  = 0xFFFFFFFFu;
+        *reinterpret_cast<uint32_t*>(null_bp.data() + 0x08u)  = 0xFFFFFFFFu;
         auto init_bp = [&](std::vector<uint8_t>& b, uint32_t bph, uint32_t sysh, const uint32_t* conn) {
-            *reinterpret_cast<uint32_t*>(b.data() + mts::ai_rva::kBypassHandleOffset)          = bph;
+            *reinterpret_cast<uint32_t*>(b.data() + 0x08u)          = bph;
             *reinterpret_cast<const uint32_t**>(b.data() + mts::ai_rva::kBypassConnDataOffset) = conn;
             *reinterpret_cast<int32_t*>(b.data() + mts::ai_rva::kBypassConnCntOffset)          = 1;
             *reinterpret_cast<const uint8_t**>(b.data() + mts::ai_rva::kBypassTypePtrOffset)   = bp_type.data();
@@ -1093,7 +1096,74 @@ void test8_phase3e_galobj_and_country_const_view() {
                    std::strstr(g_p3e_verify_log_buf, "cid=2047 ") != nullptr,
                    "Phase 3E 3E-004: shadow-verify mismatch logger extracts low-24 cid=2047 via CountryConstView ignoring +0x1c/+0x24 poison");
 
+        // Phase 3I.1. Rebuild the graph and country snapshot on each query.
+        env.verify_limit = 0;
+        auto query = [&]() {
+            mts::ai_test_configure_bypass_query_env(&env);
+            mts::AiDistResult r{};
+            mts::ai_test_invoke_bypass_dist_weighted(c_2047.data(), &r, sys_0.data(), sys_3.data());
+            return r.dist;
+        };
+        *reinterpret_cast<uint32_t*>(bp1.data() + 0x08u) = 0x03000001u;
+        check_cond(query() == 1200000LL, "3I.1 stale bypass generation leaves only the two hyperlanes");
+        *reinterpret_cast<uint32_t*>(bp1.data() + 0x08u) = bp_on_3;
+        bp_pool.put(1u, nullptr);
+        check_cond(query() == 1200000LL, "3I.1 empty bypass slot leaves only the two hyperlanes");
+        bp_pool.put(1u, bp1.data());
+        *reinterpret_cast<const void**>(mock_pe + mts::ai_rva::kNullBypassPtr) = bp1.data();
+        check_cond(query() == 1200000LL, "3I.1 matching-handle bypass sentinel is rejected");
+        *reinterpret_cast<const void**>(mock_pe + mts::ai_rva::kNullBypassPtr) = null_bp.data();
+        check_cond(query() == 300000LL, "3I.1 restored bypass is usable again");
+        gal_pool.put(3u, nullptr);
+        check_cond(query() == 777000LL, "3I.1 empty galactic object slot invokes vanilla");
+        gal_pool.put(3u, sys_3.data());
+        *reinterpret_cast<const void**>(mock_pe + mts::ai_rva::kNullGalacticObjectPtr) = sys_3.data();
+        check_cond(query() == 777000LL, "3I.1 matching-handle galactic object sentinel invokes vanilla");
+        *reinterpret_cast<const void**>(mock_pe + mts::ai_rva::kNullGalacticObjectPtr) = null_gal.data();
+        gal_pool.init(4u, 4);
+        check_cond(query() == 777000LL && mts::get_opt_ai_stats().graph_builds == 0u,
+                   "3I.1 max_id equal to capacity rejects the graph before enumeration");
+        gal_pool.init(8u, -1);
+        check_cond(query() == 777000LL && mts::get_opt_ai_stats().graph_builds == 0u,
+                   "3I.1 signed empty max_id rejects the graph");
+        gal_pool.init(8u, 4);
+        std::memset(gal_pool.hdr + 0x18u, 0, 8u);
+        check_cond(query() == 777000LL && mts::get_opt_ai_stats().graph_builds == 0u,
+                   "3I.1 missing slot table rejects the graph");
         mts::ai_test_configure_bypass_query_env(nullptr);
+
+        // The AI dispatch path resolves CCountry from CAICountry, unlike the
+        // bypass query which takes a CCountry pointer directly.
+        uint8_t ai_country[0x3a8]{};
+        *reinterpret_cast<uint32_t*>(ai_country + 0x3a0u) = 0x80000001u;
+        std::vector<uint8_t> country(0x3a00u, 0u);
+        *reinterpret_cast<uint32_t*>(country.data() + 0x08u) = 0x01000001u;
+        *reinterpret_cast<uint32_t*>(country.data() + 0x20u) = 0x80000001u;
+        *reinterpret_cast<int32_t*>(country.data() + 0x2b8cu) = 3;
+        SparsePool countries{};
+        countries.init(2u, 1);
+        countries.put(1u, country.data());
+        *reinterpret_cast<const void**>(mock_pe + mts::ai_rva::kCountryPoolPtr) = countries.hdr;
+        // The first page of the mock image is reserved and unreadable.
+        *reinterpret_cast<const void**>(mock_pe + mts::ai_rva::kNullCountryPtr) = mock_pe;
+        const auto weight = [&]() { return mts::ai_test_compute_country_weight(env.exe_base, ai_country); };
+        check_cond(weight() == 24u, "3I.1 country at last slot with high generation contributes weight");
+        *reinterpret_cast<uint32_t*>(country.data() + 0x20u) = 0x01000001u;
+        check_cond(weight() == 0u, "3I.1 same-slot stale country contributes no weight");
+        *reinterpret_cast<uint32_t*>(country.data() + 0x20u) = 0x80000001u;
+        countries.put(1u, nullptr);
+        check_cond(weight() == 0u, "3I.1 empty country slot contributes no weight");
+        countries.put(1u, mock_pe);
+        check_cond(weight() == 0u, "3I.1 unreadable country sentinel skipped before self-handle read");
+        countries.put(1u, country.data());
+        const uint32_t small_cap = 1u;
+        std::memcpy(countries.hdr + 0x20u, &small_cap, sizeof(small_cap));
+        check_cond(weight() == 0u, "3I.1 country at capacity is out of bounds even when physically present");
+        countries.init(2u, 1);
+        std::memset(countries.hdr + 0x18u, 0, 8u);
+        check_cond(weight() == 0u, "3I.1 null country slots pointer contributes no weight");
+        *reinterpret_cast<const void**>(mock_pe + mts::ai_rva::kCountryPoolPtr) = nullptr;
+        check_cond(weight() == 0u, "3I.1 null country pool contributes no weight");
     }
     VirtualFree(mock_pe, 0, MEM_RELEASE);
 }

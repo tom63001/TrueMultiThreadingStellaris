@@ -20,6 +20,7 @@
 #include <new>
 #include <windows.h>
 
+#include "mts_sdk/ref_database_view.h"
 #include "mts_sdk/ship_view.h"
 #include "win64_v462_9281/layouts.g.h"
 
@@ -28,6 +29,9 @@ namespace mts::s9 {
 namespace {
 
 using V462ShipConstView = ::mts::sdk::ShipConstView<::mts::sdk::gen::win64_v462_9281::CShipLayout>;
+using V462RefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
+    ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseHeaderLayout,
+    ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseSlotLayout>;
 
 // ============================================================================
 // Audited 12-Byte Prologue Signatures (Stellaris v4.6.2 9281, TS=0x6b12a621)
@@ -507,10 +511,10 @@ __forceinline void* resolve_ship_from_pool_handle(uint32_t handle) noexcept {
     const uint8_t* const pool = g_s9c.p_ship_pool ? *g_s9c.p_ship_pool : nullptr;
     if (pool != nullptr) {
         const uint32_t idx = handle & 0x00FFFFFFu;
-        const uint32_t cap = *reinterpret_cast<const uint32_t*>(pool + 0x20);
+        const auto db = ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CShip, V462RefDbLayout>::from_raw(pool);
+        const uint32_t cap = db.capacity();
         if (idx < cap) {
-            const uint8_t* const slots = *reinterpret_cast<const uint8_t* const*>(pool + 0x18);
-            void* const ship = *reinterpret_cast<void* const*>(slots + static_cast<size_t>(idx) * 16u + 8u);
+            void* const ship = db.object_at_in_bounds(idx);
             if (ship != nullptr &&
                 V462ShipConstView::from_raw(ship).handle().raw() == handle) {
                 return ship;

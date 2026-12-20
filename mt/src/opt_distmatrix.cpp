@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "mts_sdk/galactic_object_view.h"
+#include "mts_sdk/ref_database_view.h"
 #include "win64_v462_9281/layouts.g.h"
 
 namespace mts {
@@ -24,6 +25,10 @@ namespace mts {
 namespace {
 
 using V462GalObjConstView = ::mts::sdk::GalacticObjectConstView<::mts::sdk::gen::win64_v462_9281::CGalacticObjectLayout>;
+using V462RefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
+    ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseHeaderLayout,
+    ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseSlotLayout>;
+using V462GalObjRefDbView = ::mts::sdk::PdxRefDatabaseView<::mts::sdk::CGalacticObject, V462RefDbLayout>;
 
 // ============================================================================
 // Audited Hook Specification (verified against stellaris.exe v4.6.2 / 9281)
@@ -148,11 +153,12 @@ inline uint64_t qpc_freq() {
 inline void* resolve_galactic_object(const uint8_t* pool, void* null_obj, uint32_t handle) {
     if (pool) {
         const uint32_t idx = handle & 0x00FFFFFFu;
-        const uint32_t cap = *reinterpret_cast<const uint32_t*>(pool + distmatrix_rva::kPoolCapacityOffset);
+        const auto db = V462GalObjRefDbView::from_raw(pool);
+        const uint32_t cap = db.capacity();
         if (idx < cap) {
-            const uint8_t* slots = *reinterpret_cast<const uint8_t* const*>(pool + distmatrix_rva::kPoolSlotsOffset);
+            const auto slots = db.slots_view_for_capacity(cap);
             if (slots) {
-                void* obj = *reinterpret_cast<void* const*>(slots + static_cast<size_t>(idx) * 16u + 8u);
+                void* obj = slots.object_at(idx);
                 if (obj) {
                     const uint32_t obj_handle = V462GalObjConstView::from_raw(obj).handle().raw();
                     if (obj_handle == handle) {
@@ -449,7 +455,7 @@ void __fastcall detour_recalc_galactic_distance_matrix(
         return;
     }
 
-    const int32_t max_id = *reinterpret_cast<const int32_t*>(pool + distmatrix_rva::kPoolMaxIdOffset);
+    const int32_t max_id = V462GalObjRefDbView::from_raw(pool).max_id();
     const int32_t M      = max_id + 1;
     if (M < kMinFastPathSystems) {
         invoke_fallback("below_threshold_systems");

@@ -11,6 +11,8 @@
 #include <new>
 #include <xmmintrin.h>
 
+#include "mts_sdk/fleet_view.h"
+#include "mts_sdk/ref_database_view.h"
 #include "mts_sdk/ship_view.h"
 #include "win64_v462_9281/layouts.g.h"
 
@@ -19,6 +21,10 @@ namespace mts::s9 {
 namespace {
 
 using V462ShipConstView = ::mts::sdk::ShipConstView<::mts::sdk::gen::win64_v462_9281::CShipLayout>;
+using V462FleetConstView = ::mts::sdk::FleetConstView<::mts::sdk::gen::win64_v462_9281::CFleetLayout>;
+using V462RefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
+    ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseHeaderLayout,
+    ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseSlotLayout>;
 
 // ============================================================================
 // Audited 12-Byte Machine-Code Signatures (Stellaris v4.6.2, 0x6b12a621)
@@ -699,26 +705,23 @@ void record_verify_result(const char* hook_name, bool matched) noexcept {
 // Exact Entity Pool Resolution Helpers (Matching Stellaris CEntityPool<T>)
 // ============================================================================
 
-template <size_t kHandleOff>
+struct S9bPoolEntity; // Only header and slot layout are shared across these pools.
+
+// Return the slot candidate. Each caller validates the full handle before
+// returning the object or its own sentinel.
 inline const uint8_t* resolve_pool_entity(
     const uint8_t* pool,
-    const uint8_t* null_entity,
     uint32_t       handle) noexcept
 {
     if (pool != nullptr) {
         const uint32_t slot = handle & 0x00FFFFFFu;
-        const uint32_t cap  = *reinterpret_cast<const uint32_t*>(pool + s9b_rva::kPoolCapacityOff);
+        const auto db = ::mts::sdk::PdxRefDatabaseView<S9bPoolEntity, V462RefDbLayout>::from_raw(pool);
+        const uint32_t cap = db.capacity();
         if (slot < cap) {
-            const uint8_t* const slots_base =
-                *reinterpret_cast<const uint8_t* const*>(pool + s9b_rva::kPoolSlotsPtrOff);
-            const uint8_t* const ent =
-                *reinterpret_cast<const uint8_t* const*>(slots_base + static_cast<size_t>(slot) * 16u + 8u);
-            if (ent != nullptr && *reinterpret_cast<const uint32_t*>(ent + kHandleOff) == handle) {
-                return ent;
-            }
+            return static_cast<const uint8_t*>(db.object_at_in_bounds(slot));
         }
     }
-    return null_entity;
+    return nullptr;
 }
 
 inline const uint8_t* resolve_ship_fast(
@@ -726,7 +729,8 @@ inline const uint8_t* resolve_ship_fast(
     const uint8_t* null_ship,
     uint32_t       ship_handle) noexcept
 {
-    return resolve_pool_entity<s9b_rva::kShipHandleOff>(ship_pool, null_ship, ship_handle);
+    const auto* ship = resolve_pool_entity(ship_pool, ship_handle);
+    return ship && V462ShipConstView::from_raw(ship).handle().raw() == ship_handle ? ship : null_ship;
 }
 
 inline const uint8_t* resolve_fleet_fast(
@@ -734,7 +738,18 @@ inline const uint8_t* resolve_fleet_fast(
     const uint8_t* null_fleet,
     uint32_t       fleet_handle) noexcept
 {
-    return resolve_pool_entity<0x30u>(fleet_pool, null_fleet, fleet_handle);
+    const auto* fleet = resolve_pool_entity(fleet_pool, fleet_handle);
+    return fleet && V462FleetConstView::from_raw(fleet).handle().raw() == fleet_handle ? fleet : null_fleet;
+}
+
+// Keep the original resolver for projectiles pending separate layout evidence
+// for CMissile and CStrikeCraft. Ship and fleet use their typed views above.
+template <size_t kHandleOff>
+inline const uint8_t* resolve_pool_entity(
+    const uint8_t* pool, const uint8_t* null_entity, uint32_t handle) noexcept
+{
+    const auto* ent = resolve_pool_entity(pool, handle);
+    return ent && *reinterpret_cast<const uint32_t*>(ent + kHandleOff) == handle ? ent : null_entity;
 }
 
 inline const uint8_t* resolve_proj_fast(
@@ -2659,6 +2674,18 @@ bool s9b_configure_test_harness(const S9bTestHarnessConfig& cfg) noexcept {
 
 void s9b_reset_test_harness() noexcept {
     shutdown_s9b_weapon_target(false);
+}
+
+const uint8_t* s9b_test_resolve_ship(const uint8_t* pool, const uint8_t* sentinel, uint32_t h) noexcept {
+    return resolve_ship_fast(pool, sentinel, h);
+}
+
+const uint8_t* s9b_test_resolve_fleet(const uint8_t* pool, const uint8_t* sentinel, uint32_t h) noexcept {
+    return resolve_fleet_fast(pool, sentinel, h);
+}
+
+const uint8_t* s9b_test_resolve_projectile(const uint8_t* pool, const uint8_t* sentinel, uint32_t h) noexcept {
+    return resolve_proj_fast(pool, sentinel, h);
 }
 
 } // namespace mts::s9
