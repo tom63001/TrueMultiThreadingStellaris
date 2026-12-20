@@ -1,6 +1,7 @@
 #include "hook.h"
 #include "mt_module.h"
 #include "opt_s4_micro.h"
+#include "mts_sdk/win64_v462_9281/s4_micro.h"
 
 #include <chrono>
 #include <cmath>
@@ -11,6 +12,7 @@
 #include <emmintrin.h>
 #include <fstream>
 #include <random>
+#include <type_traits>
 #include <vector>
 #include <windows.h>
 
@@ -1462,6 +1464,29 @@ struct P3hMockState {
 };
 static P3hMockState g_p3h{};
 
+// Independent 9281 observations for the single-thread aura fixture below.
+// Distinct callbacks distinguish equal slot numbers even when RCX is wrong.
+using ValidSample = uint8_t (__fastcall*)(void*);
+static_assert(std::is_same_v<mts::sdk::win64_v462_9281::s4_micro::FleetValidFn, ValidSample>, "4C: fleet ABI");
+static_assert(std::is_same_v<mts::sdk::win64_v462_9281::s4_micro::ShipValidFn, ValidSample>, "4C: ship ABI");
+static_assert(mts::sdk::win64_v462_9281::s4_micro::kFleetValidReceiver.bytes() == 0x18, "4C: fleet receiver");
+static_assert(mts::sdk::win64_v462_9281::s4_micro::kShipValidReceiver.bytes() == 0, "4C: ship receiver");
+static_assert(mts::sdk::win64_v462_9281::s4_micro::kFleetValidSlot.to_byte_offset().bytes() == 0x20, "4C: fleet slot");
+static_assert(mts::sdk::win64_v462_9281::s4_micro::kShipValidSlot.to_byte_offset().bytes() == 0x20, "4C: ship slot");
+enum class AuraCheck { Fleet, Ship, Alive };
+struct AuraCall {
+    AuraCheck method;
+    void* self;
+    bool operator==(const AuraCall&) const = default;
+};
+static std::vector<AuraCall> g_aura_calls;
+
+template<AuraCheck Method, uint8_t Result>
+static uint8_t __fastcall record_aura_call(void* self) {
+    g_aura_calls.push_back({Method, self});
+    return Result;
+}
+
 static uint8_t* __fastcall mock_p3h_coord_get_gal(const uint8_t*) { return g_p3h.coord_gal_near; }
 static void __fastcall mock_p3h_coord_update_z(uint8_t*) {}
 static int64_t* __fastcall mock_p3h_fixed_atan2(int64_t* out, const int64_t*, const int64_t*) {
@@ -1792,6 +1817,22 @@ void test_phase3h_entity_handle_views() {
         }
 
         active_pool = fleet_pool;
+        // The mock layout is fixed independently of the SDK. Invalid handles
+        // still call the sentinel's method, then skip all subsequent checks.
+        void* vt_fleet[5]{}, *vt_ship[5]{}, *vt_alive[15]{};
+        void* vt_no_fleet[5]{}, *vt_no_ship[5]{};
+        vt_fleet[4]    = reinterpret_cast<void*>(&record_aura_call<AuraCheck::Fleet, 1>);
+        vt_no_fleet[4] = reinterpret_cast<void*>(&record_aura_call<AuraCheck::Fleet, 0>);
+        vt_ship[4]     = reinterpret_cast<void*>(&record_aura_call<AuraCheck::Ship, 1>);
+        vt_no_ship[4]  = reinterpret_cast<void*>(&record_aura_call<AuraCheck::Ship, 0>);
+        vt_alive[14]   = reinterpret_cast<void*>(&record_aura_call<AuraCheck::Alive, 1>);
+        *reinterpret_cast<void***>(fleet_3.data() + 0x18) = vt_fleet;
+        *reinterpret_cast<void***>(null_fleet.data() + 0x18) = vt_no_fleet;
+        *reinterpret_cast<void***>(ship_aura_emit.data()) = vt_ship;
+        *reinterpret_cast<void***>(ship_aura_own.data()) = vt_ship;
+        *reinterpret_cast<void***>(null_ship.data()) = vt_no_ship;
+        *reinterpret_cast<void***>(ship_aura_own.data() + 0x20) = vt_alive;
+        g_aura_calls.clear();
         uint32_t gs_fhandles[] = {1u, 8u, 0xFFFFFFFFu, 2u, kAuraFleetH, 1u, 0x5B000003u, 8u};
         *reinterpret_cast<uint32_t**>(gs.data() + 0x2f0u) = gs_fhandles;
         *reinterpret_cast<int32_t*>(gs.data() + 0x2fcu)   = static_cast<int32_t>(std::size(gs_fhandles));
@@ -1799,9 +1840,21 @@ void test_phase3h_entity_handle_views() {
         *reinterpret_cast<uint32_t*>(fleet_pool + 0x20u) = 3u;
         mts::invoke_opt_s4_m2_for_test();
         check(g_p3h.aura_p2_calls == 0u, "3I S4: idx == capacity skips a populated fleet slot");
+        const AuraCall no_fleet{AuraCheck::Fleet, null_fleet.data() + 0x18};
+        std::vector<AuraCall> expected(std::size(gs_fhandles), no_fleet);
+        check(g_aura_calls == expected, "4C: sentinel fleet +0x18 once per invalid handle, no ship calls");
+        g_aura_calls.clear();
         *reinterpret_cast<uint32_t*>(fleet_pool + 0x20u) = 4u;
 
         mts::invoke_opt_s4_m2_for_test();
+        expected[4] = {AuraCheck::Fleet, fleet_3.data() + 0x18};
+        expected.push_back({AuraCheck::Ship, ship_aura_emit.data()});
+        const AuraCall no_ship{AuraCheck::Ship, null_ship.data()};
+        expected.insert(expected.end(), 4, no_ship);
+        expected.push_back({AuraCheck::Ship, ship_aura_own.data()});
+        expected.push_back({AuraCheck::Alive, ship_aura_own.data() + 0x20});
+        expected.insert(expected.end(), 3, no_ship);
+        check(g_aura_calls == expected, "4C: fleet and ship slot 4 receivers, counts and slot 14 order");
         const uint8_t* slot3_entry = aura_data.data() + 3u * 0x98u;
         const bool aura_hit_ok =
             (sys5_poison_04 != 0u) &&

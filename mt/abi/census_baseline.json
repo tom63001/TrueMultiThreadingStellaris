@@ -47,6 +47,18 @@
       "file": "mt/src/opt_s9d_sys3d_render.cpp",
       "function": "s9d_call_vt_cptr",
       "line": 282
+    },
+    {
+      "expr": "vtbl[mts::sdk::win64_v462_9281::s4_micro::kFleetValidSlot.slot()]",
+      "file": "mt/src/opt_s4_micro.cpp",
+      "function": "call_fleet_is_valid",
+      "line": 966
+    },
+    {
+      "expr": "vtbl[mts::sdk::win64_v462_9281::s4_micro::kShipValidSlot.slot()]",
+      "file": "mt/src/opt_s4_micro.cpp",
+      "function": "call_ship_is_valid",
+      "line": 973
     }
   ],
   "deferred_typed_offsets": [
@@ -11955,20 +11967,17 @@
     },
     "mt/src/opt_s4_micro.cpp": {
       "counts": {
-        "inline_memory_reads": 357,
+        "inline_memory_reads": 354,
         "inline_memory_writes": 98,
         "named_offset_defs": 0,
         "named_rva_defs": 0,
         "sdk_typed_unit_defs": 0,
-        "total_raw_offset_sites": 455
+        "total_raw_offset_sites": 452
       },
       "raw_offset_fingerprints": {
-        "read:call_fleet_is_valid:ptr_arith:+0x18": 1,
-        "read:call_fleet_is_valid:vtable_index:[4]": 1,
         "read:call_gal_obj_is_valid:vtable_index:[1]": 1,
         "read:call_ship_is_alive:ptr_arith:+0x20": 1,
         "read:call_ship_is_alive:vtable_index:[14]": 1,
-        "read:call_ship_is_valid:vtable_index:[4]": 1,
         "read:copy_shadow_to_ship:byte_index:[0x12ec]": 1,
         "read:copy_shadow_to_ship:byte_index:[0x12ed]": 1,
         "read:copy_shadow_to_ship:rcast:+0x12d0": 1,
@@ -16949,26 +16958,26 @@
         "total_raw_offset_sites": 1353
       },
       "win64_v462_9281": {
-        "ambiguous_review": 8,
+        "ambiguous_review": 10,
         "files": 56,
-        "inline_memory_reads": 3016,
+        "inline_memory_reads": 3013,
         "inline_memory_writes": 442,
         "named_offset_defs": 839,
         "named_rva_defs": 978,
         "sdk_typed_unit_defs": 1,
-        "total_raw_offset_sites": 4297
+        "total_raw_offset_sites": 4294
       }
     },
     "grand_totals": {
-      "ambiguous_review": 8,
+      "ambiguous_review": 10,
       "duplicate_offset_symbol_count": 188,
       "files": 111,
-      "inline_memory_reads": 4470,
+      "inline_memory_reads": 4467,
       "inline_memory_writes": 664,
       "named_offset_defs": 1433,
       "named_rva_defs": 1516,
       "sdk_typed_unit_defs": 1,
-      "total_raw_offset_sites": 6567
+      "total_raw_offset_sites": 6564
     },
     "kPoolSlotsOff_highlight": {
       "by_target": {

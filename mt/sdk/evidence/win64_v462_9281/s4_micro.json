@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "target_id": "win64_v462_9281",
+  "module": "s4_micro",
+  "status": "reviewed",
+  "target_sha256": "f7daaa215840902592b604e2a362528f2a16b01f6418cfc54a4fe4c2cd385020",
+  "review_sha256": "833fa36a5226cbfa78b6846471b0b5c717ca80c9a82d099b05f9e9a69ea7706e",
+  "header_sha256": "2617b2a78badb0e8c9c7cf842e56600b240a68ecb0a11a94e8161cb735ed7d7c",
+  "facts_sha256": "b13e226939eb4d2330f5b75f49aecc587fde58662388e942af5cc03d06e54ac7"
+}

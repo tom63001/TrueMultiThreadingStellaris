@@ -17,6 +17,7 @@
 #include "mts_sdk/galactic_object_view.h"
 #include "mts_sdk/ref_database_view.h"
 #include "mts_sdk/ship_view.h"
+#include "mts_sdk/win64_v462_9281/s4_micro.h"
 #include "win64_v462_9281/layouts.g.h"
 
 namespace mts {
@@ -959,14 +960,17 @@ inline void prefetch_ship_slot_aura(const uint8_t* pool, uint32_t handle) {
 }
 
 inline bool call_fleet_is_valid(uint8_t* fleet) {
-    void* sub = fleet + 0x18;
+    void* sub = fleet + mts::sdk::win64_v462_9281::s4_micro::kFleetValidReceiver.bytes();
     auto* vtbl = *reinterpret_cast<void***>(sub);
-    return reinterpret_cast<VtableBoolFn>(vtbl[4])(sub) != 0; // +0x20
+    return reinterpret_cast<mts::sdk::win64_v462_9281::s4_micro::FleetValidFn>(
+        vtbl[mts::sdk::win64_v462_9281::s4_micro::kFleetValidSlot.slot()])(sub) != 0;
 }
 
 inline bool call_ship_is_valid(uint8_t* ship) {
-    auto* vtbl = *reinterpret_cast<void***>(ship);
-    return reinterpret_cast<VtableBoolFn>(vtbl[4])(ship) != 0; // +0x20
+    void* sub = ship + mts::sdk::win64_v462_9281::s4_micro::kShipValidReceiver.bytes();
+    auto* vtbl = *reinterpret_cast<void***>(sub);
+    return reinterpret_cast<mts::sdk::win64_v462_9281::s4_micro::ShipValidFn>(
+        vtbl[mts::sdk::win64_v462_9281::s4_micro::kShipValidSlot.slot()])(sub) != 0;
 }
 
 inline bool call_ship_is_alive(uint8_t* ship) {
