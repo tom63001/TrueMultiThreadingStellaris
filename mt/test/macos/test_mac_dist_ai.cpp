@@ -501,8 +501,9 @@ struct MockArm64GalaxyArena {
             obj.assign(0x680, 0u);
             *reinterpret_cast<void**>(obj.data()) = gal_vtbl;
             *reinterpret_cast<uint32_t*>(obj.data() + mac_distmatrix_rva::kGalObjHandleOffset) = handle;
-            *reinterpret_cast<int64_t*>(obj.data() + mac_distmatrix_rva::kGalObjPosXOffset) = static_cast<int64_t>(u * 100000);
-            *reinterpret_cast<int64_t*>(obj.data() + mac_distmatrix_rva::kGalObjPosYOffset) = static_cast<int64_t>((u % 97) * 100000);
+            // Bound the diameter below the minimum edge weight, including wraparound chords.
+            *reinterpret_cast<int64_t*>(obj.data() + mac_distmatrix_rva::kGalObjPosXOffset) = (u % 97) * 5000LL;
+            *reinterpret_cast<int64_t*>(obj.data() + mac_distmatrix_rva::kGalObjPosYOffset) = (u % 89) * 5000LL;
 
             const auto& edges = (*out_raw_adj)[static_cast<size_t>(u)];
             auto& hbuf = hyperlane_bufs[static_cast<size_t>(u)];
@@ -899,8 +900,11 @@ void mock_entry_compute_nearest_bypass(void* a, void* b, void* c) {
 }
 
 std::vector<uint8_t> g_ref_has_sys_obj;
+bool g_inject_hop_mismatch = false;
+unsigned g_orig_matrix_calls = 0;
 
 void mock_orig_recalc_distmatrix(void* self_v, const MacPdxArrayRaw<uint32_t>* /*sys_ids*/) {
+    ++g_orig_matrix_calls;
     auto* cache = static_cast<MacGalacticDistanceCacheRaw*>(self_v);
     const int64_t d_sent = mac_distmatrix_rva::kUnreachableDist;
     const uint16_t h_sent = mac_distmatrix_rva::kUnreachableHops;
@@ -926,6 +930,7 @@ void mock_orig_recalc_distmatrix(void* self_v, const MacPdxArrayRaw<uint32_t>* /
                              (g_ref_has_sys_obj[static_cast<size_t>(i)] != 0u);
         cache->nearest_bypass.data[i] = has_obj ? (static_cast<int64_t>(i) * 100LL) : 0LL;
     }
+    if (g_inject_hop_mismatch) cache->hop_mat.values.data[0] = 53;
 }
 
 MacAiAbiDistReturn eval_ref_ai(const std::vector<std::vector<RefEdge>>& adj, void* country, void* src_v, void* dst_v) {
@@ -1179,7 +1184,7 @@ void test_end_to_end_live_detours_and_shadow_verifiers() {
 
     // Enable live shadow verification on BOTH modules!
     ::setenv("MTS_OPT_DISTMATRIX", "1", 1);
-    ::setenv("MTS_DISTMATRIX_VERIFY", "1", 1);
+    ::setenv("MTS_DISTMATRIX_VERIFY", "2", 1);
     ::setenv("MTS_OPT_AI", "1", 1);
     ::setenv("MTS_AI_VERIFY", "all", 1);
 
@@ -1325,7 +1330,7 @@ void test_end_to_end_live_detours_and_shadow_verifiers() {
     mock_engine::g_ref_ai_always_adj[8].push_back({60, mac_ai_rva::kFixedOne});
     mock_engine::g_ref_ai_always_adj[60].push_back({8, mac_ai_rva::kFixedOne});
 
-    // 1. Invoke RecalcGalacticDistanceMatrix detour (triggers MTS_DISTMATRIX_VERIFY=1!)
+    // 1. First verified rebuild must agree. Reserve a second check for the failure test below.
     auto* global_cache = reinterpret_cast<MacGalacticDistanceCacheRaw*>(base + mac_distmatrix_rva::kGlobalDistCache);
     global_cache->nearest_bypass.vtable = mock_engine::g_pdx_arr_vtbl;
 
@@ -1448,6 +1453,28 @@ void test_end_to_end_live_detours_and_shadow_verifiers() {
                 static_cast<unsigned long long>(dms.verify_total_pairs_checked),
                 static_cast<unsigned long long>(ais.verify_checked),
                 static_cast<unsigned long long>(ais.country_snap_dedup_hits));
+
+    // A failed last check must leave the original result in place on later rebuilds too.
+    mock_engine::g_inject_hop_mismatch = true;
+    for (unsigned i = 0; i < 3; ++i) {
+        global_cache->hop_mat.values.data[0] = 0;
+        fn_recalc_detour(global_cache, &sys_ids_arr);
+        const auto after = get_opt_mac_distmatrix_stats();
+        CHECK(mock_engine::g_orig_matrix_calls == 2u + i);
+        CHECK(global_cache->hop_mat.values.data[0] == 53);
+        CHECK(after.fast_calls == 2 && after.fallback_calls == i);
+        CHECK(after.verify_calls == 2 && after.verify_hop_mismatches == 1);
+        CHECK(after.verify_total_pairs_checked == 2 * dms.verify_total_pairs_checked);
+        if (i) CHECK(std::strcmp(after.last_fallback_reason, "verification_mismatch") == 0);
+    }
+    mock_engine::g_inject_hop_mismatch = false;
+
+    // Check geometry before the sticky mismatch gate, even on a subsequent rebuild.
+    *reinterpret_cast<int64_t*>(arena.gal_objs[0].data() + mac_distmatrix_rva::kGalObjPosXOffset) = 10000000;
+    fn_recalc_detour(global_cache, &sys_ids_arr);
+    const auto risky = get_opt_mac_distmatrix_stats();
+    CHECK(risky.fast_calls == 2 && risky.verify_calls == 2 && risky.fallback_calls == 3);
+    CHECK(std::strcmp(risky.last_fallback_reason, "astar_consistency_unproven") == 0);
 
     // Free heap buffers owned by mock_GalacticDistanceCache
     std::free(global_cache->nearest_bypass.data);

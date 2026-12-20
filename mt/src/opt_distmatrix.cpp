@@ -3,6 +3,9 @@
 #endif
 
 #include "opt_distmatrix.h"
+#include "distmatrix_consistency.h"
+#include "distmatrix_verification.h"
+#include <mts_sdk/win64_v462_9281/distmatrix.h>
 
 #include <algorithm>
 #include <atomic>
@@ -95,8 +98,7 @@ struct DistMatrixState {
 
     // Shadow-verification state (MTS_DISTMATRIX_VERIFY: 0=off, 1=first, UINT64_MAX=all, N=first N)
     uint64_t              verify_limit = 0;
-    std::atomic<uint64_t> verify_calls_started{0};
-    std::atomic<uint64_t> verify_calls_completed{0};
+    mts::DistMatrixVerification verification;
     std::atomic<uint64_t> verify_total_pairs_checked{0};
     std::atomic<uint64_t> verify_total_bypass_checked{0};
     std::atomic<uint64_t> verify_dist_mismatches{0};
@@ -374,9 +376,8 @@ bool extract_and_validate_csr(
     g.row_ptr[static_cast<size_t>(M)] = static_cast<uint32_t>(g.edges.size());
 
     // Pass 3: O(E log deg) symmetry check — verifies every directed edge (u -> v, w) has
-    // an identical reverse edge (v -> u, w). Hyperlanes in Stellaris are always symmetric
-    // (0x00a9f481 isqrt), and confirming symmetry mathematically guarantees undirected
-    // connected components & exact equivalence with 0x00b4fc70 subpath caching.
+    // an identical reverse edge (v -> u, w). Symmetry alone cannot establish
+    // hop parity with closed-set A*. Check the heuristic separately below.
     bool symmetric = true;
     for (int32_t u = 0; u < M && symmetric; ++u) {
         const uint32_t begin_u = g.row_ptr[static_cast<size_t>(u)];
@@ -496,6 +497,30 @@ void __fastcall detour_recalc_galactic_distance_matrix(
         return;
     }
 
+    const auto position = [&](uint32_t u, ::mts::distmatrix::Position& p) {
+        const auto* star = static_cast<const uint8_t*>(systems[u]);
+        if (!star) return false;
+        const void* sub = star + mts::sdk::win64_v462_9281::distmatrix::kCoordinateReceiver.bytes();
+        auto* vtbl = *reinterpret_cast<void* const* const*>(sub);
+        if (!vtbl || !vtbl[mts::sdk::win64_v462_9281::distmatrix::kCoordinateSlot.slot()]) return false;
+        const auto* coord = reinterpret_cast<mts::sdk::win64_v462_9281::distmatrix::GetCoordinateFn>(
+            vtbl[mts::sdk::win64_v462_9281::distmatrix::kCoordinateSlot.slot()])(sub);
+        if (!coord) return false;
+        std::memcpy(&p.x, coord + mts::sdk::win64_v462_9281::distmatrix::kCoordinateX.bytes(), sizeof(p.x));
+        std::memcpy(&p.y, coord + mts::sdk::win64_v462_9281::distmatrix::kCoordinateY.bytes(), sizeof(p.y));
+        return true;
+    };
+    if (const char* reason = ::mts::distmatrix::consistency_failure(graph, position)) {
+        invoke_fallback(reason);
+        return;
+    }
+
+    const auto check = g_dm.verification.reserve(g_dm.orig_recalc_fn ? g_dm.verify_limit : 0);
+    if (check.fallback) {
+        invoke_fallback(check.fallback);
+        return;
+    }
+
     // Step 3: Resize & sentinel-fill global dist_matrix (0x02a7da98) and hop_matrix (0x02a7dac8)
     // using Stellaris's own allocator helpers so ownership & destruction (0x02365730) are 100% native.
     auto* dist_mat = reinterpret_cast<PdxTriangularMatrixRaw<int64_t>*>(base + distmatrix_rva::kGlobalDistMatrix);
@@ -567,118 +592,105 @@ void __fastcall detour_recalc_galactic_distance_matrix(
             static_cast<double>(dt_us) / 1000.0);
 
     // Step 7 (Optional): Live Byte-Exact Shadow Verification against vanilla orig_fn (0x00b4fc70).
-    // Zero overhead when MTS_DISTMATRIX_VERIFY is unset/0 (g_dm.verify_limit == 0).
-    if (g_dm.verify_limit > 0 && g_dm.orig_recalc_fn) {
-        uint64_t prev_started = g_dm.verify_calls_started.load(std::memory_order_relaxed);
-        bool should_verify = false;
-        while (prev_started < g_dm.verify_limit) {
-            if (g_dm.verify_calls_started.compare_exchange_weak(
-                    prev_started, prev_started + 1ULL, std::memory_order_acq_rel, std::memory_order_relaxed)) {
-                should_verify = true;
-                break;
-            }
+    if (check.index) {
+        const uint64_t verify_idx = check.index;
+
+        // Snapshot all 3 fast global output arrays + both triangular row-offset tables
+        const int32_t f_doff_sz = dist_mat->row_offsets.size;
+        const int32_t f_dval_sz = dist_mat->values.size;
+        const int32_t f_hoff_sz = hop_mat->row_offsets.size;
+        const int32_t f_hval_sz = hop_mat->values.size;
+        const int32_t f_byp_sz  = nearest_bypass->size;
+
+        std::vector<uint32_t> snap_dist_off(
+            (f_doff_sz > 0 && dist_mat->row_offsets.data) ? dist_mat->row_offsets.data : nullptr,
+            (f_doff_sz > 0 && dist_mat->row_offsets.data) ? (dist_mat->row_offsets.data + f_doff_sz) : nullptr);
+        std::vector<int64_t> snap_dists(
+            (f_dval_sz > 0 && dist_mat->values.data) ? dist_mat->values.data : nullptr,
+            (f_dval_sz > 0 && dist_mat->values.data) ? (dist_mat->values.data + f_dval_sz) : nullptr);
+        std::vector<uint32_t> snap_hop_off(
+            (f_hoff_sz > 0 && hop_mat->row_offsets.data) ? hop_mat->row_offsets.data : nullptr,
+            (f_hoff_sz > 0 && hop_mat->row_offsets.data) ? (hop_mat->row_offsets.data + f_hoff_sz) : nullptr);
+        std::vector<uint16_t> snap_hops(
+            (f_hval_sz > 0 && hop_mat->values.data) ? hop_mat->values.data : nullptr,
+            (f_hval_sz > 0 && hop_mat->values.data) ? (hop_mat->values.data + f_hval_sz) : nullptr);
+        std::vector<int64_t> snap_bypass(
+            (f_byp_sz > 0 && nearest_bypass->data) ? nearest_bypass->data : nullptr,
+            (f_byp_sz > 0 && nearest_bypass->data) ? (nearest_bypass->data + f_byp_sz) : nullptr);
+
+        dm_logf("DISTMATRIX VERIFY #%llu: invoking vanilla orig_fn(0x00b4fc70) for byte-exact shadow check "
+                "(M=%d, pairs=%d, bypass=%d)...",
+                static_cast<unsigned long long>(verify_idx), M, f_dval_sz, f_byp_sz);
+
+        const uint64_t tv0 = qpc_now();
+        g_dm.orig_recalc_fn(self_rcx, system_ids_rdx);
+        const uint64_t van_us = ((qpc_now() - tv0) * 1000000ULL) / qpc_freq();
+
+        std::vector<DistMatrixMismatchSample> samples;
+        const DistMatrixVerifyReport rep = compare_distmatrix_snapshots(
+            M,
+            snap_dist_off.data(), static_cast<int32_t>(snap_dist_off.size()),
+            snap_dists.data(),    static_cast<int32_t>(snap_dists.size()),
+            snap_hop_off.data(),  static_cast<int32_t>(snap_hop_off.size()),
+            snap_hops.data(),     static_cast<int32_t>(snap_hops.size()),
+            snap_bypass.data(),   static_cast<int32_t>(snap_bypass.size()),
+            dist_mat->row_offsets.data, dist_mat->row_offsets.size,
+            dist_mat->values.data,      dist_mat->values.size,
+            hop_mat->row_offsets.data,  hop_mat->row_offsets.size,
+            hop_mat->values.data,       hop_mat->values.size,
+            nearest_bypass->data,       nearest_bypass->size,
+            &samples,
+            10);
+
+        g_dm.verify_total_pairs_checked.fetch_add(rep.total_pairs_checked, std::memory_order_relaxed);
+        g_dm.verify_total_bypass_checked.fetch_add(rep.total_bypass_checked, std::memory_order_relaxed);
+        g_dm.verify_dist_mismatches.fetch_add(rep.dist_mismatches, std::memory_order_relaxed);
+        g_dm.verify_hop_mismatches.fetch_add(rep.hop_mismatches, std::memory_order_relaxed);
+        g_dm.verify_bypass_mismatches.fetch_add(rep.bypass_mismatches, std::memory_order_relaxed);
+        if (rep.size_mismatch) {
+            g_dm.verify_size_mismatches.fetch_add(1, std::memory_order_relaxed);
         }
+        if (rep.row_offset_mismatch) {
+            g_dm.verify_row_offset_mismatches.fetch_add(1, std::memory_order_relaxed);
+        }
+        g_dm.verify_vanilla_total_us.fetch_add(van_us, std::memory_order_relaxed);
 
-        if (should_verify) {
-            const uint64_t verify_idx = prev_started + 1ULL;
+        const bool exact_ok =
+            !rep.size_mismatch && !rep.row_offset_mismatch &&
+            rep.dist_mismatches == 0 && rep.hop_mismatches == 0 && rep.bypass_mismatches == 0;
+        g_dm.verification.finish(exact_ok);
+        const double fast_ms = static_cast<double>(dt_us) / 1000.0;
+        const double van_ms  = static_cast<double>(van_us) / 1000.0;
+        const double speedup = (fast_ms > 0.0) ? (van_ms / fast_ms) : 0.0;
 
-            // Snapshot all 3 fast global output arrays + both triangular row-offset tables
-            const int32_t f_doff_sz = dist_mat->row_offsets.size;
-            const int32_t f_dval_sz = dist_mat->values.size;
-            const int32_t f_hoff_sz = hop_mat->row_offsets.size;
-            const int32_t f_hval_sz = hop_mat->values.size;
-            const int32_t f_byp_sz  = nearest_bypass->size;
+        dm_logf("DISTMATRIX VERIFY [%s] #%llu: pairs=%llu bypass=%llu dist_mismatches=%llu "
+                "hop_mismatches=%llu bypass_mismatches=%llu size_mismatch=%d row_off_mismatch=%d "
+                "| fast=%.2f ms vanilla=%.2f ms (%.1fx)",
+                exact_ok ? "PASS" : "FAIL",
+                static_cast<unsigned long long>(verify_idx),
+                static_cast<unsigned long long>(rep.total_pairs_checked),
+                static_cast<unsigned long long>(rep.total_bypass_checked),
+                static_cast<unsigned long long>(rep.dist_mismatches),
+                static_cast<unsigned long long>(rep.hop_mismatches),
+                static_cast<unsigned long long>(rep.bypass_mismatches),
+                rep.size_mismatch ? 1 : 0,
+                rep.row_offset_mismatch ? 1 : 0,
+                fast_ms,
+                van_ms,
+                speedup);
 
-            std::vector<uint32_t> snap_dist_off(
-                (f_doff_sz > 0 && dist_mat->row_offsets.data) ? dist_mat->row_offsets.data : nullptr,
-                (f_doff_sz > 0 && dist_mat->row_offsets.data) ? (dist_mat->row_offsets.data + f_doff_sz) : nullptr);
-            std::vector<int64_t> snap_dists(
-                (f_dval_sz > 0 && dist_mat->values.data) ? dist_mat->values.data : nullptr,
-                (f_dval_sz > 0 && dist_mat->values.data) ? (dist_mat->values.data + f_dval_sz) : nullptr);
-            std::vector<uint32_t> snap_hop_off(
-                (f_hoff_sz > 0 && hop_mat->row_offsets.data) ? hop_mat->row_offsets.data : nullptr,
-                (f_hoff_sz > 0 && hop_mat->row_offsets.data) ? (hop_mat->row_offsets.data + f_hoff_sz) : nullptr);
-            std::vector<uint16_t> snap_hops(
-                (f_hval_sz > 0 && hop_mat->values.data) ? hop_mat->values.data : nullptr,
-                (f_hval_sz > 0 && hop_mat->values.data) ? (hop_mat->values.data + f_hval_sz) : nullptr);
-            std::vector<int64_t> snap_bypass(
-                (f_byp_sz > 0 && nearest_bypass->data) ? nearest_bypass->data : nullptr,
-                (f_byp_sz > 0 && nearest_bypass->data) ? (nearest_bypass->data + f_byp_sz) : nullptr);
-
-            dm_logf("DISTMATRIX VERIFY #%llu: invoking vanilla orig_fn(0x00b4fc70) for byte-exact shadow check "
-                    "(M=%d, pairs=%d, bypass=%d)...",
-                    static_cast<unsigned long long>(verify_idx), M, f_dval_sz, f_byp_sz);
-
-            const uint64_t tv0 = qpc_now();
-            g_dm.orig_recalc_fn(self_rcx, system_ids_rdx);
-            const uint64_t van_us = ((qpc_now() - tv0) * 1000000ULL) / qpc_freq();
-
-            std::vector<DistMatrixMismatchSample> samples;
-            const DistMatrixVerifyReport rep = compare_distmatrix_snapshots(
-                M,
-                snap_dist_off.data(), static_cast<int32_t>(snap_dist_off.size()),
-                snap_dists.data(),    static_cast<int32_t>(snap_dists.size()),
-                snap_hop_off.data(),  static_cast<int32_t>(snap_hop_off.size()),
-                snap_hops.data(),     static_cast<int32_t>(snap_hops.size()),
-                snap_bypass.data(),   static_cast<int32_t>(snap_bypass.size()),
-                dist_mat->row_offsets.data, dist_mat->row_offsets.size,
-                dist_mat->values.data,      dist_mat->values.size,
-                hop_mat->row_offsets.data,  hop_mat->row_offsets.size,
-                hop_mat->values.data,       hop_mat->values.size,
-                nearest_bypass->data,       nearest_bypass->size,
-                &samples,
-                10);
-
-            g_dm.verify_calls_completed.fetch_add(1, std::memory_order_relaxed);
-            g_dm.verify_total_pairs_checked.fetch_add(rep.total_pairs_checked, std::memory_order_relaxed);
-            g_dm.verify_total_bypass_checked.fetch_add(rep.total_bypass_checked, std::memory_order_relaxed);
-            g_dm.verify_dist_mismatches.fetch_add(rep.dist_mismatches, std::memory_order_relaxed);
-            g_dm.verify_hop_mismatches.fetch_add(rep.hop_mismatches, std::memory_order_relaxed);
-            g_dm.verify_bypass_mismatches.fetch_add(rep.bypass_mismatches, std::memory_order_relaxed);
-            if (rep.size_mismatch) {
-                g_dm.verify_size_mismatches.fetch_add(1, std::memory_order_relaxed);
-            }
-            if (rep.row_offset_mismatch) {
-                g_dm.verify_row_offset_mismatches.fetch_add(1, std::memory_order_relaxed);
-            }
-            g_dm.verify_vanilla_total_us.fetch_add(van_us, std::memory_order_relaxed);
-
-            const bool exact_ok =
-                !rep.size_mismatch && !rep.row_offset_mismatch &&
-                rep.dist_mismatches == 0 && rep.hop_mismatches == 0 && rep.bypass_mismatches == 0;
-            const double fast_ms = static_cast<double>(dt_us) / 1000.0;
-            const double van_ms  = static_cast<double>(van_us) / 1000.0;
-            const double speedup = (fast_ms > 0.0) ? (van_ms / fast_ms) : 0.0;
-
-            dm_logf("DISTMATRIX VERIFY [%s] #%llu: pairs=%llu bypass=%llu dist_mismatches=%llu "
-                    "hop_mismatches=%llu bypass_mismatches=%llu size_mismatch=%d row_off_mismatch=%d "
-                    "| fast=%.2f ms vanilla=%.2f ms (%.1fx)",
-                    exact_ok ? "PASS" : "FAIL",
-                    static_cast<unsigned long long>(verify_idx),
-                    static_cast<unsigned long long>(rep.total_pairs_checked),
-                    static_cast<unsigned long long>(rep.total_bypass_checked),
-                    static_cast<unsigned long long>(rep.dist_mismatches),
-                    static_cast<unsigned long long>(rep.hop_mismatches),
-                    static_cast<unsigned long long>(rep.bypass_mismatches),
-                    rep.size_mismatch ? 1 : 0,
-                    rep.row_offset_mismatch ? 1 : 0,
-                    fast_ms,
-                    van_ms,
-                    speedup);
-
-            for (size_t si = 0; si < samples.size(); ++si) {
-                const auto& m = samples[si];
-                const char* kind_str = (m.kind == DistMatrixMismatchSample::Kind::Dist)
-                    ? "dist"
-                    : ((m.kind == DistMatrixMismatchSample::Kind::Hop) ? "hop" : "bypass");
-                dm_logf("DISTMATRIX VERIFY MISMATCH [%s] #%zu: u=%d v=%d fast=%lld vanilla=%lld",
-                        kind_str,
-                        si + 1u,
-                        m.u,
-                        m.v,
-                        static_cast<long long>(m.fast_val),
-                        static_cast<long long>(m.vanilla_val));
-            }
+        for (size_t si = 0; si < samples.size(); ++si) {
+            const auto& m = samples[si];
+            const char* kind_str = (m.kind == DistMatrixMismatchSample::Kind::Dist)
+                ? "dist"
+                : ((m.kind == DistMatrixMismatchSample::Kind::Hop) ? "hop" : "bypass");
+            dm_logf("DISTMATRIX VERIFY MISMATCH [%s] #%zu: u=%d v=%d fast=%lld vanilla=%lld",
+                    kind_str,
+                    si + 1u,
+                    m.u,
+                    m.v,
+                    static_cast<long long>(m.fast_val),
+                    static_cast<long long>(m.vanilla_val));
         }
     }
 }
@@ -1125,7 +1137,7 @@ DistMatrixStatsSnapshot get_opt_distmatrix_stats() {
     std::memcpy(snap.last_fallback_reason, g_dm.last_fallback_reason, sizeof(snap.last_fallback_reason));
     ReleaseSRWLockShared(&g_dm.reason_lock);
     snap.verify_limit                 = g_dm.verify_limit;
-    snap.verify_calls                 = g_dm.verify_calls_completed.load(std::memory_order_relaxed);
+    snap.verify_calls                 = g_dm.verification.completed();
     snap.verify_total_pairs_checked   = g_dm.verify_total_pairs_checked.load(std::memory_order_relaxed);
     snap.verify_total_bypass_checked  = g_dm.verify_total_bypass_checked.load(std::memory_order_relaxed);
     snap.verify_dist_mismatches       = g_dm.verify_dist_mismatches.load(std::memory_order_relaxed);
@@ -1304,7 +1316,8 @@ void distmatrix_test_invoke_recalc(
     uint32_t                     worker_threads,
     void (__fastcall*            orig_recalc_fn)(void*, const PdxArrayRaw<uint32_t>*),
     void*                        self_rcx,
-    const PdxArrayRaw<uint32_t>* system_ids_rdx)
+    const PdxArrayRaw<uint32_t>* system_ids_rdx,
+    uint64_t                     verify_limit)
 {
     const uintptr_t saved_base    = g_dm.exe_base;
     const uint32_t  saved_threads = g_dm.worker_threads;
@@ -1316,7 +1329,7 @@ void distmatrix_test_invoke_recalc(
     g_dm.exe_base       = mock_exe_base;
     g_dm.worker_threads = (worker_threads > 0u) ? worker_threads : 1u;
     g_dm.orig_recalc_fn = orig_recalc_fn;
-    g_dm.verify_limit   = 0ULL;
+    g_dm.verify_limit   = verify_limit;
 
     detour_recalc_galactic_distance_matrix(self_rcx, system_ids_rdx);
 

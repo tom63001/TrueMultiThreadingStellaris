@@ -34,7 +34,12 @@
 #   - Homogeneous Single-L3 Intel/AMD (10400F / 7700X) : auto 9T/12T (1.5x physical cores)
 # ------------------------------------------------------------------------------
 [core_stage3a]
-MTS_OPT_DISTMATRIX = 1     # 10x-88x faster save load (parallel all-pairs galactic distance matrix)
+MTS_OPT_DISTMATRIX = 1     # Parallel all-pairs galactic distances on eligible graphs.
+# Each rebuild checks edge weights against star coordinates before touching the tables.
+# Unsupported graphs use the original game even with verification off and consume no checks.
+# 0 = off (default), N = first N eligible rebuilds, all = every eligible rebuild. Checks keep the
+# game's result. After a mismatch, later unchecked rebuilds use the game until process exit.
+# MTS_DISTMATRIX_VERIFY = 1
 MTS_OPT_ALLOCATOR  = 1     # Microsoft mimalloc v2.2.7 L3-preserving thread-local allocator
 MTS_OPT_WAKEFIX    = 1     # Eliminate Clausewitz wake storms (v4.6.2 WaitGroup + v3.14 lock-free MPMC CPdxTaskPool)
 MTS_OPT_TASKSLAB   = 1     # Lock-free per-thread task slab / CTask recycler

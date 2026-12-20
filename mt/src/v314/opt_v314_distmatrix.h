@@ -32,9 +32,9 @@ namespace mts::v314 {
 //     M = CEntityPool::max_id + 1;  row_offsets.size = M - 1;  values.size = M * (M - 1) / 2
 //     For 0 <= u < v < M: index = row_offsets[u] + (v - u - 1)
 //
-//   Exact Tie-Breaking (verified in 0x00846a30):
-//     Shortest weighted distance (sum of int64_t hyperlane weights at [edge+0x10]),
-//     tie-broken lexicographically by minimum hop count.
+//   Open-node tie-breaking (verified in 0x00846a30):
+//     Equal-cost paths prefer fewer hops only until closure. The live fast path
+//     requires strict heuristic consistency before using global minimum hops.
 namespace distmatrix_rva {
 
 // Hook target

@@ -63,6 +63,26 @@
   ],
   "deferred_typed_offsets": [
     {
+      "file": "mt/src/macos/opt_mac_distmatrix.cpp",
+      "fingerprint": "sdk_unit:detour_recalc_galactic_distance_matrix:ByteOffset:kStarX=0x4d0",
+      "function": "detour_recalc_galactic_distance_matrix",
+      "hex_value": "0x4d0",
+      "int_value": 1232,
+      "name": "kStarX",
+      "reason": "Mac 9281 only. Reuse opt_mac_distmatrix.h kGalObjPosXOffset for the A* consistency check until native arm64 evidence permits adding the coordinate to CGalacticObjectLayout.",
+      "unit_type": "ByteOffset"
+    },
+    {
+      "file": "mt/src/macos/opt_mac_distmatrix.cpp",
+      "fingerprint": "sdk_unit:detour_recalc_galactic_distance_matrix:ByteOffset:kStarY=0x4d8",
+      "function": "detour_recalc_galactic_distance_matrix",
+      "hex_value": "0x4d8",
+      "int_value": 1240,
+      "name": "kStarY",
+      "reason": "Mac 9281 only. Reuse opt_mac_distmatrix.h kGalObjPosYOffset for the A* consistency check until native arm64 evidence permits adding the coordinate to CGalacticObjectLayout.",
+      "unit_type": "ByteOffset"
+    },
+    {
       "file": "mt/src/opt_s6_render.cpp",
       "fingerprint": "sdk_unit:s6_gui_update_elements_entry:ByteOffset:kV462GuiElementsArrayOff=0x160",
       "function": "s6_gui_update_elements_entry",
@@ -10142,7 +10162,7 @@
         "inline_memory_writes": 0,
         "named_offset_defs": 0,
         "named_rva_defs": 0,
-        "sdk_typed_unit_defs": 0,
+        "sdk_typed_unit_defs": 2,
         "total_raw_offset_sites": 17
       },
       "raw_offset_fingerprints": {
@@ -10162,7 +10182,10 @@
         "read:resolve_galactic_object:rcast:+mac_distmatrix_rva::kPoolSlotsOffset": 1,
         "read:resolve_galactic_object:rcast:+static_cast<size_t>(idx) * 16 + 8": 1
       },
-      "sdk_typed_unit_fingerprints": {},
+      "sdk_typed_unit_fingerprints": {
+        "sdk_unit:detour_recalc_galactic_distance_matrix:ByteOffset:kStarX=0x4d0": 1,
+        "sdk_unit:detour_recalc_galactic_distance_matrix:ByteOffset:kStarY=0x4d8": 1
+      },
       "target": "macos_arm64_v462_9281"
     },
     "mt/src/macos/opt_mac_distmatrix.h": {
@@ -16942,7 +16965,7 @@
         "inline_memory_writes": 73,
         "named_offset_defs": 231,
         "named_rva_defs": 208,
-        "sdk_typed_unit_defs": 0,
+        "sdk_typed_unit_defs": 2,
         "total_raw_offset_sites": 873
       },
       "win64_v314_b9c5": {
@@ -16974,7 +16997,7 @@
       "inline_memory_writes": 664,
       "named_offset_defs": 1431,
       "named_rva_defs": 1516,
-      "sdk_typed_unit_defs": 1,
+      "sdk_typed_unit_defs": 3,
       "total_raw_offset_sites": 6562
     },
     "kPoolSlotsOff_highlight": {

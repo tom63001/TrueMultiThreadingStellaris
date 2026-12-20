@@ -5,6 +5,8 @@
 #include "../src/hook.h"
 #include "../src/mt_module.h"
 #include "../src/opt_distmatrix.h"
+#include "../src/distmatrix_consistency.h"
+#include "../src/distmatrix_verification.h"
 
 #include <algorithm>
 #include <atomic>
@@ -1187,9 +1189,13 @@ static void __fastcall p3e_mock_nearest_bypass(
     }
 }
 
-static void __fastcall p3e_mock_orig_recalc(void* /*self*/, const mts::PdxArrayRaw<uint32_t>* /*sys_ids*/) {
+static void __fastcall p3e_mock_orig_recalc(void* self, const mts::PdxArrayRaw<uint32_t>* /*sys_ids*/) {
     if (g_p3e_rt) {
         ++g_p3e_rt->orig_calls;
+        if (self) {
+            auto* hops = static_cast<const mts::PdxTriangularMatrixRaw<uint16_t>*>(self);
+            hops->values.data[0] = 17u;
+        }
     }
 }
 
@@ -1332,11 +1338,18 @@ void test_phase3e_galactic_object_view() {
             MockGalacticObject              null_obj{};
             init_live_obj(null_obj, vt_invalid, 0xFFFFFFFFu);
 
+            using CoordGetter = const uint8_t* (__fastcall*)(const void*);
+            const CoordGetter getters[] = {nullptr, [](const void* iface) {
+                return static_cast<const uint8_t*>(iface) + 8;
+            }};
+            const auto* coord_vt = getters;
+
             // Populate active systems (0, 3, 63), stale-gen slot (2), invalid-vtbl slot (9), and OOB slot (64 == M);
             // leave remaining slots (e.g. 1, 5) as null pool holes.
             for (uint32_t idx : {0u, 2u, 3u, 9u, 63u, 64u}) {
                 void** vt = (idx == 9u) ? vt_invalid : vt_valid;
                 init_live_obj(objs[idx], vt, (0x42u << 24) | idx);
+                std::memcpy(objs[idx].raw + 0x28, &coord_vt, sizeof(coord_vt));
                 slots[idx].obj = &objs[idx];
             }
 
@@ -1411,6 +1424,27 @@ void test_phase3e_galactic_object_view() {
                   dist_mat->values.data[tri_at(0, 9)] == mts::distmatrix_rva::kUnreachableDist,
                   "Sparse-hole pairs (2,63)/(0,9) must remain unreachable");
 
+            // A new graph may no longer be safe. Reject before touching either table
+            // or consuming the one comparison reserved for the later valid input.
+            const auto saved_hop = hop_mat->values.data[tri_at(0, 3)];
+            hop_mat->values.data[tri_at(0, 3)] = 99;
+            const int64_t far_x = 200000;
+            std::memcpy(objs[3].raw + 0x38, &far_x, sizeof(far_x));
+            for (uint64_t limit : {0ULL, 1ULL}) {
+                const auto before = mts::get_opt_distmatrix_stats();
+                mts::distmatrix_test_invoke_recalc(reinterpret_cast<uintptr_t>(mock_pe), 2u,
+                    &p3e_mock_orig_recalc, nullptr, &sys_arr, limit);
+                const auto after = mts::get_opt_distmatrix_stats();
+                CHECK(after.fast_calls == before.fast_calls && after.verify_calls == before.verify_calls &&
+                      after.fallback_calls == before.fallback_calls + 1 &&
+                      std::strcmp(after.last_fallback_reason, "astar_consistency_unproven") == 0 &&
+                      hop_mat->values.data[tri_at(0, 3)] == 99, "Unsafe graph wrote the matrix or spent verification quota");
+            }
+            CHECK(rt.orig_calls == 2u, "Unsafe input must delegate with or without VERIFY");
+            std::memset(objs[3].raw + 0x38, 0, sizeof(far_x));
+            hop_mat->values.data[tri_at(0, 3)] = saved_hop;
+            rt.orig_calls = 0;
+
             // Fallback 1: hyperlane targeting valid pool object at slot 2 whose systems[2] is a sparse hole
             e0.push_back(MockHyperlane{0, (0x42u << 24) | 2u, 0, 55000, 0});
             bind_e(0u, e0);
@@ -1432,6 +1466,27 @@ void test_phase3e_galactic_object_view() {
             CHECK(rt.orig_calls == 3u &&
                   std::strcmp(mts::get_opt_distmatrix_stats().last_fallback_reason, "below_threshold_systems") == 0,
                   "3I.1 empty pool must fall back before manager-size validation");
+
+            // A failed first comparison leaves the original table in place.
+            // The next valid rebuild must go straight to the original writer.
+            pool.max_id = kM - 1;
+            e0.pop_back();
+            bind_e(0u, e0);
+            auto rebuild = [&] {
+                mts::distmatrix_test_invoke_recalc(reinterpret_cast<uintptr_t>(mock_pe), 2u,
+                    &p3e_mock_orig_recalc, mock_pe + mts::distmatrix_rva::kGlobalHopMatrix, &sys_arr, 1);
+                return mts::get_opt_distmatrix_stats();
+            };
+            const auto failed = rebuild();
+            CHECK(failed.verify_calls == 1 && failed.verify_hop_mismatches == 1 &&
+                  rt.orig_calls == 4 && hop_mat->values.data[0] == 17u, "Expected one hop-only mismatch");
+            const auto* original_data = hop_mat->values.data;
+            const auto retry = rebuild();
+            CHECK(retry.fast_calls == failed.fast_calls && retry.fallback_calls == failed.fallback_calls + 1 &&
+                  retry.verify_calls == 1 && retry.verify_hop_mismatches == 1 && rt.orig_calls == 5 &&
+                  hop_mat->values.data == original_data && hop_mat->values.data[0] == 17u &&
+                  std::strcmp(retry.last_fallback_reason, "verification_mismatch") == 0,
+                  "A subsequent rebuild must preserve the failure and avoid any fast table write");
             g_p3e_rt = nullptr;
         }
 
@@ -1440,6 +1495,57 @@ void test_phase3e_galactic_object_view() {
     }
 
     std::printf("  [PASS] Phase 3E GalacticObjectConstView (+0x04/+0x0c poison, stale-gen, 0x7fff/0x8000, M bound, sparse holes & fallbacks)\n");
+}
+
+static void test_astar_consistency() {
+    using namespace mts::distmatrix;
+    const Position a{0, 0}, b{300000, 400000};
+    CHECK(!strictly_consistent_edge(a, b, 450512), "Equal priorities can close the wrong parent first");
+    CHECK(strictly_consistent_edge(a, b, 450513), "Strict inequality above the rounding margin");
+    CHECK(!strictly_consistent_edge(a, a, 0), "Zero-cost edge");
+    const Position lo{-kCoordinateLimit, -kCoordinateLimit}, hi{kCoordinateLimit, kCoordinateLimit};
+    CHECK(!strictly_consistent_edge(lo, hi, 340000000) &&
+          strictly_consistent_edge(lo, hi, 345000000) &&
+          strictly_consistent_edge(lo, hi, INT64_MAX), "Squared distance or weight overflow");
+    mts::CsrGraph g{};
+    g.num_nodes = 3;
+    g.is_endpoint = {1, 0, 1};
+    g.row_ptr = {0, 1, 1, 2};
+    g.edges = {{600000, 2, 0}, {600000, 0, 0}};
+    auto check = [&](int64_t x) {
+        return consistency_failure(g, [=](uint32_t u, Position& p) {
+            p = {u ? x : 0, 0};
+            return u != 1;
+        });
+    };
+    CHECK(!check(600000), "Unused slots do not require coordinates");
+    CHECK(check(676420), "A 600000 edge cannot support a 608778 heuristic drop");
+    CHECK(check(INT64_MIN) && check(INT64_MAX), "Extreme coordinates rejected before subtraction");
+    CHECK(consistency_failure(g, [](uint32_t, Position&) { return false; }), "Missing coordinate");
+}
+
+static void test_verification_budget() {
+    mts::DistMatrixVerification passed;
+    CHECK(passed.reserve(0).index == 0 && !passed.reserve(0).fallback, "Verification off");
+    CHECK(passed.reserve(1).index == 1, "First verification reserved");
+    auto pending = passed.reserve(1);
+    CHECK(pending.fallback && !std::strcmp(pending.fallback, "verification_pending"), "Pending verification");
+    passed.finish(true);
+    const auto fast = passed.reserve(1);
+    CHECK(!fast.index && !fast.fallback, "Completed success allows unchecked rebuild");
+
+    mts::DistMatrixVerification limited;
+    CHECK(limited.reserve(2).index == 1, "First of two");
+    limited.finish(false);
+    CHECK(limited.reserve(2).index == 2, "First failure must not cancel requested comparisons");
+    limited.finish(true);
+    CHECK(limited.completed() == 2 && limited.reserve(2).fallback, "Later success cannot clear a failure");
+
+    mts::DistMatrixVerification every;
+    for (uint64_t i = 1; i <= 3; ++i) {
+        CHECK(every.reserve(UINT64_MAX).index == i, "Verify-all continues after failure");
+        every.finish(false);
+    }
 }
 
 } // namespace
@@ -1457,15 +1563,17 @@ int main() {
     test_stellaris_pool_layout_and_fallbacks();
     test_module_contract_and_json();
     test_shadow_verify_engine();
+    test_astar_consistency();
+    test_verification_budget();
     test_phase3e_galactic_object_view();
 
     std::printf("\n=================================================================\n");
     if (g_failures == 0) {
         std::printf(" ALL TESTS PASSED (0 failures)\n");
-        std::printf(" Summary: 8 passed, 0 failed\n");
+        std::printf(" Summary: 9 passed, 0 failed\n");
     } else {
         std::printf(" FAILED (%d failures)\n", g_failures);
-        std::printf(" Summary: %d passed, %d failed\n", 8 > g_failures ? 8 - g_failures : 0, g_failures);
+        std::printf(" Summary: %d passed, %d failed\n", 9 > g_failures ? 9 - g_failures : 0, g_failures);
     }
     std::printf("=================================================================\n");
     return g_failures == 0 ? 0 : 1;

@@ -20,6 +20,8 @@
 
 ## 实测 A/B 基准数据亮点（`原版` vs `v1.0.0` vs `v1.2.0`）
 
+> 下表保留各版本的历史数据。当前构建每次重建银河距离矩阵时都会检查航道权重与星系坐标。日志出现 `astar_consistency_unproven` 时，游戏使用原版算法，这类存档不能沿用表中的读档加速比。
+
 以下 v4.6.2 核心对比均在 **AMD Ryzen 7 5800X3D（8 核 16 线程，96 MB 3D V-Cache）** + **RTX 4080** 上顺序连续实测，统一开启 **`1920×1080` 前台可见 D3D11 渲染（`ticks_per_turn=1`）** 并使用各版本**未经修改的开箱默认 `stellaris_mt.ini`**（除单独标注外均为原生不锁帧 FPS）。为同时呈现**常规玩家默认设置局**与**极端后期高压瓶颈局**的真实表现，以下按 **场景 A（标准 `1.0×` 超空间航道常规存档）** 与 **场景 B（`2.5×` 高密度航道 + `695–1,257` 传送节点及 `6,302` 舰单星系决战极端高压环境）** 分类展示：
 
 ### 场景 A — 标准航道密度常规游玩环境（`1.0×` 超空间航道：真实玩家后期档与 `< 512` 传送门标准银河）
@@ -188,7 +190,7 @@ Stellaris/
 
 | 优化阶段 | 包含模块 | 核心优化技术 |
 |---|---|---|
-| **Stage 3A — 核心运行时** | `opt_distmatrix`、`opt_allocator`、`opt_scheduler` | 16 线程并行 CSR Dijkstra 银河距离矩阵（读档提速 `11.6×`）；Microsoft `mimalloc` v2.2.7 按需提交 + `MEM_DECOMMIT` 内存分配器（相对 `v1.1.x` 预提交策略及前中期存档节省 `4–6 GB` 虚拟内存提交量、物理峰值降 `2.2 GB`）；Clausewitz `WakeFix` + 无锁 `TaskSlab` + 5 处 TTAS 自旋锁补丁 + Zen `PAUSE` 调优 + X3D / 双 CCD / Intel 大小核自动拓扑分流。 |
+| **Stage 3A — 核心运行时** | `opt_distmatrix`、`opt_allocator`、`opt_scheduler` | 通过启发函数一致性检查后并行计算银河距离矩阵；Microsoft `mimalloc` v2.2.7 按需提交 + `MEM_DECOMMIT` 内存分配器（相对 `v1.1.x` 预提交策略及前中期存档节省 `4–6 GB` 虚拟内存提交量、物理峰值降 `2.2 GB`）；Clausewitz `WakeFix` + 无锁 `TaskSlab` + 5 处 TTAS 自旋锁补丁 + Zen `PAUSE` 调优 + X3D / 双 CCD / Intel 大小核自动拓扑分流。 |
 | **Stage 3B — 核心模拟重构** | `opt_ai`、`opt_daily`、`opt_micro` | `<220 KB` L2 驻留正/反向稀疏 CSR + 双向 4 叉堆 Dijkstra / 层次 BFS + 8 槽位可续跑源/汇缓存（彻底取消 `512` 传送门上限）、LPT 国家负载调度 + `tpt=1` 主线程防卡死保护 + 外交 TLS 竞争修复；星区 BFS 与并行舰船重算 + AVX2 修正项扫描 + 星系通行缓存 + 并行 `CountryFocus`；并行 `ShipMicroSerial` + 精确 157,081 项 `Sin` 查找表 + 零拷贝舰船批处理。 |
 | **Stage 4 — 深度多线程并行** | `opt_s4_daily`、`opt_s4_micro`、`opt_s4_ai` | 并行 `any_relation`、空桶修正项跳过、传感器/视野与星区缓存、AVX2 舰船回复计算；8 线程 `FleetMove`（静止舰队零写入跳过）、并行 `Aura` 光环 + Murmur3 差分、O(1) 计数器 PRNG、战斗与舰载机快速路径；工作线程哨兵自旋风暴修复、可续跑寻路、舰队排序去重、`NPlanetJobs` 哈希缓存、迭代式 `CTrigger` 语法树求值器 + `.rdata` `CCompositeTrigger::CheckSynchronized` 悬垂子触发器自愈保护。 |
 | **Stage 5 — 日结算融合与零缓存抖动** | `opt_s5_daily` | 空 `DelayedEvents` O(1) 跳过与死代码消除；`S5A7` `double` ABI 精度 `MidTickRender` 预门控与 `S5A8` 每 64 支舰队 `DailyUpdateSerial` 日内渲染检查点；三合一融合 `CalcRegenAll` / `CalcPower` + HSA 继承缓存（`16384` 槽位 TLS 查找表）；`FleetPar` LPT 调度 + `ShipRecalc` 纪元去重；零 RFO 缓存行争用的 `CModifier` 合并/克隆 + 叶节点 `MarkDirty` 跳过；稀疏增量 `CloakDetect` 与 Pass2/Pass4 重构。 |
@@ -201,7 +203,7 @@ Stellaris/
 
 | 包含模块（`mt/src/v314/`） | 4.0 前引擎专属核心优化 |
 |---|---|
-| `opt_v314_allocator`、`opt_v314_distmatrix`、`opt_v314_scheduler`、`opt_v314_fastmath` | `mimalloc` v2.2.7 静态 UCRT 内存接管；16 线程 CSR 银河距离矩阵（`79–88×` 提速）；无锁 Vyukov MPMC `ShortTask` 队列替代 4.0 前双全局互斥锁池 + 无锁 `CTask` 回收池 + 7 处 TTAS 补丁 + 对称双 CCD 跨核调度；精确 `Sin`/`Cos` 查找表与 O(1) 计数器 PRNG。 |
+| `opt_v314_allocator`、`opt_v314_distmatrix`、`opt_v314_scheduler`、`opt_v314_fastmath` | `mimalloc` v2.2.7 静态 UCRT 内存接管；通过一致性检查后并行计算银河距离矩阵；无锁 Vyukov MPMC `ShortTask` 队列替代 4.0 前双全局互斥锁池 + 无锁 `CTask` 回收池 + 7 处 TTAS 补丁 + 对称双 CCD 跨核调度；精确 `Sin`/`Cos` 查找表与 O(1) 计数器 PRNG。 |
 | `opt_v314_ai`、`opt_v314_daily`、`opt_v314_micro` | L2 稀疏 CSR + 双向/可续跑 Dijkstra（覆盖包括 `NoRelayHops` 在内的全部 4 个传送门距离查询）、`/GA` 槽位 0 PE `.tls` 外交缓存传播、990 虚表迭代式 `CTrigger` AST + UAF 清洗器；消除 `CModifierNode` 4 万次互斥锁争用（阻塞降 `26.5×`，`MergeParent` 100% 消除）、稀疏句柄安全 `SectorHopBFS`、并行 `CShip::RecalculateStats`、持久 8 线程 5 阶段 `FleetMove` / `Aura` / `CShipSection`。 |
 | `opt_v314_pops_trade`、`opt_v314_render` | **v3.14 独占优化**：加速 4.0 前独立 `CPop` / `CJobType` 岗位空位与权重去重 + AVX2 住房与政治权力计算，物理恒星基地 `CTradeRouteManager` 有界保护范围 BFS（80%+ 零范围快速跳过）与贸易路径寻路；Stage 6/6.5 巨型列表镜像、8 线程悬停不闪烁输入预过滤、`O(N)` `GalIcons` 与智能快进渲染节流全套移植。 |
 

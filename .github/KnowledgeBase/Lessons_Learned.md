@@ -18,8 +18,13 @@
 - Shield the Main Thread from stealing `sorted_arr[0]` under LPT during interactive `tpt==1` `MidTickRender` windows [1]
 - Offset detours `+5` past `test rcx, rcx; je short` prologues when `.pdata` encloses the post-check instruction [1]
 - Demand-commit `mimalloc` v2.2.7 `32 MiB` segments (`eager_commit=0`, `purge_decommits=1`, `abandoned_page_purge=1`) and keep static PE `.tls` `< 8 KB/thread` [1]
+- Check strict A* heuristic consistency before publishing minimum-hop APSP results [1]
 
 # Refinements
+
+## Check strict A* heuristic consistency before publishing minimum-hop APSP results
+
+The Windows 9281 and b9c5 searches skip closed neighbors before checking equal-distance improvements. At equal priority a longer path can close first. Cached subpaths then propagate the extra hops. On a 4,971-system graph, 4→19 cost 693 in both solvers but took 53 hops in the game and 51 in the CSR solver. The original output varied across runs. Check every rebuild with `mts::distmatrix::consistency_failure` in [distmatrix_consistency.h](../../mt/src/distmatrix_consistency.h) before reserving a comparison or touching the arrays. Require strict inequality with rounding headroom. A fallback contributes zero verified pairs. Report it separately from a successful comparison.
 
 ## Never tag a release without clean-room `HEAD` build and live `stellaris.exe` New-Game + Late-Game-Save + `VERIFY=1` validation
 

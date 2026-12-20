@@ -40,9 +40,9 @@ namespace mts {
 //     M = CEntityPool::max_id + 1;  row_offsets.size = M - 1;  values.size = M * (M - 1) / 2
 //     For 0 <= u < v < M: index = row_offsets[u] + (v - u - 1)
 //
-//   Exact Tie-Breaking (verified in 0x00b50fe0..0x00b51026 & 0x00b51830):
-//     Shortest weighted distance (sum of int64_t hyperlane weights at [edge+0x10]),
-//     tie-broken lexicographically by minimum hop count.
+//   Open-node tie-breaking (verified in 0x00b50fe0..0x00b51026 & 0x00b51830):
+//     Equal-cost paths prefer fewer hops only until closure. The live fast path
+//     requires strict heuristic consistency before using global minimum hops.
 namespace distmatrix_rva {
 
 // Hook target
@@ -264,6 +264,7 @@ void distmatrix_test_invoke_recalc(
     uint32_t                     worker_threads,
     void (__fastcall*            orig_recalc_fn)(void*, const PdxArrayRaw<uint32_t>*),
     void*                        self_rcx,
-    const PdxArrayRaw<uint32_t>* system_ids_rdx);
+    const PdxArrayRaw<uint32_t>* system_ids_rdx,
+    uint64_t                     verify_limit = 0);
 
 } // namespace mts
