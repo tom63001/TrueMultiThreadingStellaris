@@ -362,6 +362,9 @@
             ],
             "eval_pick_ship_primary_target_fast": [
               "handle"
+            ],
+            "write_target_ref_from_iface": [
+              "handle"
             ]
           }
         },
@@ -1770,6 +1773,174 @@
       },
       "candidate_consumers": [],
       "exclusions_note": "opt_s8c_pop_daily.h historically mis-aliased pool 0x0335a210 ('pop_factions', handle +0x08) as kPopJobPoolPtr; actual CPopJob pool is 0x0335a238 (CGalaxyManager+0x11d0, token 0x4511 'pop_jobs') whose self-handle is at +0x10 (0x0073f99b cmp dword ptr [r14+0x10],ebx)."
+    },
+    {
+      "semantic_id": "stellaris.CArmy",
+      "cpp_name": "CArmy",
+      "status": "verified",
+      "min_readable_size": 20,
+      "alignment": 8,
+      "fields": [
+        {
+          "name": "handle",
+          "semantic_id": "stellaris.CArmy.handle",
+          "offset": 16,
+          "type": "uint32",
+          "access": "read"
+        }
+      ],
+      "provenance": {
+        "method": "static_disassembly_and_unit_parity",
+        "verified_against_target": "win64_v462_9281",
+        "summary": "Four independent CArmy pool lookups mask the slot index, then compare the full 32-bit self handle at +0x10. Pool 0x0335a1d8, null object 0x03358ba0. No inference about object size or other entity types."
+      },
+      "evidence": [
+        {
+          "rva": "0x003a8727",
+          "symbol": "Army post-clear lookup",
+          "detail": "CArmy RTTI with reference array at 0x02aebc70, function entry 0x003a8640, pool load at 0x003a86eb. Compare [rdi+0x10] with r8d before selecting sentinel."
+        },
+        {
+          "rva": "0x00a55f36",
+          "symbol": "Defense army lookup",
+          "detail": "Full dword comparison of [rbx+0x10] with eax after resolving the army slot."
+        },
+        {
+          "rva": "0x0050e09f",
+          "symbol": "Army name lookup",
+          "detail": "Full dword comparison of [rcx+0x10] with r8d before selecting the name at +0xe0."
+        },
+        {
+          "rva": "0x0050e4a4",
+          "symbol": "Army handle validation",
+          "detail": "Full dword comparison of [rdx+0x10] with r8d after the slot lookup."
+        }
+      ],
+      "consumers": [
+        "opt_s7m_army"
+      ],
+      "consumer_contracts": {
+        "opt_s7m_army": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_army_handle": [
+              "handle"
+            ]
+          }
+        }
+      },
+      "candidate_consumers": []
+    },
+    {
+      "semantic_id": "stellaris.CMissile",
+      "cpp_name": "CMissile",
+      "status": "verified",
+      "min_readable_size": 12,
+      "alignment": 8,
+      "fields": [
+        {
+          "name": "handle",
+          "semantic_id": "stellaris.CMissile.handle",
+          "offset": 8,
+          "type": "uint32",
+          "access": "read"
+        }
+      ],
+      "provenance": {
+        "method": "static_disassembly_and_unit_parity",
+        "verified_against_target": "win64_v462_9281",
+        "summary": "Missile pool 0x0335a318 and sentinel 0x03358c20. A successful lookup passes the missile to CMissile::MicroUpdateSerial, which reads the same 32-bit identifier."
+      },
+      "evidence": [
+        {
+          "rva": "0x008ebc0e",
+          "symbol": "Missile lookup",
+          "detail": "Compare the complete dword at [rdx+8] with r9d before dispatching the selected entity at 0x008ebc1f."
+        },
+        {
+          "rva": "0x008e98d8",
+          "symbol": "CMissile::MicroUpdateSerial",
+          "detail": "Read dword [rdi+8] into r9d. The format at 0x02591008 identifies the missile update and the path at 0x02591028 names missile.cpp."
+        }
+      ],
+      "consumers": [
+        "opt_s9b_weapon_target"
+      ],
+      "consumer_contracts": {
+        "opt_s9b_weapon_target": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_missile_fast": [
+              "handle"
+            ],
+            "extract_proj_target_fields": [
+              "handle"
+            ]
+          }
+        }
+      },
+      "candidate_consumers": []
+    },
+    {
+      "semantic_id": "stellaris.CStrikeCraft",
+      "cpp_name": "CStrikeCraft",
+      "status": "verified",
+      "min_readable_size": 12,
+      "alignment": 8,
+      "fields": [
+        {
+          "name": "handle",
+          "semantic_id": "stellaris.CStrikeCraft.handle",
+          "offset": 8,
+          "type": "uint32",
+          "access": "read"
+        }
+      ],
+      "provenance": {
+        "method": "static_disassembly_and_unit_parity",
+        "verified_against_target": "win64_v462_9281",
+        "summary": "Strike craft pool 0x0335a320 and sentinel 0x033587f0. Identity verified separately from the missile branch by the strike craft update path."
+      },
+      "evidence": [
+        {
+          "rva": "0x009211bc",
+          "symbol": "Strike craft lookup",
+          "detail": "Compare the full dword at [rbx+8] with edx, then pass the selected object to 0x0091df80 at 0x0092126d."
+        },
+        {
+          "rva": "0x0091e670",
+          "symbol": "Strike craft update",
+          "detail": "The update path references strike_craft.cpp at 0x025925a8."
+        },
+        {
+          "rva": "0x009b0730",
+          "symbol": "Target resolution",
+          "detail": "Type 2 selects the strike craft pool. Validate capacity and slot object before the full dword comparison at object offset 8."
+        }
+      ],
+      "consumers": [
+        "opt_s9b_weapon_target"
+      ],
+      "consumer_contracts": {
+        "opt_s9b_weapon_target": {
+          "required_fields": [
+            "handle"
+          ],
+          "functions": {
+            "resolve_strike_craft_fast": [
+              "handle"
+            ],
+            "extract_proj_target_fields": [
+              "handle"
+            ]
+          }
+        }
+      },
+      "candidate_consumers": []
     }
   ]
 }

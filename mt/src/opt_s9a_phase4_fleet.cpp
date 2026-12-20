@@ -888,12 +888,13 @@ __forceinline uint8_t* resolve_attacker_current_target_ship(const uint8_t* attac
 }
 
 // Exact 0x00bb9a60: writes S9aCombatTargetRef from targetable iface (r15 + 0x20)
-__forceinline void write_target_ref_from_iface(S9aCombatTargetRef* out_ref, const uint8_t* iface) noexcept {
+__forceinline void write_target_ref_from_iface(
+    S9aCombatTargetRef* out_ref, const uint8_t* iface, V462ShipConstView ship) noexcept {
     out_ref->vtable = g_s9a.va_vtbl_target_ref;
     const int32_t t = *reinterpret_cast<const int32_t*>(iface + 0x08u);
     out_ref->type = t;
     if (t == 0) {
-        out_ref->handle = *reinterpret_cast<const uint32_t*>(iface - 0x08u);
+        out_ref->handle = ship.handle().raw();
     } else if (t == 1 || t == 2) {
         out_ref->handle = *reinterpret_cast<const uint32_t*>(iface - 0x10u);
     } else {
@@ -1354,7 +1355,8 @@ S9aCombatTargetRef* eval_pick_ship_primary_target_fast(
                 const uint32_t period   = (retarget_mode == 1) ? 50u : 10u;
                 const uint32_t tick_val = day_cnt * 10u + subtick + atk_h;
                 if ((tick_val % period) != 0u) {
-                    write_target_ref_from_iface(out_ref, cur_tgt_ship + s9a_rva::kShipTargetableIfaceOff);
+                    write_target_ref_from_iface(out_ref, cur_tgt_ship + s9a_rva::kShipTargetableIfaceOff,
+                                                V462ShipConstView::from_raw(cur_tgt_ship));
                     if (tls) ++tls->pick_target_sticky_skips;
                     return out_ref;
                 }

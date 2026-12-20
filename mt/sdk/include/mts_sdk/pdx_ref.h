@@ -6,7 +6,7 @@
 namespace mts::sdk {
 
 // ============================================================================
-// Incomplete entity tag declarations strictly scoped to Phase 2B/2C/2D consumers
+// Incomplete entity tag declarations for typed SDK consumers
 // and cross-entity handle non-interchangeability verification.
 // ============================================================================
 struct CGalacticObject;
@@ -25,6 +25,9 @@ struct CZoneSlot;
 struct CZone;
 struct CSpecies;
 struct CPopFaction;
+struct CArmy;
+struct CMissile;
+struct CStrikeCraft;
 struct CShipDesign;
 
 // ============================================================================

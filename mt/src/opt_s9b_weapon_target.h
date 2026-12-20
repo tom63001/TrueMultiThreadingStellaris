@@ -116,7 +116,6 @@ inline constexpr size_t   kFleetStrikeCraftDataOff    = 0x0940u;     // uint32_t
 inline constexpr size_t   kFleetStrikeCraftSizeOff    = 0x094cu;     // int32_t incoming strike-craft count
 inline constexpr size_t   kFleetCombatFlagsOff        = 0x1268u;     // uint32_t fleet combat flags (bit 10 = in combat)
 
-inline constexpr size_t   kProjHandleOff              = 0x0008u;     // uint32_t CMissile / CStrikeCraft handle
 inline constexpr size_t   kProjTargetableOff          = 0x0018u;     // ITargetable subobject (+0x08 = int32_t type)
 
 inline constexpr size_t   kWeaponTemplateOff          = 0x0050u;     // CComponentTemplate*
@@ -332,7 +331,8 @@ bool s9b_configure_test_harness(const S9bTestHarnessConfig& cfg) noexcept;
 void s9b_reset_test_harness() noexcept;
 const uint8_t* s9b_test_resolve_ship(const uint8_t* pool, const uint8_t* sentinel, uint32_t h) noexcept;
 const uint8_t* s9b_test_resolve_fleet(const uint8_t* pool, const uint8_t* sentinel, uint32_t h) noexcept;
-const uint8_t* s9b_test_resolve_projectile(const uint8_t* pool, const uint8_t* sentinel, uint32_t h) noexcept;
+const uint8_t* s9b_test_resolve_missile(const uint8_t* pool, const uint8_t* sentinel, uint32_t h) noexcept;
+const uint8_t* s9b_test_resolve_strike_craft(const uint8_t* pool, const uint8_t* sentinel, uint32_t h) noexcept;
 
 // Direct production detour entry points exposed for unit & live-detour tests
 S9bCombatTarget* __fastcall s9b_detour_select_weapon_target(

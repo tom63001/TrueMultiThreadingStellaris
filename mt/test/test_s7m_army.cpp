@@ -20,6 +20,7 @@
 #include <vector>
 #include <windows.h>
 
+#include "mts_sdk/army_view.h"
 #include "mts_sdk/colony_view.h"
 #include "mts_sdk/species_view.h"
 #include "win64_v462_9281/layouts.g.h"
@@ -1546,6 +1547,23 @@ uint64_t read_metric(const char* key) {
 
 } // namespace mock_p3f
 
+void test_phase3i_army_handle() {
+    using Layout = mts::sdk::gen::win64_v462_9281::CArmyLayout;
+    using View = mts::sdk::ArmyConstView<Layout>;
+    static_assert(Layout::kHandleOffset.bytes() == 0x10u && Layout::kHandleSize == 4u);
+    static_assert(Layout::kHandleCanRead && !Layout::kHandleCanWrite);
+    static_assert(std::is_same_v<decltype(View{}.handle()), mts::sdk::PdxRef<mts::sdk::CArmy>>);
+    static_assert(View::from_raw(nullptr).is_null());
+
+    alignas(8) uint8_t army[0x18];
+    std::memset(army, 0xCC, sizeof(army));
+    const auto view = View::from_raw(army);
+    for (uint32_t tag : {0u, 0x01000001u, 0x81000001u, 0xFFFFFFFFu}) {
+        std::memcpy(army + 0x10u, &tag, sizeof(tag));
+        check(view.handle().raw() == tag, "3I.2 CArmy preserves the full self handle without normalization");
+    }
+}
+
 void test_phase3f_colony_and_species_views() {
     using namespace mts::s7m;
     using ColLayout = ::mts::sdk::gen::win64_v462_9281::CColonyLayout;
@@ -1683,8 +1701,10 @@ void test_phase3f_colony_and_species_views() {
 
     std::vector<std::vector<uint8_t>> armies(2, std::vector<uint8_t>(0x200u, 0));
     std::vector<PoolSlot> army_slots(4, {0, nullptr});
-    uint32_t army_handles[2] = { 0x03000001u, 0x03000002u };
+    uint32_t army_handles[2] = { 0x83000001u, 0x03000002u };
     for (size_t i = 0; i < 2u; ++i) {
+        std::memcpy(armies[i].data() + 0x0cu, &kPoison0C, sizeof(kPoison0C));
+        std::memcpy(armies[i].data() + 0x14u, &kPoison14, sizeof(kPoison14));
         *reinterpret_cast<uint32_t*>(armies[i].data() + 0x10u)  = army_handles[i];
         *reinterpret_cast<void**>(armies[i].data() + 0x138u)    = at_shared.data();
         *reinterpret_cast<int64_t*>(armies[i].data() + 0x140u)  = 125000LL;
@@ -1795,8 +1815,8 @@ void test_phase3f_colony_and_species_views() {
     const bool dedup_hit = (ds == 1 && df == 0 && dpg == 4 && dsp == 3 && dorig == 0);
 
     // Phase 3I.1: each missing entity breaks this exact two-army match.
-    // Exercise the production wrappers through the detour, including CArmy's
-    // still-independent raw handle read. Only the original tags may match.
+    // Exercise all four production wrappers through the detour. The first
+    // CArmy tag has generation 0x83 and must reject generation 0x03.
     auto check_pool = [&](uint32_t pool_rva, std::vector<uint8_t>& pool, std::vector<PoolSlot>& slots,
                           uint32_t idx, size_t handle_off, const char* label) {
         auto fallback = [&]() {
@@ -1917,6 +1937,7 @@ int main() {
     test_s7m4a_ordinal_bitset();
     test_module_lifecycle_and_json();
     test_live_detours_and_shadow_verifier();
+    test_phase3i_army_handle();
     test_phase3f_colony_and_species_views();
 
     std::printf("Summary: %d passed, %d failed\n", g_pass, g_fail);

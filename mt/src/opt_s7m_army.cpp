@@ -15,6 +15,7 @@
 #include <limits>
 #include <vector>
 
+#include "mts_sdk/army_view.h"
 #include "mts_sdk/colony_view.h"
 #include "mts_sdk/country_view.h"
 #include "mts_sdk/pop_group_view.h"
@@ -29,6 +30,7 @@ namespace {
 using V462PoolLayout = sdk::PdxRefDatabaseLayout<
     sdk::gen::win64_v462_9281::CPdxRefDatabaseHeaderLayout,
     sdk::gen::win64_v462_9281::CPdxRefDatabaseSlotLayout>;
+using V462ArmyConstView     = sdk::ArmyConstView<sdk::gen::win64_v462_9281::CArmyLayout>;
 using V462CountryConstView  = sdk::CountryConstView<sdk::gen::win64_v462_9281::CCountryLayout>;
 using V462PopGroupConstView = sdk::PopGroupConstView<sdk::gen::win64_v462_9281::CPopGroupLayout>;
 using V462ColonyConstView  = ::mts::sdk::ColonyConstView<::mts::sdk::gen::win64_v462_9281::CColonyLayout>;
@@ -208,21 +210,11 @@ inline void* resolve_species_handle(uint32_t handle) noexcept {
     return ent && V462SpeciesConstView::from_raw(ent).handle().raw() == handle ? ent : null_ent;
 }
 
-// Only CArmy still uses the legacy resolver. Its self-handle layout has not
-// been verified independently of the caller.
-inline void* resolve_entity_pool_handle(
-    uintptr_t pool_gbl_rva, uintptr_t null_gbl_rva, uint32_t handle, size_t handle_off) noexcept
-{
-    void* const null_ent = *reinterpret_cast<void* const*>(g_exe_base + null_gbl_rva);
-    const auto* pool = *reinterpret_cast<const uint8_t* const*>(g_exe_base + pool_gbl_rva);
-    void* const ent = resolve_entity_pool_slot(pool, handle);
-    if (!ent) return null_ent;
-    const uint32_t ent_handle = *reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(ent) + handle_off);
-    return ent_handle == handle ? ent : null_ent;
-}
-
 inline void* resolve_army_handle(uint32_t handle) noexcept {
-    return resolve_entity_pool_handle(army_rva::kGblArmyPool, army_rva::kGblNullArmy, handle, 0x10u);
+    void* const null_ent = *reinterpret_cast<void* const*>(g_exe_base + army_rva::kGblNullArmy);
+    const auto* pool = *reinterpret_cast<const uint8_t* const*>(g_exe_base + army_rva::kGblArmyPool);
+    void* const ent = resolve_entity_pool_slot(pool, handle);
+    return ent && V462ArmyConstView::from_raw(ent).handle().raw() == handle ? ent : null_ent;
 }
 
 inline void* resolve_colony_owner_country(const uint8_t* colony) noexcept {

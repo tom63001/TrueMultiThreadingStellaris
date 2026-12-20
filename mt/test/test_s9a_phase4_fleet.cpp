@@ -2221,6 +2221,10 @@ void run_test_sdk_ship_fleet_handle_views() {
         mts::s9::S9aCombatTargetRef r_skip10{}, r_hit10{};
         world->fn_pick_target(nullptr, &r_skip10, s_atk0.raw, &slice);
         const auto b1 = mts::s9::get_s9a_phase4_fleet_stats();
+        // Sticky selection returns the target's complete ship reference, not
+        // the attacker's ID or the neighbouring targetable interface fields.
+        check_cond(r_skip10.type == 0 && r_skip10.handle == 0xA5000031u,
+                   "3I.2: sticky target keeps the selected ship's type and high generation byte");
 
         subtick = 2u;
         std::memcpy(world->game_state + 0x08u, &subtick, sizeof(uint32_t));

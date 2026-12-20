@@ -1056,7 +1056,8 @@ void test_l2_layout_and_pe_signatures() {
 // Test 2: 10,000-Ship Synthetic Battle Bit-Exactness, Multi-Thread & Serial Safety
 // ============================================================================
 
-void configure_harness_from_env(uint64_t verify_lim = 0u) {
+void configure_harness_from_env(uint64_t verify_lim = 0u,
+                                decltype(&mock_check_focus_range) check_range = &mock_check_focus_range) {
     mts::s9::S9bTestHarnessConfig cfg{};
     cfg.game_state             = g_env->game_state;
     cfg.ship_pool              = reinterpret_cast<const uint8_t*>(&g_env->ship_pool);
@@ -1079,7 +1080,7 @@ void configure_harness_from_env(uint64_t verify_lim = 0u) {
     cfg.verify_limit           = verify_lim;
 
     cfg.fn_calc_range_sq       = &mock_calc_range_sq;
-    cfg.fn_check_focus_range   = &mock_check_focus_range;
+    cfg.fn_check_focus_range   = check_range;
     cfg.fn_resolve_target_obj  = &mock_resolve_target_obj;
     cfg.fn_get_wpn_cur_target  = &mock_get_wpn_cur_target;
     cfg.fn_ship_get_fleet      = &mock_ship_get_fleet;
@@ -2027,7 +2028,121 @@ void test_phase3i_pool_resolution() {
     };
     exercise(mts::s9::s9b_test_resolve_ship, 0x18u);
     exercise(mts::s9::s9b_test_resolve_fleet, 0x30u);
-    exercise(mts::s9::s9b_test_resolve_projectile, 0x08u);
+    exercise(mts::s9::s9b_test_resolve_missile, 0x08u);
+    exercise(mts::s9::s9b_test_resolve_strike_craft, 0x08u);
+}
+
+void test_phase3i2_point_defense_sources() {
+    std::printf("[3I.2] Point defense pool identity, output fields and serial/cache parity\n");
+    GlobalMockEnv env{};
+    g_env = &env;
+    MockFleet home{}, enemy{};
+    constexpr uint32_t enemy_h = 0xB1000000u;
+    constexpr uint32_t missile_h = 0xC1000000u;
+    constexpr uint32_t craft_h = 0xD1000000u;
+    home.engaged_entries.resize(16);
+    std::memcpy(home.engaged_entries.data() + 8, &enemy_h, 4);
+    home.sync_arrays();
+    std::memcpy(enemy.raw + 0x30, &enemy_h, 4);
+    enemy.missiles = {missile_h};
+    enemy.strikecraft = {craft_h};
+    enemy.sync_arrays();
+    MockProjectile missile{}, craft{};
+    MockPoolSlot fleet_slot{0, enemy.raw}, missile_slot{0, missile.raw}, craft_slot{0, craft.raw};
+    env.fleet_pool = {{}, &fleet_slot, 1};
+    env.missile_pool = {{}, &missile_slot, 1};
+    env.scraft_pool = {{}, &craft_slot, 1};
+    init_mock_proj(env.null_missile, 0xFFFFFFFFu, 3);
+    init_mock_proj(env.null_scraft, 0xFFFFFFFFu, 3);
+    env.null_missile.alive = env.null_scraft.alive = false;
+    configure_harness_from_env();
+    MockWeaponTemplate tmpl{};
+    tmpl.pd_types = {1, 2};
+    tmpl.sync_arrays();
+    MockCoord40 origin{};
+    uint32_t epoch = 800;
+    auto expect_target = [&](int32_t type, uint32_t handle, const char* msg) {
+        ++epoch;
+        std::memcpy(env.game_state + 8, &epoch, 4);
+        // Serial, new cache, then same-epoch cache hit.
+        for (uint8_t par : {uint8_t{0}, uint8_t{1}, uint8_t{1}}) {
+            env.in_parallel = par;
+            mts::s9::S9bCombatTarget out{};
+            mts::s9::s9b_detour_select_pd_target(&out, home.raw, &origin, tmpl.raw + 0x12c0);
+            CHECK_TRUE(out.type == type && out.handle == handle, msg);
+        }
+    };
+    // Same slot in each pool. Deliberately make the reported type disagree
+    // with the pool and poison the alternative type-0 handle.
+    init_mock_proj(missile, missile_h, 2, 0xABCDEF01u);
+    init_mock_proj(craft, craft_h, 1, 0xABCDEF02u);
+    expect_target(2, missile_h, "equal distance preserves missile-first tie and its own handle");
+    enemy.missiles[0] ^= 0x01000000u;
+    expect_target(1, craft_h, "stale missile uses dead sentinel, craft retains its own handle");
+    init_mock_proj(craft, craft_h, 0, 0xABCDEF02u);
+    expect_target(0, 0xABCDEF02u, "type zero uses alternate handle at +0x10");
+    init_mock_proj(craft, craft_h, 7);
+    expect_target(7, 0xFFFFFFFFu, "unknown target type retains invalid handle");
+    craft_slot.ptr = nullptr;
+    expect_target(3, 0xFFFFFFFFu, "empty craft slot and stale missile have no target");
+    mts::s9::s9b_reset_test_harness();
+    g_env = nullptr;
+}
+
+void test_phase3i2_focus_handle_after_range_check() {
+    std::printf("[3I.2] Focus selection reads the live target after the range callback\n");
+    GlobalMockEnv env{};
+    g_env = &env;
+    constexpr uint32_t before = 0xA1000000u, after = 0xF1000000u;
+    constexpr uint32_t missile_h = 0xB1000000u, craft_h = 0xC1000000u;
+    MockShip attacker{}, focus{};
+    init_mock_ship(attacker, 0x81000001u, &env.null_size_def, &env.null_fleet);
+    init_mock_ship(env.null_ship, 0xFFFFFFFFu, &env.null_size_def, &env.null_fleet);
+    env.null_ship.tgt_valid = false;
+    *reinterpret_cast<uint32_t*>(env.null_fleet.raw + 0x1268) = 1u << 10;
+    *reinterpret_cast<int32_t*>(attacker.raw + 0xF00) = 0;
+    *reinterpret_cast<uint32_t*>(attacker.raw + 0xF04) = before;
+    MockProjectile missile{}, craft{};
+    init_mock_proj(missile, missile_h, 1);
+    init_mock_proj(craft, craft_h, 2);
+    init_mock_proj(env.null_missile, 0xFFFFFFFFu, 3);
+    init_mock_proj(env.null_scraft, 0xFFFFFFFFu, 3);
+    env.null_missile.valid = env.null_scraft.valid = false;
+    MockPoolSlot ship_slot{0, focus.raw}, missile_slot{0, missile.raw}, craft_slot{0, craft.raw};
+    env.ship_pool = {{}, &ship_slot, 1};
+    env.missile_pool = {{}, &missile_slot, 1};
+    env.scraft_pool = {{}, &craft_slot, 1};
+    MockWeaponTemplate tmpl{};
+    *reinterpret_cast<uint32_t*>(tmpl.raw + 0x88) = 4;
+    MockWeapon weapon{};
+    init_mock_weapon(weapon, &tmpl, 0x81000001u);
+    MockWeaponUpdateCtx ctx{};
+    ctx.attacker_ship = attacker.raw;
+    ctx.attacker_fleet = env.null_fleet.raw;
+
+    // The initial lookup must see a ship. Change both fields during the
+    // callback, then supply no candidate list so later ship reads cannot help.
+    static int32_t reported_type;
+    configure_harness_from_env(0, [](const void*, const void*, const void*) -> uint8_t {
+        auto* target = static_cast<uint8_t*>(g_env->ship_pool.slots[0].ptr);
+        *reinterpret_cast<uint32_t*>(target + 0x18) = after;
+        *reinterpret_cast<int32_t*>(target + 0x28) = reported_type;
+        return 1;
+    });
+    for (int32_t type : {0, 1, 2}) {
+        reported_type = type;
+        init_mock_ship(focus, before, &env.null_size_def, &env.null_fleet);
+        *reinterpret_cast<uint32_t*>(focus.raw + 0x10) = type == 1 ? missile_h : craft_h;
+        *reinterpret_cast<uint32_t*>(focus.raw + 0x14) = 0xDEAD0000u;
+        *reinterpret_cast<uint32_t*>(focus.raw + 0x1C) = 0xBEEF0000u;
+        mts::s9::S9bCombatTarget out{};
+        mts::s9::s9b_detour_select_weapon_target(nullptr, &out, weapon.raw, &ctx, nullptr);
+        const uint32_t expected = type == 0 ? after : (type == 1 ? missile_h : craft_h);
+        CHECK_TRUE(out.type == type && out.handle == expected,
+                   "focus rereads +0x18 for ships and keeps +0x10 for both projectile branches");
+    }
+    mts::s9::s9b_reset_test_harness();
+    g_env = nullptr;
 }
 
 } // namespace
@@ -2045,6 +2160,8 @@ int main() {
     std::fflush(stdout);
     test_phase3g_ship_const_view_handle();
     test_phase3i_pool_resolution();
+    test_phase3i2_point_defense_sources();
+    test_phase3i2_focus_handle_after_range_check();
     std::fflush(stdout);
 
     std::printf("=== Summary: %d passed, %d failed ===\n", g_tests_passed, g_tests_failed);

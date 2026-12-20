@@ -12,8 +12,10 @@
 #include <xmmintrin.h>
 
 #include "mts_sdk/fleet_view.h"
+#include "mts_sdk/missile_view.h"
 #include "mts_sdk/ref_database_view.h"
 #include "mts_sdk/ship_view.h"
+#include "mts_sdk/strike_craft_view.h"
 #include "win64_v462_9281/layouts.g.h"
 
 namespace mts::s9 {
@@ -22,6 +24,8 @@ namespace {
 
 using V462ShipConstView = ::mts::sdk::ShipConstView<::mts::sdk::gen::win64_v462_9281::CShipLayout>;
 using V462FleetConstView = ::mts::sdk::FleetConstView<::mts::sdk::gen::win64_v462_9281::CFleetLayout>;
+using V462MissileConstView = ::mts::sdk::MissileConstView<::mts::sdk::gen::win64_v462_9281::CMissileLayout>;
+using V462StrikeCraftConstView = ::mts::sdk::StrikeCraftConstView<::mts::sdk::gen::win64_v462_9281::CStrikeCraftLayout>;
 using V462RefDbLayout = ::mts::sdk::PdxRefDatabaseLayout<
     ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseHeaderLayout,
     ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseSlotLayout>;
@@ -742,22 +746,18 @@ inline const uint8_t* resolve_fleet_fast(
     return fleet && V462FleetConstView::from_raw(fleet).handle().raw() == fleet_handle ? fleet : null_fleet;
 }
 
-// Keep the original resolver for projectiles pending separate layout evidence
-// for CMissile and CStrikeCraft. Ship and fleet use their typed views above.
-template <size_t kHandleOff>
-inline const uint8_t* resolve_pool_entity(
-    const uint8_t* pool, const uint8_t* null_entity, uint32_t handle) noexcept
+inline const uint8_t* resolve_missile_fast(
+    const uint8_t* pool, const uint8_t* null_missile, uint32_t handle) noexcept
 {
-    const auto* ent = resolve_pool_entity(pool, handle);
-    return ent && *reinterpret_cast<const uint32_t*>(ent + kHandleOff) == handle ? ent : null_entity;
+    const auto* missile = resolve_pool_entity(pool, handle);
+    return missile && V462MissileConstView::from_raw(missile).handle().raw() == handle ? missile : null_missile;
 }
 
-inline const uint8_t* resolve_proj_fast(
-    const uint8_t* proj_pool,
-    const uint8_t* null_proj,
-    uint32_t       proj_handle) noexcept
+inline const uint8_t* resolve_strike_craft_fast(
+    const uint8_t* pool, const uint8_t* null_craft, uint32_t handle) noexcept
 {
-    return resolve_pool_entity<s9b_rva::kProjHandleOff>(proj_pool, null_proj, proj_handle);
+    const auto* craft = resolve_pool_entity(pool, handle);
+    return craft && V462StrikeCraftConstView::from_raw(craft).handle().raw() == handle ? craft : null_craft;
 }
 
 // ============================================================================
@@ -1116,6 +1116,7 @@ S9bTargetListHotSlice* get_or_build_hot_slice(
 
 inline void extract_proj_target_fields(
     const uint8_t* proj_entity,
+    bool           from_missile_pool,
     int32_t*       out_type,
     uint32_t*      out_handle) noexcept
 {
@@ -1132,7 +1133,10 @@ inline void extract_proj_target_fields(
     if (ecx == 0) {
         *out_handle = *reinterpret_cast<const uint32_t*>(rdx - 0x08u);
     } else if (ecx == 1 || ecx == 2) {
-        *out_handle = *reinterpret_cast<const uint32_t*>(rdx - 0x10u);
+        // The target type selects the output field. The pool identifies its owner.
+        *out_handle = from_missile_pool
+            ? V462MissileConstView::from_raw(proj_entity).handle().raw()
+            : V462StrikeCraftConstView::from_raw(proj_entity).handle().raw();
     } else {
         *out_handle = 0xFFFFFFFFu;
     }
@@ -1155,10 +1159,10 @@ bool array_contains_i32(const uint8_t* pdx_arr, int32_t needle) noexcept {
     return false;
 }
 
+template <bool is_missile>
 bool ensure_pd_fleet_kind_built(
     S9bPdFleetHotCache& pd,
-    const uint8_t*      fleet,
-    bool                is_missile) noexcept
+    const uint8_t*      fleet) noexcept
 {
     bool&           built_flag = is_missile ? pd.missiles_built : pd.scraft_built;
     uint32_t&       out_cnt    = is_missile ? pd.missile_count  : pd.scraft_count;
@@ -1187,7 +1191,9 @@ bool ensure_pd_fleet_kind_built(
             if (p_cnt <= 0) continue;
             const uint32_t* const p_handles = *reinterpret_cast<const uint32_t* const*>(ef + data_off);
             for (int32_t j = 0; j < p_cnt; ++j) {
-                const uint8_t* const proj = resolve_proj_fast(proj_pool, null_proj, p_handles[j]);
+                const uint8_t* const proj = is_missile
+                    ? resolve_missile_fast(proj_pool, null_proj, p_handles[j])
+                    : resolve_strike_craft_fast(proj_pool, null_proj, p_handles[j]);
                 const uint8_t* const tgt_sub = proj + s9b_rva::kProjTargetableOff;
                 if (!call_vfn_bool(tgt_sub, 0x70u)) {
                     continue;
@@ -1199,7 +1205,7 @@ bool ensure_pd_fleet_kind_built(
                 S9bPdHotEntry& e = out_buf[out_cnt++];
                 e.pos_x = *reinterpret_cast<const int64_t*>(coord + 0x08u);
                 e.pos_y = *reinterpret_cast<const int64_t*>(coord + 0x10u);
-                extract_proj_target_fields(proj, &e.out_type, &e.out_handle);
+                extract_proj_target_fields(proj, is_missile, &e.out_type, &e.out_handle);
             }
         }
     }
@@ -1243,10 +1249,10 @@ S9bCombatTarget eval_select_pd_fast(
         }
 
         bool cache_ok = true;
-        if (allow_missile && !ensure_pd_fleet_kind_built(pd, fleet, true)) {
+        if (allow_missile && !ensure_pd_fleet_kind_built<true>(pd, fleet)) {
             cache_ok = false;
         }
-        if (cache_ok && allow_scraft && !ensure_pd_fleet_kind_built(pd, fleet, false)) {
+        if (cache_ok && allow_scraft && !ensure_pd_fleet_kind_built<false>(pd, fleet)) {
             cache_ok = false;
         }
 
@@ -1299,7 +1305,8 @@ S9bCombatTarget eval_select_pd_fast(
     int64_t        best_dist   = 0;
     const uint8_t* winner_proj = nullptr;
 
-    auto scan_kind = [&](bool is_missile, int32_t kind_tag) noexcept {
+    auto scan_kind = [&](bool is_missile) noexcept {
+        const int32_t kind_tag = is_missile ? 1 : 2;
         const uint8_t* const proj_pool = is_missile ? read_missile_pool()  : read_strikecraft_pool();
         const uint8_t* const null_proj = is_missile ? read_null_missile()  : read_null_strikecraft();
         const size_t data_off = is_missile ? s9b_rva::kFleetMissilesDataOff : s9b_rva::kFleetStrikeCraftDataOff;
@@ -1313,7 +1320,9 @@ S9bCombatTarget eval_select_pd_fast(
             if (p_cnt <= 0) continue;
             const uint32_t* const p_handles = *reinterpret_cast<const uint32_t* const*>(ef + data_off);
             for (int32_t j = 0; j < p_cnt; ++j) {
-                const uint8_t* const proj    = resolve_proj_fast(proj_pool, null_proj, p_handles[j]);
+                const uint8_t* const proj = is_missile
+                    ? resolve_missile_fast(proj_pool, null_proj, p_handles[j])
+                    : resolve_strike_craft_fast(proj_pool, null_proj, p_handles[j]);
                 const uint8_t* const tgt_sub = proj + s9b_rva::kProjTargetableOff;
                 if (!call_vfn_bool(tgt_sub, 0x70u)) {
                     continue;
@@ -1333,11 +1342,11 @@ S9bCombatTarget eval_select_pd_fast(
         }
     };
 
-    if (allow_missile) scan_kind(true, 1);
-    if (allow_scraft)  scan_kind(false, 2);
+    if (allow_missile) scan_kind(true);
+    if (allow_scraft)  scan_kind(false);
 
     if (winner_kind == 1 || winner_kind == 2) {
-        extract_proj_target_fields(winner_proj, &res.type, &res.handle);
+        extract_proj_target_fields(winner_proj, winner_kind == 1, &res.type, &res.handle);
     }
     return res;
 }
@@ -1446,7 +1455,7 @@ S9bCombatTarget eval_select_weapon_target_fast(
                             const int32_t  esi = *reinterpret_cast<const int32_t*>(f_tgt_sub + 0x08u);
                             uint32_t       ebx = 0xFFFFFFFFu;
                             if (esi == 0) {
-                                ebx = *reinterpret_cast<const uint32_t*>(f_tgt_sub - 0x08u);
+                                ebx = V462ShipConstView::from_raw(focus_ship).handle().raw();
                             } else if (esi == 1 || esi == 2) {
                                 ebx = *reinterpret_cast<const uint32_t*>(f_tgt_sub - 0x10u);
                             }
@@ -1456,10 +1465,10 @@ S9bCombatTarget eval_select_weapon_target_fast(
                                 const uint8_t* const s = resolve_ship_fast(read_ship_pool(), read_null_ship(), ebx);
                                 verify_rcx = s ? (s + s9b_rva::kShipTargetableOff) : nullptr;
                             } else if (esi == 1) {
-                                const uint8_t* const m = resolve_proj_fast(read_missile_pool(), read_null_missile(), ebx);
+                                const uint8_t* const m = resolve_missile_fast(read_missile_pool(), read_null_missile(), ebx);
                                 verify_rcx = m ? (m + s9b_rva::kProjTargetableOff) : nullptr;
                             } else if (esi == 2) {
-                                const uint8_t* const sc = resolve_proj_fast(read_strikecraft_pool(), read_null_strikecraft(), ebx);
+                                const uint8_t* const sc = resolve_strike_craft_fast(read_strikecraft_pool(), read_null_strikecraft(), ebx);
                                 verify_rcx = sc ? (sc + s9b_rva::kProjTargetableOff) : nullptr;
                             } else {
                                 verify_rcx = read_null_target_obj();
@@ -2684,8 +2693,12 @@ const uint8_t* s9b_test_resolve_fleet(const uint8_t* pool, const uint8_t* sentin
     return resolve_fleet_fast(pool, sentinel, h);
 }
 
-const uint8_t* s9b_test_resolve_projectile(const uint8_t* pool, const uint8_t* sentinel, uint32_t h) noexcept {
-    return resolve_proj_fast(pool, sentinel, h);
+const uint8_t* s9b_test_resolve_missile(const uint8_t* pool, const uint8_t* sentinel, uint32_t h) noexcept {
+    return resolve_missile_fast(pool, sentinel, h);
+}
+
+const uint8_t* s9b_test_resolve_strike_craft(const uint8_t* pool, const uint8_t* sentinel, uint32_t h) noexcept {
+    return resolve_strike_craft_fast(pool, sentinel, h);
 }
 
 } // namespace mts::s9
