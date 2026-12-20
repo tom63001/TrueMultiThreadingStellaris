@@ -32,7 +32,6 @@ constexpr uint32_t kTaskSlabAlloc          = 0x01d2e680u; // TaskSlab::Alloc(thi
 constexpr uint32_t kTaskSlabFree           = 0x01d2e7a0u; // TaskSlab::Free(this, ptr)
 
 // 3. MTS_OPT_AFFINITY & MTS_SMT_THREADS (AMD 3D V-Cache topology + SMT unlock)
-constexpr uint32_t kGetCpuCount            = 0x01d0a500u; // PdxGetCpuCount()
 constexpr uint32_t kPdxTaskSpawn           = 0x01d02ad0u; // pdx_task_spawn(int threads)
 constexpr uint32_t kAddWorkers             = 0x01d04cf0u; // CPdxTaskPool::AddWorkers(pool, count, prio)
 constexpr uint32_t kWorkerTrampoline       = 0x01d043c0u; // CPdxTaskWorker::ThreadEntry(worker)

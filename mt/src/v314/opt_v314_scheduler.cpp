@@ -1,4 +1,5 @@
 #include "opt_v314_scheduler.h"
+#include <mts_sdk/win64_v314_b9c5/scheduler.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -111,7 +112,7 @@ constexpr SchedHookVerifyEntry kVerifyTable[] = {
     { "WorkerLoop",           sched_rva::kWorkerLoop,           kSigWorkerLoop,           sizeof(kSigWorkerLoop),           false },
     { "AllocCTask",           sched_rva::kAllocCTask,           kSigAllocCTask,           sizeof(kSigAllocCTask),           false },
     { "ReleaseCTask",         sched_rva::kReleaseCTask,         kSigReleaseCTask,         sizeof(kSigReleaseCTask),         false },
-    { "GetCpuCount",          sched_rva::kGetCpuCount,          kSigGetCpuCount,          sizeof(kSigGetCpuCount),          false },
+    { "GetCpuCount",          mts::sdk::win64_v314_b9c5::scheduler::kGetCpuCount,          kSigGetCpuCount,          sizeof(kSigGetCpuCount),          false },
     { "PdxTaskInit",          sched_rva::kPdxTaskInit,          kSigPdxTaskInit,          sizeof(kSigPdxTaskInit),          false },
     { "AddWorkers",           sched_rva::kAddWorkers,           kSigAddWorkers,           sizeof(kSigAddWorkers),           false },
     { "WorkerTrampoline",     sched_rva::kWorkerTrampoline,     kSigWorkerTrampoline,     sizeof(kSigWorkerTrampoline),     false },
@@ -774,7 +775,6 @@ using TryStealTaskFn         = uint8_t(__fastcall*)(void*, void*);
 using WorkerLoopFn           = void(__fastcall*)(void*);
 using AllocCTaskFn           = void*(__fastcall*)(const void*);
 using ReleaseCTaskFn         = void(__fastcall*)(void**);
-using GetCpuCountFn          = uint32_t(__fastcall*)();
 using PdxTaskInitFn          = uint8_t(__fastcall*)();
 using AddWorkersFn           = int32_t(__fastcall*)(void*, int32_t);
 using WorkerTrampolineFn     = uint32_t(__fastcall*)(void*);
@@ -884,7 +884,7 @@ struct SchedulerStateV314 {
     WorkerLoopFn           orig_worker_loop       = nullptr;
     AllocCTaskFn           orig_alloc_ctask       = nullptr;
     ReleaseCTaskFn         orig_release_ctask     = nullptr;
-    GetCpuCountFn          orig_get_cpu_count     = nullptr;
+    mts::sdk::win64_v314_b9c5::scheduler::GetCpuCountFn orig_get_cpu_count     = nullptr;
     PdxTaskInitFn          orig_pdx_task_init     = nullptr;
     AddWorkersFn           orig_add_workers       = nullptr;
     WorkerTrampolineFn     orig_worker_trampoline = nullptr;
@@ -1970,7 +1970,7 @@ OptModuleResult init_opt_scheduler(const MtContext& ctx) {
     if (g_sched.smt_threads > 0 || g_sched.affinity_on) {
         if (g_sched.smt_threads > 0) {
             install_sched_detour(
-                "Sched314_GetCpuCount", sched_rva::kGetCpuCount,
+                "Sched314_GetCpuCount", mts::sdk::win64_v314_b9c5::scheduler::kGetCpuCount,
                 &hk_GetCpuCount, &g_sched.orig_get_cpu_count,
                 kSigGetCpuCount, sizeof(kSigGetCpuCount));
         }
@@ -2261,7 +2261,9 @@ bool run_v314_scheduler_topology_policy_selftest() noexcept {
     auto mock_tramp = [](void*) -> uint32_t { return 0u; };
     auto mock_add   = [](void*, int32_t cnt) -> int32_t { return cnt; };
     auto mock_prio  = [](int32_t) -> int32_t { return 0; };
-    auto mock_cpus  = []() -> uint32_t { return 99u; };
+    static uint32_t s_cpu_calls;
+    s_cpu_calls = 0;
+    auto mock_cpus  = []() -> uint32_t { return ++s_cpu_calls == 1 ? 0xFEDCBA98u : 0u; };
 
     static_assert(sched_rva::kLongTaskPool > sched_rva::kShortTaskPool &&
                   (sched_rva::kLongTaskPool - sched_rva::kShortTaskPool) == 0x300u,
@@ -2408,6 +2410,13 @@ bool run_v314_scheduler_topology_policy_selftest() noexcept {
             ok = false;
         }
     }
+
+    // Positive overrides must bypass the original. Only clear the plan value
+    // here so a read from the cached installation setting fails this test.
+    if (s_cpu_calls != 0) ok = false;
+    g_sched.plan.effective_cpu_count = 0;
+    if (hk_GetCpuCount() != 0xFEDCBA98u || s_cpu_calls != 1) ok = false;
+    if (hk_GetCpuCount() != 0u || s_cpu_calls != 2) ok = false;
 
     SetThreadPriority(GetCurrentThread(), saved_prio);
     g_sched = SchedulerStateV314{};

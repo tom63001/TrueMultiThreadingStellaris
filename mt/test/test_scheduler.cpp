@@ -6,17 +6,22 @@ namespace mts {
 bool run_scheduler_topology_policy_selftest();
 }
 
+#include <mts_sdk/win64_v462_9281/scheduler.h>
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <thread>
+#include <type_traits>
 #include <utility>
 #include <vector>
 #include <windows.h>
 
 namespace {
+
+static_assert(std::is_same_v<mts::sdk::win64_v462_9281::scheduler::GetCpuCountFn,
+                             uint32_t(__fastcall*)()>);
 
 int g_pass = 0;
 int g_fail = 0;

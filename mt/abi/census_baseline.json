@@ -15281,7 +15281,7 @@
         "inline_memory_reads": 0,
         "inline_memory_writes": 0,
         "named_offset_defs": 2,
-        "named_rva_defs": 25,
+        "named_rva_defs": 24,
         "sdk_typed_unit_defs": 0,
         "total_raw_offset_sites": 2
       },
@@ -16845,7 +16845,7 @@
         "inline_memory_reads": 0,
         "inline_memory_writes": 0,
         "named_offset_defs": 21,
-        "named_rva_defs": 39,
+        "named_rva_defs": 38,
         "sdk_typed_unit_defs": 0,
         "total_raw_offset_sites": 21
       },
@@ -16944,7 +16944,7 @@
         "inline_memory_reads": 865,
         "inline_memory_writes": 149,
         "named_offset_defs": 339,
-        "named_rva_defs": 321,
+        "named_rva_defs": 320,
         "sdk_typed_unit_defs": 0,
         "total_raw_offset_sites": 1353
       },
@@ -16954,7 +16954,7 @@
         "inline_memory_reads": 3016,
         "inline_memory_writes": 442,
         "named_offset_defs": 839,
-        "named_rva_defs": 979,
+        "named_rva_defs": 978,
         "sdk_typed_unit_defs": 1,
         "total_raw_offset_sites": 4297
       }
@@ -16966,7 +16966,7 @@
       "inline_memory_reads": 4470,
       "inline_memory_writes": 664,
       "named_offset_defs": 1433,
-      "named_rva_defs": 1518,
+      "named_rva_defs": 1516,
       "sdk_typed_unit_defs": 1,
       "total_raw_offset_sites": 6567
     },

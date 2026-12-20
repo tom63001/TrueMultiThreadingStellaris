@@ -2,16 +2,21 @@
 #include "../src/mt_module.h"
 #include "../src/v314/opt_v314_scheduler.h"
 
+#include <mts_sdk/win64_v314_b9c5/scheduler.h>
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <thread>
+#include <type_traits>
 #include <vector>
 #include <windows.h>
 
 namespace {
+
+static_assert(std::is_same_v<mts::sdk::win64_v314_b9c5::scheduler::GetCpuCountFn,
+                             uint32_t(__fastcall*)()>);
 
 int g_pass = 0;
 int g_fail = 0;

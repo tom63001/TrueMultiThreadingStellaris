@@ -1,5 +1,6 @@
 #include "opt_scheduler.h"
 #include "version_info.h"
+#include <mts_sdk/win64_v462_9281/scheduler.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -99,7 +100,7 @@ constexpr SchedHookVerifyEntry kVerifyTable[] = {
     { "WaitGroupAppend",      sched_rva::kWaitGroupAppend,      kSigWaitGroupAppend,      sizeof(kSigWaitGroupAppend),      false },
     { "TaskSlabAlloc",        sched_rva::kTaskSlabAlloc,        kSigTaskSlabAlloc,        sizeof(kSigTaskSlabAlloc),        false },
     { "TaskSlabFree",         sched_rva::kTaskSlabFree,         kSigTaskSlabFree,         sizeof(kSigTaskSlabFree),         false },
-    { "GetCpuCount",          sched_rva::kGetCpuCount,          kSigGetCpuCount,          sizeof(kSigGetCpuCount),          false },
+    { "GetCpuCount",          mts::sdk::win64_v462_9281::scheduler::kGetCpuCount,          kSigGetCpuCount,          sizeof(kSigGetCpuCount),          false },
     { "PdxTaskSpawn",         sched_rva::kPdxTaskSpawn,         kSigPdxTaskSpawn,         sizeof(kSigPdxTaskSpawn),         false },
     { "AddWorkers",           sched_rva::kAddWorkers,           kSigAddWorkers,           sizeof(kSigAddWorkers),           false },
     { "WorkerTrampoline",     sched_rva::kWorkerTrampoline,     kSigWorkerTrampoline,     sizeof(kSigWorkerTrampoline),     false },
@@ -746,7 +747,6 @@ using WaitGroupMoveFn        = uintptr_t(__fastcall*)(void*, void*);
 using WaitGroupAppendFn      = uintptr_t(__fastcall*)(void*, int32_t);
 using TaskSlabAllocFn        = void*(__fastcall*)(void*, size_t, uint32_t);
 using TaskSlabFreeFn         = void(__fastcall*)(void*, void*);
-using GetCpuCountFn          = uint32_t(__fastcall*)();
 using PdxTaskSpawnFn         = uint8_t(__fastcall*)(int32_t);
 using AddWorkersFn           = int32_t(__fastcall*)(void*, int32_t, int32_t);
 using WorkerTrampolineFn     = uint32_t(__fastcall*)(void*);
@@ -839,7 +839,7 @@ struct SchedulerState {
     WaitGroupAppendFn      orig_waitgroup_append   = nullptr;
     TaskSlabAllocFn        orig_taskslab_alloc     = nullptr;
     TaskSlabFreeFn         orig_taskslab_free      = nullptr;
-    GetCpuCountFn          orig_get_cpu_count      = nullptr;
+    mts::sdk::win64_v462_9281::scheduler::GetCpuCountFn orig_get_cpu_count      = nullptr;
     PdxTaskSpawnFn         orig_pdx_task_spawn     = nullptr;
     AddWorkersFn           orig_add_workers        = nullptr;
     WorkerTrampolineFn     orig_worker_trampoline  = nullptr;
@@ -1490,7 +1490,7 @@ OptModuleResult init_opt_scheduler(const MtContext& ctx) {
     // ------------------------------------------------------------------------
     if (g_sched.smt_threads > 0 || g_sched.affinity_on) {
         if (g_sched.smt_threads > 0) {
-            install_sched_detour("Sched_GetCpuCount", sched_rva::kGetCpuCount, &hk_GetCpuCount, &g_sched.orig_get_cpu_count, kSigGetCpuCount, sizeof(kSigGetCpuCount));
+            install_sched_detour("Sched_GetCpuCount", mts::sdk::win64_v462_9281::scheduler::kGetCpuCount, &hk_GetCpuCount, &g_sched.orig_get_cpu_count, kSigGetCpuCount, sizeof(kSigGetCpuCount));
         }
         install_sched_detour("Sched_AddWorkers", sched_rva::kAddWorkers, &hk_AddWorkers, &g_sched.orig_add_workers, kSigAddWorkers, sizeof(kSigAddWorkers));
     }
@@ -1767,7 +1767,9 @@ bool run_scheduler_topology_policy_selftest() {
         ++s_orig_prio_calls;
         s_last_orig_prio = prio;
     };
-    auto mock_get_cpu = []() -> uint32_t { return 99u; };
+    static uint32_t s_cpu_calls;
+    s_cpu_calls = 0;
+    auto mock_get_cpu = []() -> uint32_t { return ++s_cpu_calls == 1 ? 0x81234567u : 0u; };
 
     auto eval_topo_policy = [&](const CpuTopologyInfo& topo,
                                 int32_t raw_smt,
@@ -2011,6 +2013,13 @@ bool run_scheduler_topology_policy_selftest() {
             ok = false;
         }
     }
+
+    // Positive overrides must bypass the original. Exercise the fallback directly
+    // since init only installs this detour when a positive override is active.
+    if (s_cpu_calls != 0) ok = false;
+    g_sched.smt_threads = 0;
+    if (hk_GetCpuCount() != 0x81234567u || s_cpu_calls != 1) ok = false;
+    if (hk_GetCpuCount() != 0u || s_cpu_calls != 2) ok = false;
 
     g_sched = SchedulerState{};
     return ok;

@@ -25,7 +25,6 @@ constexpr uint32_t kAllocCTask             = 0x01774c20u; // AllocCTask(const TP
 constexpr uint32_t kReleaseCTask           = 0x000a0540u; // CPdxIntrusivePtr<CTask>::Release(CTask** slot)
 
 // 3. MTS_OPT_AFFINITY & MTS_SMT_THREADS (AMD 3D V-Cache CCD0 topology + LongTaskPool demotion)
-constexpr uint32_t kGetCpuCount            = 0x01c54c80u; // _Thrd_hardware_concurrency()
 constexpr uint32_t kPdxTaskInit            = 0x01774480u; // PdxTaskInit() -> spawns Short & Long task pools
 constexpr uint32_t kAddWorkers             = 0x01773f50u; // CPdxTaskPool::AddWorkers(pool, count)
 constexpr uint32_t kWorkerTrampoline       = 0x01773240u; // CPdxTaskWorker::ThreadEntry(worker)
