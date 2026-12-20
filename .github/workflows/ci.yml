@@ -254,6 +254,13 @@ jobs:
           if ($LASTEXITCODE) { throw "SDK header regression tests failed" }
           python mt/tools/test_sdk_interface_ast.py --clang-extractor $extractorExe
           if ($LASTEXITCODE) { throw "SDK interface AST regression tests failed" }
+          python mt/tools/verify_sdk_interfaces.py `
+            --compile-commands (Join-Path $PWD "build\cmake\windows-release\compile_commands.json") `
+            --clang-extractor $extractorExe `
+            --out-dir $reportsOutDir
+          if ($LASTEXITCODE) { throw "SDK interface evidence mismatch" }
+          python mt/tools/test_sdk_interface_evidence.py --out-dir $reportsOutDir
+          if ($LASTEXITCODE) { throw "SDK evidence regression tests failed" }
           python -B mt/tools/test_phase4_ai_threads.py
           if ($LASTEXITCODE) { throw "AI thread state regression tests failed" }
           python -B mt/tools/test_compare_hist001.py
