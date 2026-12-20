@@ -4,6 +4,7 @@
 #include <cstring>
 #include <cwchar>
 #include <intrin.h>
+#include <string_view>
 #include <vector>
 #include <windows.h>
 
@@ -56,6 +57,52 @@ struct CoreRecord {
     uint16_t group = 0;
     uint64_t mask  = 0;
 };
+
+struct AmdCcdProfile {
+    std::string_view model;
+    uint32_t cores_per_ccd;
+    AmdCcdLayout layout;
+};
+
+constexpr AmdCcdProfile kAmdCcdProfiles[] = {
+    {"5800X3D",  8, AmdCcdLayout::SingleVCache},
+    {"7800X3D",  8, AmdCcdLayout::SingleVCache},
+    {"9800X3D",  8, AmdCcdLayout::SingleVCache},
+    {"5900X",    6, AmdCcdLayout::Symmetric},
+    {"5950X",    8, AmdCcdLayout::Symmetric},
+    {"7900X",    6, AmdCcdLayout::Symmetric},
+    {"7950X",    8, AmdCcdLayout::Symmetric},
+    {"9900X",    6, AmdCcdLayout::Symmetric},
+    {"9950X",    8, AmdCcdLayout::Symmetric},
+    {"7900X3D",  6, AmdCcdLayout::VCacheFirst},
+    {"7950X3D",  8, AmdCcdLayout::VCacheFirst},
+    {"9900X3D",  6, AmdCcdLayout::VCacheFirst},
+    {"9950X3D",  8, AmdCcdLayout::VCacheFirst},
+    {"9950X3D2", 8, AmdCcdLayout::DualVCache},
+};
+
+static const AmdCcdProfile* amd_ccd_profile(const CpuTopologyInfo& info) noexcept {
+    if (!info.is_amd_cpu || info.is_hybrid_pe) return nullptr;
+
+    // Compare complete CPUID brand tokens: 9950X, 9950X3D and 9950X3D2 overlap.
+    const char* brand = info.cpu_brand;
+    for (size_t i = 0; i < sizeof(info.cpu_brand) && brand[i];) {
+        if (brand[i] == ' ') {
+            ++i;
+            continue;
+        }
+        const size_t first = i;
+        while (i < sizeof(info.cpu_brand) && brand[i] && brand[i] != ' ') ++i;
+        const size_t len = i - first;
+        for (const auto& profile : kAmdCcdProfiles) {
+            if (len == profile.model.size() &&
+                _strnicmp(brand + first, profile.model.data(), len) == 0) {
+                return &profile;
+            }
+        }
+    }
+    return nullptr;
+}
 
 static bool brand_contains_x3d_ci(const char (&brand)[64]) noexcept {
     for (size_t i = 0; i + 2u < 64u && brand[i] != '\0'; ++i) {
@@ -673,10 +720,45 @@ SchedulerTopologyPlan compute_scheduler_topology_plan(
     return plan;
 }
 
+AmdCcdLayout apply_amd_ccd_profile(CpuTopologyInfo& info) noexcept {
+    const auto* profile = amd_ccd_profile(info);
+    if (!profile) return AmdCcdLayout::Unknown;
+
+    const auto layout = profile->layout;
+    const uint32_t count = layout == AmdCcdLayout::SingleVCache ? 1u : 2u;
+    const uint32_t cores = profile->cores_per_ccd;
+    if (info.l3_group_count != count || info.physical_cores != count * cores) {
+        return AmdCcdLayout::Unknown;
+    }
+    uint64_t all = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        const auto& g = info.l3_groups[i];
+        if (g.processor_group != 0 || g.physical_cores != cores ||
+            (g.logical_count != cores && g.logical_count != 2u * cores) ||
+            g.logical_count * count != info.logical_processors ||
+            popcount64(g.logical_mask) != g.logical_count || (all & g.logical_mask)) {
+            return AmdCcdLayout::Unknown;
+        }
+        all |= g.logical_mask;
+    }
+
+    // Desktop mapping assumption: CCD0 contains the lowest numbered LP.
+    // Windows cache enumeration order may differ. Keep the OS masks intact.
+    const uint64_t first_lp = all & (~all + 1ULL);
+    for (uint32_t i = 0; i < count; ++i) {
+        auto& g = info.l3_groups[i];
+        const bool large = layout == AmdCcdLayout::SingleVCache || layout == AmdCcdLayout::DualVCache ||
+                           (layout == AmdCcdLayout::VCacheFirst && (g.logical_mask & first_lp));
+        g.l3_size_bytes = (large ? 96ULL : 32ULL) * 1024ULL * 1024ULL;
+    }
+    recompute_ccd_masks_from_l3_groups(&info);
+    return layout;
+}
+
 uint64_t compute_vcache_probe_working_set_bytes(const CpuTopologyInfo& info) noexcept {
     if (!info.is_amd_cpu || info.is_hybrid_pe ||
         info.l3_group_count < 2u || info.l3_group_count > kMaxL3Groups ||
-        info.is_asymmetric_vcache)
+        info.is_asymmetric_vcache || amd_ccd_profile(info))
     {
         return 0ULL;
     }
@@ -723,7 +805,7 @@ bool reconcile_amd_dual_ccd_vcache_by_latency(
     if (!io_info || !per_group_min_ns ||
         !io_info->is_amd_cpu || io_info->is_hybrid_pe ||
         io_info->l3_group_count < 2u || io_info->l3_group_count > kMaxL3Groups ||
-        io_info->is_asymmetric_vcache)
+        io_info->is_asymmetric_vcache || amd_ccd_profile(*io_info))
     {
         return false;
     }
@@ -916,7 +998,10 @@ CpuTopologyInfo query_cpu_topology_uncached(VCacheLatencyProbeDiag* out_diag) {
     }
 
     if (info.l3_group_count > 0) {
-        recompute_ccd_masks_from_l3_groups(&info);
+        diag.applied_layout = apply_amd_ccd_profile(info);
+        if (diag.applied_layout == AmdCcdLayout::Unknown) {
+            recompute_ccd_masks_from_l3_groups(&info);
+        }
     } else {
         info.cores_per_ccd = info.physical_cores;
         if (info.logical_processors > 0 && info.logical_processors < 64) {
@@ -927,9 +1012,9 @@ CpuTopologyInfo query_cpu_topology_uncached(VCacheLatencyProbeDiag* out_diag) {
         info.other_ccd_mask = 0;
     }
 
-    // 3. Disambiguate Windows 11 Hyper-V / VBS uniform cloned dual-CCD L3 reporting on AMD X3D
-    //    via adaptive Sattolo 64B cache-line pointer-chase latency measurement.
-    const uint64_t probe_bytes = compute_vcache_probe_working_set_bytes(info);
+    // 3. Only unlisted models may need a timing-based correction.
+    const uint64_t probe_bytes = diag.applied_layout == AmdCcdLayout::Unknown
+        ? compute_vcache_probe_working_set_bytes(info) : 0ULL;
     if (probe_bytes > 0ULL) {
         LARGE_INTEGER p0{}, p1{};
         if (have_qpc) {

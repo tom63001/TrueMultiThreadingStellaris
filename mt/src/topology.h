@@ -108,14 +108,20 @@ struct StellarisPoolInfo {
     int32_t  parallelfor_participants = 0;
 };
 
-// Compute adaptive 64B-strided pointer-chase working-set size (in bytes) for dual-CCD AMD
-// 3D V-Cache physical latency disambiguation when Windows/Hyper-V reports uniform L3 sizes
-// across CCDs. Returns 0ULL (0 ms overhead) unless uniform multi-CCD AMD probing is needed.
+enum class AmdCcdLayout : uint8_t {
+    Unknown, SingleVCache, Symmetric, VCacheFirst, DualVCache
+};
+
+// Apply model-specific L3 sizes to compatible Windows groups. Preserve the actual
+// processor masks and leave the input unchanged when no profile can be applied.
+AmdCcdLayout apply_amd_ccd_profile(CpuTopologyInfo& info) noexcept;
+
+// Latency probing is a fallback for unlisted AMD processors with uniform L3 reports.
 uint64_t compute_vcache_probe_working_set_bytes(const CpuTopologyInfo& info) noexcept;
 
 // Reconcile uniform-reported AMD multi-CCD L3 groups using empirical per-group cache-line
 // pointer-chase latency (ns/load) and optional SMBIOS Type 7 installed L3 byte total.
-// Latency alone determines whether asymmetric 3D V-Cache is present and which CCD(s) carry it.
+// Measurements never override a listed model.
 bool reconcile_amd_dual_ccd_vcache_by_latency(
     CpuTopologyInfo* io_info,
     const double*    per_group_min_ns,
@@ -129,9 +135,10 @@ struct VCacheLatencyProbeDiag {
     double   total_query_ms                 = 0.0;
     bool     probe_attempted                = false;
     bool     reconciled_asymmetric          = false;
+    AmdCcdLayout applied_layout              = AmdCcdLayout::Unknown;
 };
 
-// Uncached topology discovery + adaptive Sattolo 64B pointer-chase 3D V-Cache probe.
+// Uncached topology discovery, model lookup and optional latency probe.
 CpuTopologyInfo query_cpu_topology_uncached(VCacheLatencyProbeDiag* out_diag = nullptr);
 
 // Query host CPU topology via GetLogicalProcessorInformationEx + CPUID (process-wide cached).

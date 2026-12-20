@@ -12,6 +12,7 @@ bool run_scheduler_topology_policy_selftest();
 #include <cstdlib>
 #include <cstring>
 #include <thread>
+#include <utility>
 #include <vector>
 #include <windows.h>
 
@@ -1240,15 +1241,100 @@ static mts::CpuTopologyInfo make_test_topo_amd_dual_ccd(
     return t;
 }
 
+static void test_amd_ccd_profiles() {
+    using Layout = mts::AmdCcdLayout;
+    constexpr uint64_t m = 1024ULL * 1024ULL;
+    const double inverted[] = {85.3, 17.3};
+    for (const auto& [name, cores] : {std::pair{"AMD Ryzen 9 7950X3D", 8u},
+                                     std::pair{"AMD Ryzen 9 9950X3D 16-Core Processor", 8u},
+                                     std::pair{"  AMD Ryzen 9  9900x3d  ", 6u},
+                                     std::pair{"AMD Ryzen 9 7900X3D", 6u}}) {
+        for (const auto& sizes : {std::pair{96u, 96u}, std::pair{32u, 32u},
+                                  std::pair{32u, 96u}, std::pair{0u, 0u}}) {
+            auto t = make_test_topo_amd_dual_ccd(name, cores, sizes.first, sizes.second);
+            const auto primary = t.l3_groups[0].logical_mask;
+            const auto other = t.l3_groups[1].logical_mask;
+            std::swap(t.l3_groups[0], t.l3_groups[1]);
+            CHECK(mts::compute_vcache_probe_working_set_bytes(t) == 0,
+                  "listed X3D skips the probe even with cloned L3 reports");
+            CHECK(mts::apply_amd_ccd_profile(t) == Layout::VCacheFirst &&
+                  t.is_asymmetric_vcache && t.vcache_ccd_mask == primary && t.other_ccd_mask == other &&
+                  t.l3_groups[0].l3_size_bytes == 32 * m && t.l3_groups[1].l3_size_bytes == 96 * m,
+                  "model overrides L3 sizes independently of Windows enumeration order");
+            const auto plan = mts::compute_scheduler_topology_plan(t, true, true, 0, 0, 1, false, false);
+            CHECK(plan.primary_core_mask == primary && plan.offload_core_mask == other &&
+                  plan.pin_main_and_abovenormal && plan.pin_normal_to_primary &&
+                  plan.effective_smt_threads == static_cast<int32_t>(2u * cores),
+                  "profile selects the actual Windows masks for both scheduler pools");
+        }
+    }
+    for (const char* name : {"AMD Ryzen 9 9950X", "AMD Ryzen 9 9950X3D2 Dual Edition"}) {
+        auto t = make_test_topo_amd_dual_ccd(name, 8u, 32u, 96u);
+        const bool dual = std::strstr(name, "X3D2") != nullptr;
+        const uint64_t size = (dual ? 96 : 32) * m;
+        CHECK(mts::apply_amd_ccd_profile(t) == (dual ? Layout::DualVCache : Layout::Symmetric) &&
+              !t.is_asymmetric_vcache && t.l3_groups[0].l3_size_bytes == size &&
+              t.l3_groups[1].l3_size_bytes == size &&
+              !mts::reconcile_amd_dual_ccd_vcache_by_latency(&t, inverted, 128 * m),
+              "exact model token keeps symmetric CCDs symmetric despite contradictory measurements");
+    }
+    for (const auto& [name, cores] : {std::pair{"5900X", 6u}, std::pair{"5950X", 8u},
+                                     std::pair{"7900X", 6u}, std::pair{"7950X", 8u},
+                                     std::pair{"9900X", 6u}, std::pair{"9950X", 8u}}) {
+        auto t = make_test_topo_amd_dual_ccd(name, cores, 96u, 96u);
+        CHECK(mts::apply_amd_ccd_profile(t) == Layout::Symmetric &&
+              t.l3_groups[0].l3_size_bytes == 32 * m && t.l3_groups[1].l3_size_bytes == 32 * m,
+              "symmetric profiles restore both base caches");
+    }
+    auto t = make_test_topo_amd_dual_ccd("9950X3D", 8u, 96u, 96u);
+    t.is_amd_cpu = false;
+    CHECK(mts::apply_amd_ccd_profile(t) == Layout::Unknown, "skip non-AMD processors");
+    t.is_amd_cpu = true;
+    t.is_hybrid_pe = true;
+    CHECK(mts::apply_amd_ccd_profile(t) == Layout::Unknown, "skip hybrid topology");
+    t.is_hybrid_pe = false;
+    t.l3_groups[1].processor_group = 1;
+    CHECK(mts::apply_amd_ccd_profile(t) == Layout::Unknown, "do not combine processor groups");
+    t.l3_groups[1].processor_group = 0;
+    t.logical_processors = 16;
+    t.l3_groups[0].logical_count = t.l3_groups[1].logical_count = 8;
+    t.l3_groups[0].logical_mask = 0x5555;
+    t.l3_groups[1].logical_mask = 0xaaaa;
+    CHECK(mts::apply_amd_ccd_profile(t) == Layout::VCacheFirst &&
+          t.vcache_ccd_mask == 0x5555 && t.other_ccd_mask == 0xaaaa,
+          "SMT off and non-contiguous masks remain intact");
+    t.l3_groups[1].logical_mask = 0x5555;
+    t.l3_groups[0].l3_size_bytes = 32 * m;
+    CHECK(mts::apply_amd_ccd_profile(t) == Layout::Unknown && t.l3_groups[0].l3_size_bytes == 32 * m,
+          "overlapping groups are left untouched");
+    for (const char* name : {"5800X3D", "7800X3D", "9800X3D"}) {
+        t = make_test_topo_amd_dual_ccd(name, 8u, 32u, 32u);
+        CHECK(mts::apply_amd_ccd_profile(t) == Layout::Unknown, "reject incompatible CCD count");
+        t.l3_group_count = 1;
+        t.physical_cores = 8;
+        t.logical_processors = 16;
+        CHECK(mts::apply_amd_ccd_profile(t) == Layout::SingleVCache &&
+              t.l3_groups[0].l3_size_bytes == 96 * m && !t.other_ccd_mask,
+              "single CCD profile preserves its sole group");
+    }
+    for (const char* unknown : {"AMD Ryzen 9 9950X3D2X", "AMD Ryzen 9 19950X3D", ""}) {
+        t = make_test_topo_amd_dual_ccd(unknown, 8u, 96u, 96u);
+        CHECK(mts::apply_amd_ccd_profile(t) == Layout::Unknown &&
+              mts::compute_vcache_probe_working_set_bytes(t) == 48 * m,
+              "unlisted models keep the latency fallback");
+    }
+}
+
 static void test_adaptive_vcache_ccd_latency_detector() {
-    std::printf("\n[TEST 11] Adaptive Sattolo 64B pointer-chase Dual-CCD 3D V-Cache detector\n");
+    std::printf("\n[TEST 11] AMD CCD profiles and adaptive latency fallback\n");
+    test_amd_ccd_profiles();
     constexpr uint64_t kMiB = 1024ULL * 1024ULL;
 
-    // 11.1 9950X3D / 7950X3D under Hyper-V (96 MiB cloned on both CCDs, 17.3 ns vs 85.3 ns)
+    // 11.1 Unlisted CPU under Hyper-V (96 MiB cloned on both CCDs)
     {
         for (uint64_t smbios_bytes : { 128ULL * kMiB, 0ULL }) {
             mts::CpuTopologyInfo t = make_test_topo_amd_dual_ccd(
-                "AMD Ryzen 9 9950X3D 16-Core Processor", 8u, 96ULL, 96ULL);
+                "AMD Ryzen 9 Future X3D 16-Core Processor", 8u, 96ULL, 96ULL);
             CHECK(!t.is_asymmetric_vcache, "11.1: initial Hyper-V cloned topology has asym=false");
             CHECK(mts::compute_vcache_probe_working_set_bytes(t) == 48ULL * kMiB,
                   "11.1: 96 MiB cloned L3 selects 48 MiB probe working set");
@@ -1256,7 +1342,7 @@ static void test_adaptive_vcache_ccd_latency_detector() {
             const double ns[2] = { 17.3, 85.3 };
             const bool rec = mts::reconcile_amd_dual_ccd_vcache_by_latency(&t, ns, smbios_bytes);
             CHECK(rec && t.is_asymmetric_vcache,
-                  "11.1: 17.3 ns vs 85.3 ns upgrades 9950X3D to is_asymmetric_vcache=true");
+                  "11.1: 17.3 ns vs 85.3 ns upgrades unlisted CPU to is_asymmetric_vcache=true");
             CHECK(t.l3_groups[0].l3_size_bytes == 96ULL * kMiB &&
                   t.l3_groups[1].l3_size_bytes == 32ULL * kMiB,
                   "11.1: CCD0=96 MiB and CCD1=32 MiB restored accurately");
@@ -1281,7 +1367,7 @@ static void test_adaptive_vcache_ccd_latency_detector() {
     // 11.2 Inverted CCD order (85.3 ns on CCD0 vs 17.3 ns on CCD1 -> V-Cache on CCD1!)
     {
         mts::CpuTopologyInfo t = make_test_topo_amd_dual_ccd(
-            "AMD Ryzen 9 7950X3D 16-Core Processor", 8u, 96ULL, 96ULL);
+            "AMD Ryzen 9 Future X3D 16-Core Processor", 8u, 96ULL, 96ULL);
         const double ns[2] = { 85.3, 17.3 };
         const bool rec = mts::reconcile_amd_dual_ccd_vcache_by_latency(&t, ns, 128ULL * kMiB);
         CHECK(rec && t.is_asymmetric_vcache,
@@ -1317,10 +1403,10 @@ static void test_adaptive_vcache_ccd_latency_detector() {
               "11.3: Zen 6 12C resolves 144 MiB vs 48 MiB with 0 SMBIOS");
     }
 
-    // 11.4 Small-cache Frequency-CCD BSP clone (32 MiB cloned on both CCDs + "9950X3D" -> probe=40 MiB)
+    // 11.4 Unlisted X3D with a small-cache BSP clone
     {
         mts::CpuTopologyInfo t = make_test_topo_amd_dual_ccd(
-            "AMD Ryzen 9 9950X3D", 8u, 32ULL, 32ULL);
+            "AMD Ryzen 9 Future X3D", 8u, 32ULL, 32ULL);
         CHECK(mts::compute_vcache_probe_working_set_bytes(t) == 40ULL * kMiB,
               "11.4: 32 MiB cloned L3 + X3D brand selects 40 MiB probe working set");
         const double ns[2] = { 85.0, 17.5 };
@@ -1343,8 +1429,9 @@ static void test_adaptive_vcache_ccd_latency_detector() {
     {
         mts::CpuTopologyInfo t = make_test_topo_amd_dual_ccd(
             "AMD Ryzen 9 9950X3D2 16-Core Processor", 8u, 96ULL, 96ULL);
-        CHECK(mts::compute_vcache_probe_working_set_bytes(t) == 48ULL * kMiB,
-              "11.5: 9950X3D2 probes at 48 MiB to verify whether both CCDs have physical V-Cache");
+        CHECK(mts::apply_amd_ccd_profile(t) == mts::AmdCcdLayout::DualVCache &&
+              mts::compute_vcache_probe_working_set_bytes(t) == 0,
+              "11.5: 9950X3D2 skips latency probing");
         const double ns[2] = { 18.1, 18.8 };
         const bool rec = mts::reconcile_amd_dual_ccd_vcache_by_latency(&t, ns, 192ULL * kMiB);
         CHECK(!rec && !t.is_asymmetric_vcache &&
@@ -1370,7 +1457,7 @@ static void test_adaptive_vcache_ccd_latency_detector() {
     // 11.7 Process Lasso / restricted affinity fail-safe (per_group_min_ns[1] == 0.0 -> asym=false)
     {
         mts::CpuTopologyInfo t = make_test_topo_amd_dual_ccd(
-            "AMD Ryzen 9 9950X3D 16-Core Processor", 8u, 96ULL, 96ULL);
+            "AMD Ryzen 9 Future X3D 16-Core Processor", 8u, 96ULL, 96ULL);
         const double ns_blocked1[2] = { 17.3, 0.0 };
         const double ns_blocked0[2] = { 0.0, 17.3 };
         CHECK(!mts::reconcile_amd_dual_ccd_vcache_by_latency(&t, ns_blocked1, 128ULL * kMiB) &&
@@ -1400,7 +1487,8 @@ static void test_adaptive_vcache_ccd_latency_detector() {
                     init_diag.total_query_ms, init_diag.probe_elapsed_ms,
                     live_diag.total_query_ms, live_diag.probe_elapsed_ms,
                     cached_ms);
-        std::printf("  Live L3 Details: attempted=%d reconciled=%d probe_mib=%.1f smbios_l3_mib=%.1f asym=%d vcache_mask=0x%llx other_mask=0x%llx\n",
+        std::printf("  Live L3 Details: layout=%u attempted=%d reconciled=%d probe_mib=%.1f smbios_l3_mib=%.1f asym=%d vcache_mask=0x%llx other_mask=0x%llx\n",
+                    static_cast<unsigned>(live_diag.applied_layout),
                     live_diag.probe_attempted ? 1 : 0,
                     live_diag.reconciled_asymmetric ? 1 : 0,
                     static_cast<double>(live_diag.probe_working_set_bytes) / static_cast<double>(kMiB),
@@ -1436,6 +1524,10 @@ static void test_adaptive_vcache_ccd_latency_detector() {
                 ((static_cast<uint64_t>(proc_mask) & host_first.l3_groups[0].logical_mask) != 0ULL) &&
                 ((static_cast<uint64_t>(proc_mask) & host_first.l3_groups[1].logical_mask) != 0ULL);
             if (unrestricted_both_ccds) {
+                CHECK(init_diag.applied_layout == mts::AmdCcdLayout::VCacheFirst &&
+                      live_diag.applied_layout == init_diag.applied_layout &&
+                      !init_diag.probe_attempted && !live_diag.probe_attempted,
+                      "11.8: both cached and uncached queries use the profile without timing");
                 CHECK(host_first.is_asymmetric_vcache,
                       "11.8: live dual-CCD X3D host sets is_asymmetric_vcache == true");
                 CHECK(host_first.l3_groups[0].l3_size_bytes != host_first.l3_groups[1].l3_size_bytes,
