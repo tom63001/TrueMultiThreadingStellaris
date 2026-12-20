@@ -471,6 +471,7 @@ struct CliOptions {
   std::string JsonOutPath;
   std::string ResourceDir;
   std::string TargetFilter;
+  std::string InterfaceModule;
   std::vector<std::string> SourceFilters;
   bool PrintVersion = false;
 };
@@ -959,6 +960,8 @@ struct EmaMutationHintRecord {
 };
 
 struct GlobalReport {
+  std::string InterfaceModule;
+  llvm::json::Array InterfaceFacts, InterfaceErrors;
   std::vector<HookPatchSiteRecord> HookPatchSites;
   std::vector<TableDeclarationRecord> TableDeclarations;
   std::vector<SdkLayoutUsageRecord> SdkLayoutUsages;
@@ -9507,6 +9510,8 @@ public:
 // LibTooling DiagnosticConsumer, ASTConsumer & FrontendAction
 // ============================================================================
 
+#include "sdk_interface.inc"
+
 class ExtractorDiagConsumer : public clang::DiagnosticConsumer {
 public:
   TuResult &TuOut;
@@ -9574,6 +9579,8 @@ public:
     TuSemanticAnalyzer Analyzer(Ctx, EffTarget, ModuleName, Role, NormRepoRoot,
                                 NormCdbRoot, TuOut, Report);
     Analyzer.runAll();
+    if (!Report.InterfaceModule.empty() && !TuOut.ErrorCount)
+      SdkInterfaceVisitor(Analyzer).run();
   }
 };
 
@@ -10076,11 +10083,20 @@ bool parseCliArgs(int Argc, const char **Argv, CliOptions &Out,
       Out.SourceFilters.emplace_back(Argv[++I]);
     } else if (A == "--target-filter" && I + 1 < Argc) {
       Out.TargetFilter = canonicalizeTargetFilter(Argv[++I]);
+    } else if (A == "--sdk-interface" && I + 1 < Argc) {
+      Out.InterfaceModule = Argv[++I];
+      llvm::StringRef Module(Out.InterfaceModule);
+      if (Module.empty() || Module.find_first_not_of(
+              "abcdefghijklmnopqrstuvwxyz0123456789_") != llvm::StringRef::npos) {
+        OutErr = "invalid --sdk-interface module";
+        return false;
+      }
     } else if (A == "--help" || A == "-h") {
       llvm::outs()
           << "Usage: mts_clang_extractor --compile-commands <file> "
              "--repo-root <dir> --json-out <file> [--resource-dir <dir>] "
-             "[--source <path> ...] [--target-filter <id>] [--print-version]\n";
+             "[--source <path> ...] [--target-filter <id>] "
+             "[--sdk-interface <module>] [--print-version]\n";
       std::exit(0);
     } else {
       OutErr = std::string("unknown or incomplete CLI flag: ") + A.str();
@@ -10303,6 +10319,12 @@ int main(int argc, const char **argv) {
   std::vector<TuResult> TuResults;
   TuResults.reserve(Selected.size());
   GlobalReport Report;
+  Report.InterfaceModule = Opts.InterfaceModule;
+  if (!Report.InterfaceModule.empty() && Selected.size() != 1) {
+    llvm::errs() << "--sdk-interface requires exactly one selected TU, got "
+                 << Selected.size() << "\n";
+    return 2;
+  }
   bool AnyTuFailed = false;
 
   for (const auto &ST : Selected) {
@@ -10359,6 +10381,13 @@ int main(int argc, const char **argv) {
   llvm::json::Value JsonRoot = buildJsonReport(
       SanitizedCdbPath, static_cast<int>(RawEntries.size()), Excluded,
       TuResults, Report);
+  if (!Report.InterfaceModule.empty()) {
+    auto &Root = *JsonRoot.getAsObject();
+    AnyTuFailed |= TuResults.empty() || Report.InterfaceFacts.empty() ||
+                   !Report.InterfaceErrors.empty();
+    Root["sdk_interface_facts"] = std::move(Report.InterfaceFacts);
+    Root["sdk_interface_errors"] = std::move(Report.InterfaceErrors);
+  }
 
   std::string WriteErr;
   if (!writeJsonOutputFile(Opts.JsonOutPath, JsonRoot, WriteErr)) {

@@ -45,6 +45,7 @@ TOOLS_DIR = os.path.join(DEFAULT_MT_ROOT, "tools")
 if TOOLS_DIR not in sys.path:
     sys.path.insert(0, TOOLS_DIR)
 
+from sdk_interface_headers import InterfaceError, load_interface_rvas  # noqa: E402
 from abi_verifier_common import (  # noqa: E402
     AbiVerificationError,
     DEFAULT_ABI_DIR,
@@ -918,6 +919,7 @@ def _extract_macos_module_entries(
 
     file_segments: List[Tuple[str, int, int]] = []
     clean_parts: List[str] = []
+    files: Dict[Path, str] = {}
     cur_line_base = 0
     for p in sorted(paths):
         with open(p, "r", encoding="utf-8", errors="replace") as f:
@@ -927,6 +929,7 @@ def _extract_macos_module_entries(
         file_segments.append((os.path.basename(p), cur_line_base + 1, cur_line_base + part_lines))
         cur_line_base += part_lines
         clean_parts.append(c_part)
+        files[Path(p)] = c_part
     clean = "\n".join(clean_parts)
     ns_idx = _MacNamespaceScopeIndex(clean)
 
@@ -949,6 +952,14 @@ def _extract_macos_module_entries(
             if not quiet:
                 print(f"  [FAIL] {msg}")
             parse_errors += 1
+
+    sdk_error = None
+    try:
+        sdk_rvas = load_interface_rvas(files, "macos_arm64_v462_9281", strip_cpp_comments, _parse_int_const_token)
+    except InterfaceError as exc:
+        sdk_rvas = {}
+        sdk_error = exc
+        _fail(str(exc))
 
     # Collect namespace-scoped named integer constants & enum constants
     const_ints_scoped: Dict[Tuple[Tuple[str, ...], str], Optional[int]] = {}
@@ -1045,6 +1056,9 @@ def _extract_macos_module_entries(
 
     def _resolve_scoped_mac_rva_token(tok_raw: str, at_pos: int) -> Optional[int]:
         tok = _strip_outer_parens(re.sub(r"\.\s*rva\s*\(\s*\)\s*$", "", _strip_outer_parens(tok_raw)).strip())
+        val = sdk_rvas.get(tok.removeprefix("::"))
+        if val is not None:
+            return val if 0x1000 <= val < 0x04000000 else None
         if not tok:
             return None
         if tok.lower().startswith("0x"):
@@ -2822,6 +2836,8 @@ def _extract_macos_module_entries(
                     _fail(o_err)
 
     detailed_entries: List[Tuple[str, Optional[int], Optional[bytes], str, str, Optional[str]]] = []
+    if sdk_error:
+        detailed_entries.append(("<sdk_interface>", None, None, "detour", sdk_error.loc, str(sdk_error)))
     for e in entries:
         e_nm, e_rva, e_sig, e_kind, e_loc, e_err = e
         detailed_entries.append(

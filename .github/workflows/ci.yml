@@ -250,6 +250,10 @@ jobs:
           if ($reconcileRc -ne 0) { throw "reconcile_verifiers.py dual-track reconciliation failed (rc=$reconcileRc)" }
           if ($suiteRc -ne 0) { throw "test_phase15_verifiers.py regression suite failed (rc=$suiteRc)" }
 
+          python mt/tools/test_sdk_interface_headers.py
+          if ($LASTEXITCODE) { throw "SDK header regression tests failed" }
+          python mt/tools/test_sdk_interface_ast.py --clang-extractor $extractorExe
+          if ($LASTEXITCODE) { throw "SDK interface AST regression tests failed" }
           python -B mt/tools/test_compare_hist001.py
           if ($LASTEXITCODE) { throw "HIST-001 dump comparison regression tests failed" }
 

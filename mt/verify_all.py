@@ -36,6 +36,7 @@ TOOLS_DIR = os.path.join(ROOT, "tools")
 if TOOLS_DIR not in sys.path:
     sys.path.insert(0, TOOLS_DIR)
 
+from sdk_interface_headers import InterfaceError, load_interface_rvas  # noqa: E402
 from abi_verifier_common import (  # noqa: E402
     AbiVerificationError,
     DEFAULT_ABI_DIR,
@@ -988,6 +989,17 @@ def extract_opt_module_hooks_detailed(
         cpp_raw = f.read().replace("\r\n", "\n").replace("\r", "\n")
     cpp_clean = _strip_cpp_comments(cpp_raw)
 
+    files = {Path(src_path): cpp_clean}
+    if hdr_line_count:
+        files[Path(hdr_path)] = hdr_clean
+    target = "win64_v314_b9c5" if Path(src_path).parent.name == "v314" else "win64_v462_9281"
+    sdk_error = None
+    try:
+        sdk_rvas = load_interface_rvas(files, target, _strip_cpp_comments, _parse_int_const_token)
+    except InterfaceError as exc:
+        sdk_rvas = {}
+        sdk_error = exc
+
     clean = (hdr_clean + "\n" + cpp_clean) if hdr_line_count > 0 else cpp_clean
     hdr_base = os.path.basename(hdr_path)
     cpp_base = os.path.basename(src_path)
@@ -1097,6 +1109,9 @@ def extract_opt_module_hooks_detailed(
             else:
                 return None
         tok = _strip_outer_parens(re.sub(r"\.\s*rva\s*\(\s*\)\s*$", "", tok).strip())
+        val = sdk_rvas.get(tok.removeprefix("::"))
+        if val is not None:
+            return val if MIN_VALID_PE_RVA <= val < MAX_VALID_PE_RVA else None
         if tok.lower().startswith("0x"):
             val = _parse_int_const_token(tok)
             return val if (val is not None and MIN_VALID_PE_RVA <= val < MAX_VALID_PE_RVA) else None
@@ -2842,6 +2857,9 @@ def extract_opt_module_hooks_detailed(
                 f"{cpp_base}:1: module calls mts_install_detour/mts_apply_code_patch but 0 sites were extracted",
             ]
         )
+
+    if sdk_error:
+        entries.append(["<sdk_interface>", None, None, "detour", sdk_error.loc, str(sdk_error)])
 
     return [
         (
