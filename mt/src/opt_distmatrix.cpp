@@ -70,7 +70,6 @@ using ReserveInt64Fn           = void (__fastcall*)(PdxArrayRaw<int64_t>* arr, i
 using ComputeNearestBypassFn   = void (__fastcall*)(const PdxArrayRaw<void*>* systems,
                                                     const PdxTriangularMatrixRaw<int64_t>* dist_matrix,
                                                     int64_t* out_nearest_bypass);
-using GalObjIsValidFn          = bool (__fastcall*)(void* obj);
 
 // Module runtime state
 struct DistMatrixState {
@@ -175,10 +174,12 @@ inline void* resolve_galactic_object(const uint8_t* pool, void* null_obj, uint32
 
 inline bool galactic_object_is_valid(void* obj) {
     if (!obj) return false;
-    void** vtbl = *reinterpret_cast<void***>(obj);
-    if (!vtbl || !vtbl[1]) return false;
-    auto fn = reinterpret_cast<GalObjIsValidFn>(vtbl[1]);
-    return fn(obj);
+    const auto* sub = static_cast<const uint8_t*>(obj) +
+        mts::sdk::win64_v462_9281::distmatrix::kValidityReceiver.bytes();
+    auto* vtbl = *reinterpret_cast<void* const* const*>(sub);
+    if (!vtbl || !vtbl[mts::sdk::win64_v462_9281::distmatrix::kValiditySlot.slot()]) return false;
+    return reinterpret_cast<mts::sdk::win64_v462_9281::distmatrix::IsValidFn>(
+        vtbl[mts::sdk::win64_v462_9281::distmatrix::kValiditySlot.slot()])(sub);
 }
 
 // ============================================================================

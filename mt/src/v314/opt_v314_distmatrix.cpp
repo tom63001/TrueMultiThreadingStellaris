@@ -63,7 +63,6 @@ using ReserveInt64Fn           = void (__fastcall*)(PdxArrayRaw<int64_t>* arr, i
 using ComputeNearestBypassFn   = void (__fastcall*)(const PdxArrayRaw<void*>* systems,
                                                     const PdxTriangularMatrixRaw<int64_t>* dist_matrix,
                                                     int64_t* out_nearest_bypass);
-using GalObjIsValidFn          = bool (__fastcall*)(void* obj);
 
 // Module runtime state
 struct DistMatrixState {
@@ -168,10 +167,12 @@ inline void* resolve_galactic_object(const uint8_t* pool, void* null_obj, uint32
 
 inline bool galactic_object_is_valid(void* obj) {
     if (!obj) return false;
-    void** vtbl = *reinterpret_cast<void***>(obj);
-    if (!vtbl || !vtbl[1]) return false;
-    auto fn = reinterpret_cast<GalObjIsValidFn>(vtbl[1]);
-    return fn(obj);
+    const void* sub = static_cast<const uint8_t*>(obj)
+        + mts::sdk::win64_v314_b9c5::distmatrix::kValidityReceiver.bytes();
+    auto* vtbl = *reinterpret_cast<void* const* const*>(sub);
+    if (!vtbl || !vtbl[mts::sdk::win64_v314_b9c5::distmatrix::kValiditySlot.slot()]) return false;
+    return reinterpret_cast<mts::sdk::win64_v314_b9c5::distmatrix::GalacticObjectIsValidFn>(
+        vtbl[mts::sdk::win64_v314_b9c5::distmatrix::kValiditySlot.slot()])(sub);
 }
 
 // ============================================================================
@@ -1300,6 +1301,66 @@ void append_opt_distmatrix_json(char* buf, size_t buf_cap, size_t* pos) {
         static_cast<unsigned long long>(s.verify_size_mismatches),
         static_cast<unsigned long long>(s.verify_row_offset_mismatches),
         s.verify_vanilla_total_ms);
+}
+
+bool galactic_object_validity_for_test(void* obj) {
+    return galactic_object_is_valid(obj);
+}
+
+void recalc_galactic_distance_matrix_for_test(
+    uintptr_t fake_base,
+    void (__fastcall* orig_fn)(void*, const PdxArrayRaw<uint32_t>*),
+    void* self_rcx,
+    const PdxArrayRaw<uint32_t>* system_ids_rdx,
+    uint64_t* out_fast_calls,
+    uint64_t* out_fallback_calls,
+    char* out_reason,
+    size_t out_reason_cap)
+{
+    const uintptr_t prev_base          = g_dm.exe_base;
+    const RecalcDistMatrixFn prev_orig = g_dm.orig_recalc_fn;
+    const uint32_t prev_threads        = g_dm.worker_threads;
+    const uint64_t prev_verify         = g_dm.verify_limit;
+    const uint64_t prev_calls          = g_dm.calls.load(std::memory_order_relaxed);
+    const uint64_t prev_fast           = g_dm.fast_calls.load(std::memory_order_relaxed);
+    const uint64_t prev_fb             = g_dm.fallback_calls.load(std::memory_order_relaxed);
+    const uint64_t prev_total_us       = g_dm.total_us.load(std::memory_order_relaxed);
+    const uint64_t prev_last_us        = g_dm.last_us.load(std::memory_order_relaxed);
+    char prev_reason[64]{};
+    AcquireSRWLockExclusive(&g_dm.reason_lock);
+    std::memcpy(prev_reason, g_dm.last_fallback_reason, sizeof(prev_reason));
+    g_dm.last_fallback_reason[0] = '\0';
+    ReleaseSRWLockExclusive(&g_dm.reason_lock);
+
+    g_dm.exe_base       = fake_base;
+    g_dm.orig_recalc_fn = orig_fn;
+    g_dm.worker_threads = 1;
+    g_dm.verify_limit   = 0;
+
+    detour_recalc_galactic_distance_matrix(self_rcx, system_ids_rdx);
+
+    if (out_fast_calls) {
+        *out_fast_calls = g_dm.fast_calls.load(std::memory_order_relaxed) - prev_fast;
+    }
+    if (out_fallback_calls) {
+        *out_fallback_calls = g_dm.fallback_calls.load(std::memory_order_relaxed) - prev_fb;
+    }
+    AcquireSRWLockExclusive(&g_dm.reason_lock);
+    if (out_reason && out_reason_cap > 0) {
+        std::snprintf(out_reason, out_reason_cap, "%s", g_dm.last_fallback_reason);
+    }
+    std::memcpy(g_dm.last_fallback_reason, prev_reason, sizeof(prev_reason));
+    ReleaseSRWLockExclusive(&g_dm.reason_lock);
+
+    g_dm.calls.store(prev_calls, std::memory_order_relaxed);
+    g_dm.fast_calls.store(prev_fast, std::memory_order_relaxed);
+    g_dm.fallback_calls.store(prev_fb, std::memory_order_relaxed);
+    g_dm.total_us.store(prev_total_us, std::memory_order_relaxed);
+    g_dm.last_us.store(prev_last_us, std::memory_order_relaxed);
+    g_dm.exe_base       = prev_base;
+    g_dm.orig_recalc_fn = prev_orig;
+    g_dm.worker_threads = prev_threads;
+    g_dm.verify_limit   = prev_verify;
 }
 
 } // namespace mts::v314

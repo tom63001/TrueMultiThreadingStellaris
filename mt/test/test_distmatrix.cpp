@@ -1548,6 +1548,244 @@ static void test_verification_budget() {
     }
 }
 
+struct P4c2CallEvent {
+    const char* kind;
+    const void* rcx;
+};
+
+struct P4c2Trace {
+    std::vector<P4c2CallEvent> events;
+    uint32_t trap_slot0_calls = 0;
+};
+
+static P4c2Trace* g_p4c2_trace = nullptr;
+
+static bool __fastcall p4c2_primary_true(const void* self) {
+    if (g_p4c2_trace) g_p4c2_trace->events.push_back({"primary_true", self});
+    return true;
+}
+
+static bool __fastcall p4c2_primary_false(const void* self) {
+    if (g_p4c2_trace) g_p4c2_trace->events.push_back({"primary_false", self});
+    return false;
+}
+
+static bool __fastcall p4c2_primary_sentinel(const void* self) {
+    if (g_p4c2_trace) g_p4c2_trace->events.push_back({"sentinel", self});
+    return false;
+}
+
+static void __fastcall p4c2_trap_slot0(const void*) {
+    if (g_p4c2_trace) ++g_p4c2_trace->trap_slot0_calls;
+}
+
+static const uint8_t* __fastcall p4c2_coord_sec28(const void* iface) {
+    if (g_p4c2_trace) g_p4c2_trace->events.push_back({"coord_sec28", iface});
+    return static_cast<const uint8_t*>(iface) + 8;
+}
+
+void test_phase4c2_validity_receiver_and_sentinel() {
+    std::printf("\n=== Test 9: Phase 4C-2 Primary Validity Receiver, Slot 1 & Sentinel ===\n");
+
+    constexpr size_t kMockPeSpan = 0x03500000u;
+    uint8_t* mock_pe = static_cast<uint8_t*>(VirtualAlloc(nullptr, kMockPeSpan, MEM_RESERVE, PAGE_NOACCESS));
+    CHECK(mock_pe != nullptr, "4C-2: Failed to reserve mock_pe");
+    if (!mock_pe) return;
+
+    const auto commit_rw = [&](uint32_t rva) -> bool {
+        const uintptr_t page = (reinterpret_cast<uintptr_t>(mock_pe) + rva) & ~uintptr_t{0xFFFu};
+        return VirtualAlloc(reinterpret_cast<void*>(page), 0x2000u, MEM_COMMIT, PAGE_READWRITE) != nullptr;
+    };
+    const bool ok_mem =
+        commit_rw(mts::distmatrix_rva::kNullGalacticObjectPtr) &&
+        commit_rw(mts::distmatrix_rva::kGalacticObjectPoolPtr) &&
+        commit_rw(mts::distmatrix_rva::kGlobalNearestBypassArr) &&
+        p3e_install_abs_jmp_stub(mock_pe, mts::distmatrix_rva::kInitTriangularRowOffsets, reinterpret_cast<void*>(&p3e_mock_init_tri_offsets)) &&
+        p3e_install_abs_jmp_stub(mock_pe, mts::distmatrix_rva::kResizeFillInt64Array,     reinterpret_cast<void*>(&p3e_mock_resize_fill_i64)) &&
+        p3e_install_abs_jmp_stub(mock_pe, mts::distmatrix_rva::kResizeFillUint16Array,    reinterpret_cast<void*>(&p3e_mock_resize_fill_u16)) &&
+        p3e_install_abs_jmp_stub(mock_pe, mts::distmatrix_rva::kReserveInt64Array,        reinterpret_cast<void*>(&p3e_mock_reserve_i64)) &&
+        p3e_install_abs_jmp_stub(mock_pe, mts::distmatrix_rva::kComputeNearestBypassDist, reinterpret_cast<void*>(&p3e_mock_nearest_bypass));
+    CHECK(ok_mem, "4C-2: Failed to commit mock_pe sections/stubs");
+
+    if (ok_mem) {
+        // Distinct primary (+0x00) and secondary (+0x28) vtables; slot 0 is a trap.
+        void* vt_true[2]      = {reinterpret_cast<void*>(&p4c2_trap_slot0), reinterpret_cast<void*>(&p4c2_primary_true)};
+        void* vt_false[2]     = {reinterpret_cast<void*>(&p4c2_trap_slot0), reinterpret_cast<void*>(&p4c2_primary_false)};
+        void* vt_sentinel[2]  = {reinterpret_cast<void*>(&p4c2_trap_slot0), reinterpret_cast<void*>(&p4c2_primary_sentinel)};
+        void* vt_null_slot[2] = {reinterpret_cast<void*>(&p4c2_trap_slot0), nullptr};
+        void* vt_coord[2]     = {reinterpret_cast<void*>(&p4c2_trap_slot0), reinterpret_cast<void*>(&p4c2_coord_sec28)};
+
+        constexpr int32_t  kM   = 64;
+        constexpr uint32_t kCap = 68u;
+        std::vector<MockGalacticObject> objs(kCap + 1u);
+        std::vector<MockPoolSlot>       slots(kCap, MockPoolSlot{0, nullptr});
+        MockGalacticObject              null_obj{};
+
+        auto init_obj = [&](MockGalacticObject& o, void** primary_vt, uint32_t handle) {
+            std::memset(o.raw, 0, sizeof(o.raw));
+            std::memcpy(o.raw + 0x00u, &primary_vt, sizeof(primary_vt));
+            std::memcpy(o.raw + kFixtureGalObjHandleOff, &handle, sizeof(handle));
+            void* sec_vt = vt_coord;
+            std::memcpy(o.raw + 0x28u, &sec_vt, sizeof(sec_vt));
+        };
+
+        init_obj(null_obj, vt_sentinel, 0xFFFFFFFFu);
+        for (uint32_t idx : {0u, 2u, 3u, 9u, 10u, 63u, kCap}) {
+            void** vt = (idx == 9u) ? vt_false : vt_true;
+            init_obj(objs[idx], vt, (0x42u << 24) | idx);
+            if (idx < kCap) {
+                slots[idx].obj = &objs[idx];
+            }
+        }
+        // Leave slots[5].obj == nullptr as a pool hole.
+
+        std::vector<MockHyperlane> e0  = {{0, (0x42u << 24) |  3u, 0, 110000, 0}};
+        std::vector<MockHyperlane> e3  = {{0, (0x42u << 24) |  0u, 0, 110000, 0},
+                                          {0, (0x42u << 24) | 63u, 0, 220000, 0}};
+        std::vector<MockHyperlane> e63 = {{0, (0x42u << 24) |  3u, 0, 220000, 0}};
+        auto bind_e = [&](uint32_t u, std::vector<MockHyperlane>& ev) {
+            *reinterpret_cast<void**>(objs[u].raw + mts::distmatrix_rva::kGalObjHyperlanesDataOffset)   = ev.data();
+            *reinterpret_cast<int32_t*>(objs[u].raw + mts::distmatrix_rva::kGalObjHyperlanesCountOffset) = static_cast<int32_t>(ev.size());
+        };
+        bind_e(0u, e0);
+        bind_e(3u, e3);
+        bind_e(63u, e63);
+
+        MockPoolHeader pool{{}, slots.data(), kCap, kM - 1};
+        uint8_t gs_buf[0x800]       = {};
+        uint8_t gal_mgr_buf[0x1100] = {};
+        *reinterpret_cast<void**>(gs_buf + mts::distmatrix_rva::kGameStateGalMgrOffset)   = gal_mgr_buf;
+        *reinterpret_cast<int32_t*>(gal_mgr_buf + mts::distmatrix_rva::kGalMgrMaxIdOffset) = kM - 1;
+
+        *reinterpret_cast<void**>(mock_pe + mts::distmatrix_rva::kGalacticObjectPoolPtr) = &pool;
+        *reinterpret_cast<void**>(mock_pe + mts::distmatrix_rva::kNullGalacticObjectPtr) = &null_obj;
+        *reinterpret_cast<void**>(mock_pe + mts::distmatrix_rva::kGameStatePtr)          = gs_buf;
+
+        // Part A: valid-true, valid-false, stale-gen, pool hole, idx == capacity, duplicate handle.
+        std::vector<uint32_t> handles = {
+            (0x42u << 24) | 0u,   // valid-true
+            (0x42u << 24) | 9u,   // valid handle, slot 1 returns false -> single-object skip
+            (0x99u << 24) | 2u,   // stale gen -> sentinel once
+            (0x42u << 24) | 3u,   // valid-true
+            (0x42u << 24) | 5u,   // pool hole -> sentinel once
+            (0x42u << 24) | kCap, // idx == capacity -> sentinel once
+            (0x42u << 24) | 0u,   // duplicate valid-true
+            (0x42u << 24) | 63u,  // valid-true
+        };
+        mts::PdxArrayRaw<uint32_t> sys_arr{nullptr, handles.data(), static_cast<int32_t>(handles.size()), static_cast<int32_t>(handles.size())};
+
+        P3eMockRuntime rt{};
+        P4c2Trace trace{};
+        g_p3e_rt = &rt;
+        g_p4c2_trace = &trace;
+
+        mts::distmatrix_test_invoke_recalc(reinterpret_cast<uintptr_t>(mock_pe), 2u, &p3e_mock_orig_recalc, nullptr, &sys_arr);
+
+        CHECK(rt.orig_calls == 0u, "4C-2 Part A: single-object skips must not trigger whole-graph fallback");
+        CHECK(trace.trap_slot0_calls == 0u, "4C-2 Part A: slot 0 must never be called");
+        const std::vector<P4c2CallEvent> expected_validity = {
+            {"primary_true",  &objs[0]},
+            {"primary_false", &objs[9]},
+            {"sentinel",      &null_obj},
+            {"primary_true",  &objs[3]},
+            {"sentinel",      &null_obj},
+            {"sentinel",      &null_obj},
+            {"primary_true",  &objs[0]},
+            {"primary_true",  &objs[63]},
+        };
+        CHECK(trace.events.size() >= expected_validity.size(),
+              "4C-2 Part A: expected at least %zu events, got %zu", expected_validity.size(), trace.events.size());
+        for (size_t i = 0; i < expected_validity.size() && i < trace.events.size(); ++i) {
+            CHECK(std::strcmp(trace.events[i].kind, expected_validity[i].kind) == 0 &&
+                  trace.events[i].rcx == expected_validity[i].rcx,
+                  "4C-2 Part A: event[%zu] mismatch got=(%s,%p) expected=(%s,%p)",
+                  i, trace.events[i].kind, trace.events[i].rcx,
+                  expected_validity[i].kind, expected_validity[i].rcx);
+        }
+        // Every coordinate call after validity checks must use secondary receiver (+0x28), never +0x00.
+        size_t coord_calls = 0;
+        for (size_t i = expected_validity.size(); i < trace.events.size(); ++i) {
+            CHECK(std::strcmp(trace.events[i].kind, "coord_sec28") == 0,
+                  "4C-2 Part A: unexpected post-validity call kind %s", trace.events[i].kind);
+            const uintptr_t rcx_addr = reinterpret_cast<uintptr_t>(trace.events[i].rcx);
+            const bool is_sec28 =
+                rcx_addr == reinterpret_cast<uintptr_t>(objs[0].raw + 0x28u) ||
+                rcx_addr == reinterpret_cast<uintptr_t>(objs[3].raw + 0x28u) ||
+                rcx_addr == reinterpret_cast<uintptr_t>(objs[63].raw + 0x28u);
+            CHECK(is_sec28, "4C-2 Part A: coord RCX %p is not obj+0x28", trace.events[i].rcx);
+            ++coord_calls;
+        }
+        CHECK(coord_calls > 0u, "4C-2 Part A: expected coordinate calls on accepted systems");
+        CHECK(rt.captured_systems.size() == static_cast<size_t>(kM) &&
+              rt.captured_systems[0] == &objs[0] &&
+              rt.captured_systems[3] == &objs[3] &&
+              rt.captured_systems[63] == &objs[63] &&
+              rt.captured_systems[2] == nullptr &&
+              rt.captured_systems[5] == nullptr &&
+              rt.captured_systems[9] == nullptr,
+              "4C-2 Part A: accepted systems mismatch");
+
+        // Part B1: null vtbl pointer and null slot 1 on live objects & sentinel -> 0 calls, single-object skip.
+        auto run_zero_call_case = [&](const char* label, void** null_obj_vt, void** obj9_vt, void** obj10_vt) {
+            std::memcpy(null_obj.raw + 0x00u, &null_obj_vt, sizeof(null_obj_vt));
+            std::memcpy(objs[9].raw + 0x00u, &obj9_vt, sizeof(obj9_vt));
+            std::memcpy(objs[10].raw + 0x00u, &obj10_vt, sizeof(obj10_vt));
+            std::vector<uint32_t> h = {
+                (0x42u << 24) | 0u,
+                (0x42u << 24) | 3u,
+                (0x42u << 24) | 63u,
+                (0x42u << 24) | 9u,  // live object under test
+                (0x42u << 24) | 10u, // live object under test
+                (0x42u << 24) | 5u,  // pool hole -> resolves to null_obj
+            };
+            mts::PdxArrayRaw<uint32_t> arr{nullptr, h.data(), static_cast<int32_t>(h.size()), static_cast<int32_t>(h.size())};
+            std::memset(mock_pe + mts::distmatrix_rva::kGlobalNearestBypassArr, 0, sizeof(mts::PdxArrayRaw<int64_t>));
+            rt = P3eMockRuntime{};
+            trace = P4c2Trace{};
+            mts::distmatrix_test_invoke_recalc(reinterpret_cast<uintptr_t>(mock_pe), 2u, &p3e_mock_orig_recalc, nullptr, &arr);
+            CHECK(rt.orig_calls == 0u, "4C-2 %s: must skip bad objects, not fall back", label);
+            CHECK(trace.trap_slot0_calls == 0u, "4C-2 %s: slot 0 called", label);
+            CHECK(trace.events.size() >= 3u &&
+                  trace.events[0].rcx == &objs[0] &&
+                  trace.events[1].rcx == &objs[3] &&
+                  trace.events[2].rcx == &objs[63],
+                  "4C-2 %s: unexpected initial validity calls", label);
+            for (size_t i = 3u; i < trace.events.size(); ++i) {
+                CHECK(std::strcmp(trace.events[i].kind, "coord_sec28") == 0,
+                      "4C-2 %s: null vtbl/slot must emit 0 validity calls, got %s at %p",
+                      label, trace.events[i].kind, trace.events[i].rcx);
+            }
+            CHECK(rt.captured_systems.size() == static_cast<size_t>(kM) &&
+                  rt.captured_systems[9] == nullptr &&
+                  rt.captured_systems[10] == nullptr &&
+                  rt.captured_systems[5] == nullptr,
+                  "4C-2 %s: skipped objects leaked into systems[]", label);
+        };
+        run_zero_call_case("null_vtbl", nullptr, nullptr, nullptr);
+        run_zero_call_case("null_slot1", vt_null_slot, vt_null_slot, vt_null_slot);
+
+        // Part B2: missing global sentinel -> whole-graph fallback calling orig_recalc_fn exactly once, 0 validity calls.
+        *reinterpret_cast<void**>(mock_pe + mts::distmatrix_rva::kNullGalacticObjectPtr) = nullptr;
+        rt = P3eMockRuntime{};
+        trace = P4c2Trace{};
+        const auto fb_before = mts::get_opt_distmatrix_stats();
+        mts::distmatrix_test_invoke_recalc(reinterpret_cast<uintptr_t>(mock_pe), 2u, &p3e_mock_orig_recalc, nullptr, &sys_arr);
+        const auto fb_after = mts::get_opt_distmatrix_stats();
+        CHECK(rt.orig_calls == 1u &&
+              trace.events.empty() &&
+              trace.trap_slot0_calls == 0u &&
+              fb_after.fallback_calls == fb_before.fallback_calls + 1ULL &&
+              std::strcmp(fb_after.last_fallback_reason, "null_global_singleton") == 0,
+              "4C-2 B2: missing global sentinel must delegate once with 0 validity calls");
+
+        g_p4c2_trace = nullptr;
+        g_p3e_rt = nullptr;
+    }
+
+    VirtualFree(mock_pe, 0, MEM_RELEASE);
+    std::printf("  [PASS] Phase 4C-2 primary(+0x00, slot 1) vs secondary(+0x28, slot 1), RCX/order, null vtbl/slot & sentinel fallback verified\n");
+}
+
 } // namespace
 
 int main() {
@@ -1566,14 +1804,15 @@ int main() {
     test_astar_consistency();
     test_verification_budget();
     test_phase3e_galactic_object_view();
+    test_phase4c2_validity_receiver_and_sentinel();
 
     std::printf("\n=================================================================\n");
     if (g_failures == 0) {
         std::printf(" ALL TESTS PASSED (0 failures)\n");
-        std::printf(" Summary: 9 passed, 0 failed\n");
+        std::printf(" Summary: 11 passed, 0 failed\n");
     } else {
         std::printf(" FAILED (%d failures)\n", g_failures);
-        std::printf(" Summary: %d passed, %d failed\n", 9 > g_failures ? 9 - g_failures : 0, g_failures);
+        std::printf(" Summary: %d passed, %d failed\n", 11 > g_failures ? 11 - g_failures : 0, g_failures);
     }
     std::printf("=================================================================\n");
     return g_failures == 0 ? 0 : 1;

@@ -6,6 +6,9 @@
 #include "../src/mt_module.h"
 #include "../src/v314/opt_v314_ai.h"
 #include "../src/v314/opt_v314_distmatrix.h"
+#include <mts_sdk/win64_v314_b9c5/distmatrix.h>
+
+#include <type_traits>
 
 #include <algorithm>
 #include <atomic>
@@ -1381,10 +1384,460 @@ void test_stage4_dijkstra_trigger_and_lifecycle() {
 
 } // namespace
 
+namespace mts::v314 {
+bool galactic_object_validity_for_test(void* obj);
+void recalc_galactic_distance_matrix_for_test(
+    uintptr_t fake_base,
+    void (__fastcall* orig_fn)(void*, const PdxArrayRaw<uint32_t>*),
+    void* self_rcx,
+    const PdxArrayRaw<uint32_t>* system_ids_rdx,
+    uint64_t* out_fast_calls,
+    uint64_t* out_fallback_calls,
+    char* out_reason,
+    size_t out_reason_cap);
+} // namespace mts::v314
+
+namespace {
+
+struct ValidityCallRec {
+    const void* receiver;
+    uint32_t    tag;
+    bool        is_sentinel;
+    bool        ret;
+};
+
+struct CoordCallRec {
+    const void* receiver;
+    uint32_t    tag;
+};
+
+struct ValidityTestEnv {
+    std::vector<ValidityCallRec> validity_calls;
+    std::vector<CoordCallRec>    coord_calls;
+    std::vector<uint32_t>        row_offsets_store;
+    std::vector<int64_t>         dist_values_store;
+    std::vector<uint16_t>        hop_values_store;
+    std::vector<int64_t>         nearest_bypass_store;
+    std::vector<void*>           captured_systems_view;
+    int32_t                      captured_systems_view_size = -1;
+    std::vector<int64_t>         bypass_at_postpass;
+    uint64_t                     orig_fn_calls              = 0;
+    uint64_t                     trap_calls                 = 0;
+    void*                        sentinel_ptr               = nullptr;
+};
+
+ValidityTestEnv* g_val_env = nullptr;
+
+struct FakeCoordData {
+    int64_t pad0;
+    int64_t x;
+    int64_t y;
+};
+
+struct FakeGalacticObject {
+    void* const* primary_vtbl;    // +0x00
+    uint32_t     handle;          // +0x08
+    uint32_t     pad0c;           // +0x0c
+    uint8_t      pad10[0x18];     // +0x10..+0x27
+    void* const* secondary_vtbl;  // +0x28
+    uint8_t      pad30[0x308];    // +0x30..+0x337
+    void*        hyperlanes_data; // +0x338
+    uint32_t     pad340;          // +0x340
+    int32_t      hyperlanes_cnt;  // +0x344
+    uint8_t      pad348[0x18];    // +0x348..+0x35f
+    // Test metadata stored strictly past vanilla offsets used by distmatrix
+    uint32_t     tag;
+    bool         is_sentinel;
+    bool         valid_ret;
+    FakeCoordData coord;
+};
+static_assert(offsetof(FakeGalacticObject, primary_vtbl) == 0x00u);
+static_assert(offsetof(FakeGalacticObject, handle) == 0x08u);
+static_assert(offsetof(FakeGalacticObject, secondary_vtbl) == 0x28u);
+static_assert(offsetof(FakeGalacticObject, hyperlanes_data) == 0x338u);
+static_assert(offsetof(FakeGalacticObject, hyperlanes_cnt) == 0x344u);
+
+struct FakePool {
+    uint8_t  pad0[0x18];
+    uint8_t* slots;     // +0x18
+    uint32_t capacity;  // +0x20
+    int32_t  max_id;    // +0x24
+};
+static_assert(offsetof(FakePool, slots) == 0x18u);
+static_assert(offsetof(FakePool, capacity) == 0x20u);
+static_assert(offsetof(FakePool, max_id) == 0x24u);
+
+struct FakeHyperlane {
+    uint8_t  pad0[0x08];
+    uint32_t target_handle; // +0x08
+    uint32_t pad0c;
+    int64_t  weight;        // +0x10
+    uint8_t  pad18[0x08];
+};
+static_assert(sizeof(FakeHyperlane) == 0x20u);
+
+bool __fastcall spy_primary_slot0_trap(const void*) {
+    if (g_val_env) ++g_val_env->trap_calls;
+    return false;
+}
+
+bool __fastcall spy_primary_is_valid(const void* receiver) {
+    const auto* obj = static_cast<const FakeGalacticObject*>(receiver);
+    if (g_val_env) {
+        g_val_env->validity_calls.push_back({receiver, obj->tag, obj->is_sentinel, obj->valid_ret});
+    }
+    return obj->valid_ret;
+}
+
+const uint8_t* __fastcall spy_secondary_get_coord(const void* receiver) {
+    const auto* base = static_cast<const uint8_t*>(receiver) - 0x28u;
+    const auto* obj = reinterpret_cast<const FakeGalacticObject*>(base);
+    if (g_val_env) {
+        g_val_env->coord_calls.push_back({receiver, obj->tag});
+    }
+    return reinterpret_cast<const uint8_t*>(&obj->coord);
+}
+
+const uint8_t* __fastcall spy_secondary_slot1_trap(const void*) {
+    if (g_val_env) ++g_val_env->trap_calls;
+    return nullptr;
+}
+
+void __fastcall spy_orig_recalc(void*, const mts::v314::PdxArrayRaw<uint32_t>*) {
+    if (g_val_env) ++g_val_env->orig_fn_calls;
+}
+
+uint32_t __fastcall stub_init_offsets(int32_t num_nodes, mts::v314::PdxArrayRaw<uint32_t>* out) {
+    g_val_env->row_offsets_store.assign(num_nodes > 1 ? static_cast<size_t>(num_nodes - 1) : 0u, 0u);
+    const uint32_t total = mts::v314::build_triangular_row_offsets(num_nodes, g_val_env->row_offsets_store.data());
+    out->data = g_val_env->row_offsets_store.data();
+    out->capacity = static_cast<int32_t>(g_val_env->row_offsets_store.size());
+    out->size = static_cast<int32_t>(g_val_env->row_offsets_store.size());
+    return total;
+}
+
+void __fastcall stub_resize_fill_i64(mts::v314::PdxArrayRaw<int64_t>* arr, int32_t new_size, const int64_t* fill_val) {
+    g_val_env->dist_values_store.assign(static_cast<size_t>(new_size), *fill_val);
+    arr->data = g_val_env->dist_values_store.data();
+    arr->capacity = new_size;
+    arr->size = new_size;
+}
+
+void __fastcall stub_resize_fill_u16(mts::v314::PdxArrayRaw<uint16_t>* arr, int32_t new_size, const uint16_t* fill_val) {
+    g_val_env->hop_values_store.assign(static_cast<size_t>(new_size), *fill_val);
+    arr->data = g_val_env->hop_values_store.data();
+    arr->capacity = new_size;
+    arr->size = new_size;
+}
+
+void __fastcall stub_reserve_i64(mts::v314::PdxArrayRaw<int64_t>* arr, int32_t min_cap) {
+    g_val_env->nearest_bypass_store.resize(static_cast<size_t>(min_cap), 0);
+    arr->data = g_val_env->nearest_bypass_store.data();
+    arr->capacity = min_cap;
+}
+
+void __fastcall stub_nearest_bypass(
+    const mts::v314::PdxArrayRaw<void*>* systems,
+    const mts::v314::PdxTriangularMatrixRaw<int64_t>*,
+    int64_t* out_nearest_bypass)
+{
+    g_val_env->captured_systems_view_size = systems ? systems->size : -1;
+    g_val_env->captured_systems_view.clear();
+    if (systems && systems->data && systems->size > 0) {
+        g_val_env->captured_systems_view.assign(systems->data, systems->data + systems->size);
+    }
+    if (out_nearest_bypass) {
+        g_val_env->bypass_at_postpass = g_val_env->nearest_bypass_store;
+    }
+}
+
+void commit_page(uint8_t* base, uint32_t rva, size_t len = 16u) {
+    const uintptr_t addr = reinterpret_cast<uintptr_t>(base) + rva;
+    const uintptr_t lo = addr & ~static_cast<uintptr_t>(0xFFFu);
+    const uintptr_t hi = ((addr + len + 0xFFFu) & ~static_cast<uintptr_t>(0xFFFu));
+    void* ok = VirtualAlloc(reinterpret_cast<void*>(lo), hi - lo, MEM_COMMIT, PAGE_EXECUTE_READWRITE);
+    CHECK(ok != nullptr, "VirtualAlloc commit failed for RVA 0x%x", rva);
+}
+
+void write_abs_jmp(uint8_t* base, uint32_t rva, void* target) {
+    commit_page(base, rva, 16u);
+    uint8_t* p = base + rva;
+    p[0] = 0xFF;
+    p[1] = 0x25;
+    p[2] = 0x00;
+    p[3] = 0x00;
+    p[4] = 0x00;
+    p[5] = 0x00;
+    const uint64_t addr = reinterpret_cast<uint64_t>(target);
+    std::memcpy(p + 6, &addr, sizeof(addr));
+}
+
+void test_distmatrix_validity() {
+    std::printf("=== [2b] opt_v314_distmatrix Primary Validity (+0x00 slot 1) vs Coordinate (+0x28 slot 0) ===\n");
+    using namespace mts::v314;
+    namespace sdk_dm = mts::sdk::win64_v314_b9c5::distmatrix;
+
+    static_assert(std::is_same_v<sdk_dm::GalacticObjectIsValidFn, bool (__fastcall*)(const void*)>);
+    static_assert(sdk_dm::kValidityReceiver.bytes() == 0x00u);
+    static_assert(sdk_dm::kValiditySlot.slot() == 1u);
+    static_assert(sdk_dm::kCoordinateReceiver.bytes() == 0x28u);
+    static_assert(sdk_dm::kCoordinateSlot.slot() == 0u);
+
+    void* const primary_vtbl[2] = {
+        reinterpret_cast<void*>(&spy_primary_slot0_trap),
+        reinterpret_cast<void*>(&spy_primary_is_valid),
+    };
+    void* const primary_vtbl_null_slot[2] = {
+        reinterpret_cast<void*>(&spy_primary_slot0_trap),
+        nullptr,
+    };
+    void* const secondary_vtbl[2] = {
+        reinterpret_cast<void*>(&spy_secondary_get_coord),
+        reinterpret_cast<void*>(&spy_secondary_slot1_trap),
+    };
+
+    ValidityTestEnv env{};
+    g_val_env = &env;
+
+    // 1) Direct null object / null vtbl / null slot checks on production galactic_object_is_valid
+    CHECK(!galactic_object_validity_for_test(nullptr), "null object must return false");
+    CHECK(env.validity_calls.empty() && env.trap_calls == 0u, "null object must make 0 calls");
+
+    FakeGalacticObject obj_null_vtbl{};
+    obj_null_vtbl.primary_vtbl = nullptr;
+    obj_null_vtbl.secondary_vtbl = secondary_vtbl;
+    CHECK(!galactic_object_validity_for_test(&obj_null_vtbl), "null vtbl must return false");
+    CHECK(env.validity_calls.empty() && env.trap_calls == 0u, "null vtbl must make 0 calls");
+
+    FakeGalacticObject obj_null_slot{};
+    obj_null_slot.primary_vtbl = primary_vtbl_null_slot;
+    obj_null_slot.secondary_vtbl = secondary_vtbl;
+    CHECK(!galactic_object_validity_for_test(&obj_null_slot), "null slot must return false");
+    CHECK(env.validity_calls.empty() && env.trap_calls == 0u, "null slot must make 0 calls");
+
+    // 2) Sparse fake PE base exercising detour_recalc_galactic_distance_matrix end-to-end
+    uint8_t* fake_base = static_cast<uint8_t*>(VirtualAlloc(nullptr, 0x03011000u, MEM_RESERVE, PAGE_NOACCESS));
+    CHECK(fake_base != nullptr, "VirtualAlloc reserve fake_base failed");
+    if (!fake_base) {
+        g_val_env = nullptr;
+        return;
+    }
+    commit_page(fake_base, distmatrix_rva::kGalacticObjectPoolPtr, 16u);
+    commit_page(fake_base, distmatrix_rva::kNullGalacticObjectPtr, 16u);
+    commit_page(fake_base, distmatrix_rva::kGameStatePtr, 16u);
+    commit_page(fake_base, distmatrix_rva::kGlobalNearestBypassArr, sizeof(PdxArrayRaw<int64_t>));
+    commit_page(fake_base, distmatrix_rva::kGlobalDistMatrix, sizeof(PdxTriangularMatrixRaw<int64_t>));
+    commit_page(fake_base, distmatrix_rva::kGlobalHopMatrix, sizeof(PdxTriangularMatrixRaw<uint16_t>));
+
+    write_abs_jmp(fake_base, distmatrix_rva::kInitTriangularRowOffsets, reinterpret_cast<void*>(&stub_init_offsets));
+    write_abs_jmp(fake_base, distmatrix_rva::kResizeFillInt64Array, reinterpret_cast<void*>(&stub_resize_fill_i64));
+    write_abs_jmp(fake_base, distmatrix_rva::kResizeFillUint16Array, reinterpret_cast<void*>(&stub_resize_fill_u16));
+    write_abs_jmp(fake_base, distmatrix_rva::kReserveInt64Array, reinterpret_cast<void*>(&stub_reserve_i64));
+    write_abs_jmp(fake_base, distmatrix_rva::kComputeNearestBypassDist, reinterpret_cast<void*>(&stub_nearest_bypass));
+
+    constexpr uint32_t kM = 64u;
+    std::vector<FakeGalacticObject> objs(kM);
+    std::vector<uint8_t> slots(static_cast<size_t>(kM) * 16u, 0u);
+    for (uint32_t i = 0; i < kM; ++i) {
+        objs[i].primary_vtbl = primary_vtbl;
+        objs[i].secondary_vtbl = secondary_vtbl;
+        objs[i].handle = 0x01000000u | i;
+        objs[i].tag = i;
+        objs[i].is_sentinel = false;
+        objs[i].valid_ret = (i != 2u); // slot 2: valid object that returns false
+        objs[i].coord = FakeCoordData{0, static_cast<int64_t>(i) * 100000LL, 0};
+        void* ptr = &objs[i];
+        std::memcpy(slots.data() + static_cast<size_t>(i) * 16u + 8u, &ptr, sizeof(ptr));
+    }
+    // Slot 0 <-> Slot 1 symmetric hyperlane with exact Euclidean weight 100000
+    FakeHyperlane edge01{};
+    edge01.target_handle = 0x01000001u;
+    edge01.weight = 100000LL;
+    FakeHyperlane edge10{};
+    edge10.target_handle = 0x01000000u;
+    edge10.weight = 100000LL;
+    objs[0].hyperlanes_data = &edge01;
+    objs[0].hyperlanes_cnt = 1;
+    objs[1].hyperlanes_data = &edge10;
+    objs[1].hyperlanes_cnt = 1;
+
+    // Slot 3: stale generation in pool
+    objs[3].handle = 0x02000003u;
+    // Slot 4: pool hole
+    void* null_slot_ptr = nullptr;
+    std::memcpy(slots.data() + 4u * 16u + 8u, &null_slot_ptr, sizeof(null_slot_ptr));
+
+    FakeGalacticObject sentinel{};
+    sentinel.primary_vtbl = primary_vtbl;
+    sentinel.secondary_vtbl = secondary_vtbl;
+    sentinel.handle = 0xFFFFFFFFu;
+    sentinel.tag = 0xDEADu;
+    sentinel.is_sentinel = true;
+    sentinel.valid_ret = false;
+    env.sentinel_ptr = &sentinel;
+
+    FakePool pool{};
+    pool.slots = slots.data();
+    pool.capacity = kM;
+    pool.max_id = static_cast<int32_t>(kM - 1u);
+
+    std::vector<uint8_t> gal_mgr(0x140u, 0u);
+    const int32_t gal_mgr_max_id = static_cast<int32_t>(kM - 1u);
+    std::memcpy(gal_mgr.data() + distmatrix_rva::kGalMgrMaxIdOffset, &gal_mgr_max_id, sizeof(gal_mgr_max_id));
+
+    std::vector<uint8_t> gs(0x840u, 0u);
+    uint8_t* gal_mgr_ptr = gal_mgr.data();
+    std::memcpy(gs.data() + distmatrix_rva::kGameStateGalMgrOffset, &gal_mgr_ptr, sizeof(gal_mgr_ptr));
+
+    const uint8_t* pool_ptr = reinterpret_cast<const uint8_t*>(&pool);
+    void* sentinel_ptr = &sentinel;
+    const uint8_t* gs_ptr = gs.data();
+    std::memcpy(fake_base + distmatrix_rva::kGalacticObjectPoolPtr, &pool_ptr, sizeof(pool_ptr));
+    std::memcpy(fake_base + distmatrix_rva::kNullGalacticObjectPtr, &sentinel_ptr, sizeof(sentinel_ptr));
+    std::memcpy(fake_base + distmatrix_rva::kGameStatePtr, &gs_ptr, sizeof(gs_ptr));
+
+    std::vector<uint32_t> handles;
+    handles.reserve(66u);
+    handles.push_back(0x01000000u); // valid-true (id 0)
+    handles.push_back(0x01000000u); // duplicate valid-true (id 0)
+    handles.push_back(0x01000001u); // valid-true (id 1)
+    handles.push_back(0x01000002u); // valid-but-returns-false (id 2)
+    handles.push_back(0x01000003u); // stale generation -> sentinel
+    handles.push_back(0x01000004u); // pool hole -> sentinel
+    handles.push_back(0x01000040u); // idx == capacity (64) -> sentinel
+    for (uint32_t i = 5u; i < kM; ++i) {
+        handles.push_back(0x01000000u | i);
+    }
+    PdxArrayRaw<uint32_t> sys_ids{};
+    sys_ids.data = handles.data();
+    sys_ids.capacity = static_cast<int32_t>(handles.size());
+    sys_ids.size = static_cast<int32_t>(handles.size());
+
+    // Case A: mixed handles -> single-object skips, duplicate counted once, sparse compaction
+    uint64_t fast_calls = 0, fb_calls = 0;
+    char reason[64]{};
+    recalc_galactic_distance_matrix_for_test(
+        reinterpret_cast<uintptr_t>(fake_base), &spy_orig_recalc, nullptr, &sys_ids,
+        &fast_calls, &fb_calls, reason, sizeof(reason));
+    CHECK(fast_calls == 1u && fb_calls == 0u && env.orig_fn_calls == 0u,
+          "mixed valid/invalid handles must take fast path with single-object skip (fast=%llu fb=%llu orig=%llu reason=%s)",
+          static_cast<unsigned long long>(fast_calls),
+          static_cast<unsigned long long>(fb_calls),
+          static_cast<unsigned long long>(env.orig_fn_calls),
+          reason);
+    CHECK(env.trap_calls == 0u, "poison traps on primary slot 0 / secondary slot 1 must never fire");
+    CHECK(env.validity_calls.size() == handles.size(),
+          "expected %zu validity calls, got %zu", handles.size(), env.validity_calls.size());
+    if (env.validity_calls.size() == handles.size()) {
+        // Exact RCX, sequence, and sentinel count checks
+        const struct { uint32_t tag; bool sent; bool ret; const void* rcx; } prefix[7] = {
+            {0u,      false, true,  &objs[0]},
+            {0u,      false, true,  &objs[0]},
+            {1u,      false, true,  &objs[1]},
+            {2u,      false, false, &objs[2]},
+            {0xDEADu, true,  false, &sentinel},
+            {0xDEADu, true,  false, &sentinel},
+            {0xDEADu, true,  false, &sentinel},
+        };
+        for (size_t i = 0; i < 7u; ++i) {
+            const auto& c = env.validity_calls[i];
+            CHECK(c.tag == prefix[i].tag && c.is_sentinel == prefix[i].sent &&
+                      c.ret == prefix[i].ret && c.receiver == prefix[i].rcx,
+                  "validity call[%zu] mismatch: tag=0x%x sent=%d ret=%d rcx=%p",
+                  i, c.tag, static_cast<int>(c.is_sentinel), static_cast<int>(c.ret), c.receiver);
+        }
+        for (uint32_t i = 5u; i < kM; ++i) {
+            const auto& c = env.validity_calls[i + 2u];
+            CHECK(c.tag == i && !c.is_sentinel && c.ret && c.receiver == &objs[i],
+                  "validity call[%u] mismatch for id=%u", i + 2u, i);
+        }
+    }
+    // 61 unique valid systems (ids 0, 1, 5..63); duplicate id 0 must not increment valid_slot_count twice
+    CHECK(env.captured_systems_view_size == 61,
+          "expected compact systems_view size 61, got %d", env.captured_systems_view_size);
+    CHECK(env.captured_systems_view.size() == 61u,
+          "expected 61 non-null entries in compact_systems");
+    if (env.captured_systems_view.size() == 61u) {
+        CHECK(env.captured_systems_view[0] == &objs[0] && env.captured_systems_view[1] == &objs[1] &&
+                  env.captured_systems_view[2] == &objs[5],
+              "compact_systems order/dedup mismatch");
+        for (void* p : env.captured_systems_view) {
+            CHECK(p != &objs[2] && p != &sentinel && p != nullptr,
+                  "invalid/sentinel/null object leaked into compact_systems");
+        }
+    }
+    CHECK(env.bypass_at_postpass.size() == kM &&
+              env.bypass_at_postpass[2] == distmatrix_rva::kUnreachableDist &&
+              env.bypass_at_postpass[3] == distmatrix_rva::kUnreachableDist &&
+              env.bypass_at_postpass[4] == distmatrix_rva::kUnreachableDist,
+          "sparse compaction must sentinel-fill skipped nearest_bypass slots");
+    CHECK(env.coord_calls.size() == 2u,
+          "expected 2 secondary coordinate calls for edge (0,1), got %zu", env.coord_calls.size());
+    for (const auto& cc : env.coord_calls) {
+        CHECK(cc.tag == 0u || cc.tag == 1u, "unexpected coord call tag=%u", cc.tag);
+        const uint8_t* expected_sub = reinterpret_cast<const uint8_t*>(&objs[cc.tag]) + 0x28u;
+        CHECK(cc.receiver == expected_sub, "coord RCX must be obj + 0x28");
+    }
+
+    // Case B: missing global sentinel -> delegate to orig_recalc_fn exactly once, 0 validity calls
+    env.validity_calls.clear();
+    env.coord_calls.clear();
+    env.orig_fn_calls = 0;
+    void* null_sentinel = nullptr;
+    std::memcpy(fake_base + distmatrix_rva::kNullGalacticObjectPtr, &null_sentinel, sizeof(null_sentinel));
+    recalc_galactic_distance_matrix_for_test(
+        reinterpret_cast<uintptr_t>(fake_base), &spy_orig_recalc, nullptr, &sys_ids,
+        &fast_calls, &fb_calls, reason, sizeof(reason));
+    CHECK(fast_calls == 0u && fb_calls == 1u && env.orig_fn_calls == 1u &&
+              std::strcmp(reason, "null_global_singleton") == 0 && env.validity_calls.empty(),
+          "missing sentinel must fallback once with null_global_singleton (orig=%llu reason=%s calls=%zu)",
+          static_cast<unsigned long long>(env.orig_fn_calls), reason, env.validity_calls.size());
+
+    // Case C: sentinel with null vtbl / null slot -> 0 calls, skipped
+    for (int mode = 0; mode < 2; ++mode) {
+        env.validity_calls.clear();
+        env.orig_fn_calls = 0;
+        FakeGalacticObject bad_sent{};
+        bad_sent.primary_vtbl = (mode == 0) ? nullptr : primary_vtbl_null_slot;
+        bad_sent.secondary_vtbl = secondary_vtbl;
+        void* bad_ptr = &bad_sent;
+        std::memcpy(fake_base + distmatrix_rva::kNullGalacticObjectPtr, &bad_ptr, sizeof(bad_ptr));
+        recalc_galactic_distance_matrix_for_test(
+            reinterpret_cast<uintptr_t>(fake_base), &spy_orig_recalc, nullptr, &sys_ids,
+            &fast_calls, &fb_calls, reason, sizeof(reason));
+        // Only the 63 pooled objects invoke spy_primary_is_valid; the 3 sentinel lookups make 0 calls
+        CHECK(fast_calls == 1u && fb_calls == 0u && env.orig_fn_calls == 0u &&
+                  env.validity_calls.size() == 63u && env.trap_calls == 0u,
+              "sentinel null %s must skip with 0 sentinel calls (got %zu)",
+              mode == 0 ? "vtbl" : "slot", env.validity_calls.size());
+    }
+
+    // Case D: whole-graph fallback (inconsistent edge weight < Euclidean distance)
+    env.validity_calls.clear();
+    env.coord_calls.clear();
+    env.orig_fn_calls = 0;
+    std::memcpy(fake_base + distmatrix_rva::kNullGalacticObjectPtr, &sentinel_ptr, sizeof(sentinel_ptr));
+    edge01.weight = 50000LL;
+    edge10.weight = 50000LL;
+    recalc_galactic_distance_matrix_for_test(
+        reinterpret_cast<uintptr_t>(fake_base), &spy_orig_recalc, nullptr, &sys_ids,
+        &fast_calls, &fb_calls, reason, sizeof(reason));
+    CHECK(fast_calls == 0u && fb_calls == 1u && env.orig_fn_calls == 1u &&
+              std::strcmp(reason, "astar_consistency_unproven") == 0,
+          "inconsistent graph must trigger whole-graph fallback once (orig=%llu reason=%s)",
+          static_cast<unsigned long long>(env.orig_fn_calls), reason);
+
+    VirtualFree(fake_base, 0, MEM_RELEASE);
+    g_val_env = nullptr;
+}
+
+} // namespace
+
 int main() {
     std::printf("=== MultiThreadStellaris v3.14 Graph & AI Test Suite ===\n");
     test_pe64_binary_audit();
     test_distmatrix_csr_and_apsp();
+    test_distmatrix_validity();
     test_stage3b_portal_graph_and_lpt();
     test_stage4_dijkstra_trigger_and_lifecycle();
 
