@@ -3416,6 +3416,431 @@ void test_phase3g_ship_and_galobj_handle_views() {
     }
 }
 
+// ============================================================================
+// [Test 13] Phase 4C-2 daily SDK validity contract: exact RCX, slots, order,
+//           true/false returns, short-circuits & poison-slot isolation
+// ============================================================================
+struct DailyValidityCallLog {
+    enum Kind : uint8_t { kGalSlot1 = 1, kFleetSlot4 = 4, kPoison = 99 };
+    Kind    kind;
+    void*   rcx;
+    uint8_t ret;
+};
+
+std::vector<DailyValidityCallLog> g_daily_val_log;
+uint32_t g_daily_val_poison_calls = 0u;
+void*    g_daily_val_vis_sys[16]  = {};
+uint8_t  g_daily_val_vis_val[16]  = {};
+size_t   g_daily_val_vis_cnt      = 0u;
+void*    g_daily_val_owner_sys[16] = {};
+void*    g_daily_val_owner_val[16] = {};
+size_t   g_daily_val_owner_cnt     = 0u;
+void*    g_daily_val_hostile_a     = nullptr;
+void*    g_daily_val_hostile_b     = nullptr;
+void*    g_daily_val_rel3_a        = nullptr;
+void*    g_daily_val_intel_ptr     = nullptr;
+uint32_t g_daily_val_orig_calls    = 0u;
+
+uint8_t __fastcall mock_daily_val_gal_true(void* rcx) {
+    g_daily_val_log.push_back({DailyValidityCallLog::kGalSlot1, rcx, 1u});
+    return 1u;
+}
+
+uint8_t __fastcall mock_daily_val_gal_false(void* rcx) {
+    g_daily_val_log.push_back({DailyValidityCallLog::kGalSlot1, rcx, 0u});
+    return 0u;
+}
+
+uint8_t __fastcall mock_daily_val_fleet_true(void* rcx) {
+    g_daily_val_log.push_back({DailyValidityCallLog::kFleetSlot4, rcx, 1u});
+    return 1u;
+}
+
+uint8_t __fastcall mock_daily_val_fleet_false(void* rcx) {
+    g_daily_val_log.push_back({DailyValidityCallLog::kFleetSlot4, rcx, 0u});
+    return 0u;
+}
+
+uint8_t __fastcall mock_daily_val_poison(void* rcx) {
+    ++g_daily_val_poison_calls;
+    g_daily_val_log.push_back({DailyValidityCallLog::kPoison, rcx, 0u});
+    return 0u;
+}
+
+// Primary vtable for CGalacticObject (+0x00): ONLY slot 1 is valid; all others poisoned.
+void* const kMockDailyGalTrueVtbl[8] = {
+    reinterpret_cast<void*>(&mock_daily_val_poison),
+    reinterpret_cast<void*>(&mock_daily_val_gal_true),
+    reinterpret_cast<void*>(&mock_daily_val_poison),
+    reinterpret_cast<void*>(&mock_daily_val_poison),
+    reinterpret_cast<void*>(&mock_daily_val_poison),
+    reinterpret_cast<void*>(&mock_daily_val_poison),
+    reinterpret_cast<void*>(&mock_daily_val_poison),
+    reinterpret_cast<void*>(&mock_daily_val_poison),
+};
+
+void* const kMockDailyGalFalseVtbl[8] = {
+    reinterpret_cast<void*>(&mock_daily_val_poison),
+    reinterpret_cast<void*>(&mock_daily_val_gal_false),
+    reinterpret_cast<void*>(&mock_daily_val_poison),
+    reinterpret_cast<void*>(&mock_daily_val_poison),
+    reinterpret_cast<void*>(&mock_daily_val_poison),
+    reinterpret_cast<void*>(&mock_daily_val_poison),
+    reinterpret_cast<void*>(&mock_daily_val_poison),
+    reinterpret_cast<void*>(&mock_daily_val_poison),
+};
+
+// Secondary vtable for CFleet (+0x18): ONLY slot 4 is valid; all others poisoned.
+void* const kMockDailyFleetTrueVtbl[8] = {
+    reinterpret_cast<void*>(&mock_daily_val_poison),
+    reinterpret_cast<void*>(&mock_daily_val_poison),
+    reinterpret_cast<void*>(&mock_daily_val_poison),
+    reinterpret_cast<void*>(&mock_daily_val_poison),
+    reinterpret_cast<void*>(&mock_daily_val_fleet_true),
+    reinterpret_cast<void*>(&mock_daily_val_poison),
+    reinterpret_cast<void*>(&mock_daily_val_poison),
+    reinterpret_cast<void*>(&mock_daily_val_poison),
+};
+
+void* const kMockDailyFleetFalseVtbl[8] = {
+    reinterpret_cast<void*>(&mock_daily_val_poison),
+    reinterpret_cast<void*>(&mock_daily_val_poison),
+    reinterpret_cast<void*>(&mock_daily_val_poison),
+    reinterpret_cast<void*>(&mock_daily_val_poison),
+    reinterpret_cast<void*>(&mock_daily_val_fleet_false),
+    reinterpret_cast<void*>(&mock_daily_val_poison),
+    reinterpret_cast<void*>(&mock_daily_val_poison),
+    reinterpret_cast<void*>(&mock_daily_val_poison),
+};
+
+// Poison vtable installed at CFleet primary (+0x00) to catch missing +0x18 offset.
+void* const kMockDailyPoisonAllVtbl[8] = {
+    reinterpret_cast<void*>(&mock_daily_val_poison),
+    reinterpret_cast<void*>(&mock_daily_val_poison),
+    reinterpret_cast<void*>(&mock_daily_val_poison),
+    reinterpret_cast<void*>(&mock_daily_val_poison),
+    reinterpret_cast<void*>(&mock_daily_val_poison),
+    reinterpret_cast<void*>(&mock_daily_val_poison),
+    reinterpret_cast<void*>(&mock_daily_val_poison),
+    reinterpret_cast<void*>(&mock_daily_val_poison),
+};
+
+void __fastcall mock_daily_val_orig(void* /*c*/) { ++g_daily_val_orig_calls; }
+
+uint8_t __fastcall mock_daily_val_vis(void* /*c*/, void* sys) {
+    for (size_t i = 0; i < g_daily_val_vis_cnt; ++i) {
+        if (g_daily_val_vis_sys[i] == sys) return g_daily_val_vis_val[i];
+    }
+    return 0u;
+}
+
+void* __fastcall mock_daily_val_owner(void* sys) {
+    for (size_t i = 0; i < g_daily_val_owner_cnt; ++i) {
+        if (g_daily_val_owner_sys[i] == sys) return g_daily_val_owner_val[i];
+    }
+    return nullptr;
+}
+
+uint8_t __fastcall mock_daily_val_hostile(void* a, void* /*b*/) {
+    return (a != nullptr && (a == g_daily_val_hostile_a || a == g_daily_val_hostile_b)) ? 1u : 0u;
+}
+
+int32_t __fastcall mock_daily_val_rel(void* a, void* /*b*/) {
+    return (a != nullptr && a == g_daily_val_rel3_a) ? 3 : 0;
+}
+
+void* __fastcall mock_daily_val_intel(void* /*c*/, void* /*sys*/) {
+    return g_daily_val_intel_ptr;
+}
+
+uint8_t __fastcall mock_daily_val_has_access(void* /*c*/, int32_t /*b*/, void* /*o*/, void* /*r*/) {
+    return 0u;
+}
+
+void test_phase4c2_daily_sdk_validity_contracts() {
+    std::printf("[Test 13] Phase 4C-2 daily SDK validity contracts (RCX, slots, order, short-circuits)...\n");
+
+    constexpr size_t kMockPeSpan = 0x03400000u;
+    uint8_t* const mock_pe = static_cast<uint8_t*>(
+        VirtualAlloc(nullptr, kMockPeSpan, MEM_RESERVE, PAGE_NOACCESS));
+    CHECK(mock_pe != nullptr, "Test 13: VirtualAlloc MEM_RESERVE mock_pe");
+    if (!mock_pe) return;
+
+    auto commit_page = [&](uint32_t rva) -> bool {
+        const uintptr_t page = (reinterpret_cast<uintptr_t>(mock_pe) + rva) & ~uintptr_t{0xFFFu};
+        return VirtualAlloc(reinterpret_cast<void*>(page), 0x2000u, MEM_COMMIT, PAGE_READWRITE) != nullptr;
+    };
+    const bool ok =
+        commit_page(mts::daily_rva::kGameStatePtr) &&
+        commit_page(mts::daily_rva::kGalObjPoolPtr) &&
+        commit_page(mts::daily_rva::kNullGalObjPtr) &&
+        commit_page(mts::daily_rva::kFleetPoolPtr) &&
+        commit_page(mts::daily_rva::kNullFleetPtr) &&
+        commit_page(mts::daily_rva::kCountryPoolPtr) &&
+        commit_page(mts::daily_rva::kNullCountryPtr) &&
+        commit_page(mts::daily_rva::kStarbasePoolPtr) &&
+        commit_page(mts::daily_rva::kNullStarbasePtr) &&
+        commit_page(mts::daily_rva::kGlobalFowFlag) &&
+        commit_page(mts::daily_rva::kGlobalAiObserveFlag);
+    CHECK(ok, "Test 13: Committed sparse global pages");
+    if (!ok) {
+        VirtualFree(mock_pe, 0, MEM_RELEASE);
+        return;
+    }
+
+    std::vector<uint8_t> gamestate(0x900u, 0u);
+    std::vector<uint8_t> gal_mgr(0x1200u, 0u);
+    *reinterpret_cast<uint8_t**>(gamestate.data() + 0x750u) = gal_mgr.data();
+    *reinterpret_cast<int32_t*>(gal_mgr.data() + 0x10dcu)   = 9; // dim = 10
+
+    std::vector<uint8_t> null_gal(0x1600u, 0u);
+    *reinterpret_cast<void* const**>(null_gal.data()) = kMockDailyGalFalseVtbl;
+    *reinterpret_cast<uint32_t*>(null_gal.data() + kFixtureGalObjHandleOff) = 0xFFFFFFFFu;
+
+    std::vector<uint8_t> null_fleet(0x1400u, 0u);
+    *reinterpret_cast<void* const**>(null_fleet.data())         = kMockDailyPoisonAllVtbl;
+    *reinterpret_cast<void* const**>(null_fleet.data() + 0x18u) = kMockDailyFleetFalseVtbl;
+    *reinterpret_cast<uint32_t*>(null_fleet.data() + mts::daily_rva::kFleetHandleOff) = 0xFFFFFFFFu;
+
+    std::vector<uint8_t> null_country(0x3700u, 0u);
+    *reinterpret_cast<uint32_t*>(null_country.data() + kFixtureCountryHandleOff) = 0xFFFFFFFFu;
+
+    std::vector<uint8_t> null_sb(0x400u, 0u);
+    *reinterpret_cast<uint32_t*>(null_sb.data() + 0x20u) = 0xFFFFFFFFu;
+
+    constexpr uint32_t kSelfH    = 0x01000001u;
+    constexpr uint32_t kHostileH = 0x02000002u;
+    constexpr uint32_t kRel3H    = 0x03000003u;
+    std::vector<uint8_t> self_c(0x3700u, 0u);
+    std::vector<uint8_t> hostile_c(0x3700u, 0u);
+    std::vector<uint8_t> rel3_c(0x3700u, 0u);
+    *reinterpret_cast<uint32_t*>(self_c.data()    + kFixtureCountryHandleOff) = kSelfH;
+    *reinterpret_cast<uint32_t*>(hostile_c.data() + kFixtureCountryHandleOff) = kHostileH;
+    *reinterpret_cast<uint32_t*>(rel3_c.data()    + kFixtureCountryHandleOff) = kRel3H;
+    *reinterpret_cast<int32_t*>(self_c.data()     + mts::daily_rva::kCountrySensorCountOff) = 1;
+    g_daily_val_hostile_a = hostile_c.data();
+    g_daily_val_hostile_b = nullptr;
+    g_daily_val_rel3_a    = rel3_c.data();
+
+    auto init_fleet = [](std::vector<uint8_t>& f, void* const* sec_vt, uint32_t fh, uint32_t oh) {
+        f.assign(0x1400u, 0u);
+        *reinterpret_cast<void* const**>(f.data())         = kMockDailyPoisonAllVtbl;
+        *reinterpret_cast<void* const**>(f.data() + 0x18u) = sec_vt;
+        *reinterpret_cast<uint32_t*>(f.data() + mts::daily_rva::kFleetHandleOff)      = fh;
+        *reinterpret_cast<int32_t*>(f.data()  + mts::daily_rva::kFleetShipCountOff)   = 3;
+        *reinterpret_cast<int64_t*>(f.data()  + mts::daily_rva::kFleetPowerOff)       = 500LL;
+        *reinterpret_cast<uint32_t*>(f.data() + mts::daily_rva::kFleetOwnerHandleOff) = oh;
+    };
+
+    constexpr uint32_t kFHostTrueH  = 0x11000001u;
+    constexpr uint32_t kFHostFalseH = 0x12000002u;
+    constexpr uint32_t kFRelTrueH   = 0x13000003u;
+    constexpr uint32_t kFRelFalseH  = 0x14000004u;
+    std::vector<uint8_t> f_host_true, f_host_false, f_rel_true, f_rel_false;
+    init_fleet(f_host_true,  kMockDailyFleetTrueVtbl,  kFHostTrueH,  kHostileH);
+    init_fleet(f_host_false, kMockDailyFleetFalseVtbl, kFHostFalseH, kHostileH);
+    init_fleet(f_rel_true,   kMockDailyFleetTrueVtbl,  kFRelTrueH,   kRel3H);
+    init_fleet(f_rel_false,  kMockDailyFleetFalseVtbl, kFRelFalseH,  kRel3H);
+
+    auto init_sys = [](std::vector<uint8_t>& s, void* const* vt, uint32_t sh,
+                       const uint32_t* farr, int32_t fcnt) {
+        s.assign(0x1600u, 0u);
+        *reinterpret_cast<void* const**>(s.data())                                           = vt;
+        *reinterpret_cast<uint32_t*>(s.data() + kFixtureGalObjHandleOff)                     = sh;
+        *reinterpret_cast<uint32_t*>(s.data() + mts::daily_rva::kGalObjOwnerHandleOff)       = kSelfH;
+        *reinterpret_cast<uint32_t*>(s.data() + mts::daily_rva::kGalObjStarbaseHandleOff)    = 0xFFFFFFFFu;
+        *reinterpret_cast<const uint32_t**>(s.data() + mts::daily_rva::kGalObjFleetsDataOff) = farr;
+        *reinterpret_cast<int32_t*>(s.data() + mts::daily_rva::kGalObjFleetsCountOff)        = fcnt;
+    };
+
+    uint32_t fa0[1] = { kFHostTrueH };
+    uint32_t fa2[1] = { kFRelTrueH };
+    uint32_t fa6[1] = { kFHostFalseH };
+    uint32_t fa7[1] = { kFRelFalseH };
+
+    std::vector<uint8_t> s0, s1, s2, s3, s4, s5, s6, s7;
+    init_sys(s0, kMockDailyGalTrueVtbl,  0x20000000u, fa0,     1); // vis=3, hostile fleet valid=1 -> bit1=1
+    init_sys(s1, kMockDailyGalTrueVtbl,  0x21000001u, nullptr, 0); // vis=3, empty -> null_fleet valid=0 -> bit1=0
+    init_sys(s2, kMockDailyGalTrueVtbl,  0x22000002u, fa2,     1); // vis=1, rel3 fleet valid=1 -> bit1=1
+    init_sys(s3, kMockDailyGalTrueVtbl,  0x23000003u, nullptr, 0); // vis=1, empty -> null_fleet valid=0 -> bit1=0
+    init_sys(s4, kMockDailyGalTrueVtbl,  0x24000004u, fa2,     1); // vis=1, hostile owner -> short-circuit, NO fleet call
+    init_sys(s5, kMockDailyGalTrueVtbl,  0x25000005u, fa0,     1); // vis=0 -> short-circuit, NO fleet call
+    init_sys(s6, kMockDailyGalTrueVtbl,  0x26000006u, fa6,     1); // vis=3, hostile fleet valid=0 -> bit1=0
+    init_sys(s7, kMockDailyGalTrueVtbl,  0x27000007u, fa7,     1); // vis=1, rel3 fleet valid=0 -> bit1=0
+
+    g_daily_val_vis_cnt = 8u;
+    g_daily_val_vis_sys[0] = s0.data(); g_daily_val_vis_val[0] = 3u;
+    g_daily_val_vis_sys[1] = s1.data(); g_daily_val_vis_val[1] = 3u;
+    g_daily_val_vis_sys[2] = s2.data(); g_daily_val_vis_val[2] = 1u;
+    g_daily_val_vis_sys[3] = s3.data(); g_daily_val_vis_val[3] = 1u;
+    g_daily_val_vis_sys[4] = s4.data(); g_daily_val_vis_val[4] = 1u;
+    g_daily_val_vis_sys[5] = s5.data(); g_daily_val_vis_val[5] = 0u;
+    g_daily_val_vis_sys[6] = s6.data(); g_daily_val_vis_val[6] = 3u;
+    g_daily_val_vis_sys[7] = s7.data(); g_daily_val_vis_val[7] = 1u;
+
+    g_daily_val_owner_cnt = 8u;
+    for (size_t i = 0; i < 8u; ++i) g_daily_val_owner_val[i] = self_c.data();
+    g_daily_val_owner_sys[0] = s0.data();
+    g_daily_val_owner_sys[1] = s1.data();
+    g_daily_val_owner_sys[2] = s2.data();
+    g_daily_val_owner_sys[3] = s3.data();
+    g_daily_val_owner_sys[4] = s4.data(); g_daily_val_owner_val[4] = hostile_c.data();
+    g_daily_val_owner_sys[5] = s5.data();
+    g_daily_val_owner_sys[6] = s6.data();
+    g_daily_val_owner_sys[7] = s7.data();
+
+    std::vector<MockPoolSlot> gal_slots(10u, MockPoolSlot{0u, nullptr});
+    gal_slots[0].ptr = s0.data();
+    gal_slots[1].ptr = s1.data();
+    gal_slots[2].ptr = s2.data();
+    gal_slots[3].ptr = s3.data();
+    gal_slots[4].ptr = s4.data();
+    gal_slots[5].ptr = s5.data();
+    gal_slots[6].ptr = s6.data();
+    gal_slots[7].ptr = s7.data();
+    MockEntityPool gal_pool{};
+    gal_pool.init(gal_slots.data(), 10u, 9);
+
+    std::vector<MockPoolSlot> fleet_slots(8u, MockPoolSlot{0u, nullptr});
+    fleet_slots[1].ptr = f_host_true.data();
+    fleet_slots[2].ptr = f_host_false.data();
+    fleet_slots[3].ptr = f_rel_true.data();
+    fleet_slots[4].ptr = f_rel_false.data();
+    MockEntityPool fleet_pool{};
+    fleet_pool.init(fleet_slots.data(), 8u, 4);
+
+    std::vector<MockPoolSlot> country_slots(8u, MockPoolSlot{0u, nullptr});
+    country_slots[1].ptr = self_c.data();
+    country_slots[2].ptr = hostile_c.data();
+    country_slots[3].ptr = rel3_c.data();
+    MockEntityPool country_pool{};
+    country_pool.init(country_slots.data(), 8u, 3);
+
+    MockP2cDerivedPool sb_pool{};
+    sb_pool.init(nullptr, 0u, -1);
+
+    *reinterpret_cast<void**>(mock_pe + mts::daily_rva::kGameStatePtr)       = gamestate.data();
+    *reinterpret_cast<void**>(mock_pe + mts::daily_rva::kGalObjPoolPtr)      = gal_pool.bytes;
+    *reinterpret_cast<void**>(mock_pe + mts::daily_rva::kNullGalObjPtr)      = null_gal.data();
+    *reinterpret_cast<void**>(mock_pe + mts::daily_rva::kFleetPoolPtr)       = fleet_pool.bytes;
+    *reinterpret_cast<void**>(mock_pe + mts::daily_rva::kNullFleetPtr)       = null_fleet.data();
+    *reinterpret_cast<void**>(mock_pe + mts::daily_rva::kCountryPoolPtr)     = country_pool.bytes;
+    *reinterpret_cast<void**>(mock_pe + mts::daily_rva::kNullCountryPtr)     = null_country.data();
+    *reinterpret_cast<void**>(mock_pe + mts::daily_rva::kStarbasePoolPtr)    = sb_pool.bytes;
+    *reinterpret_cast<void**>(mock_pe + mts::daily_rva::kNullStarbasePtr)    = null_sb.data();
+    *reinterpret_cast<int32_t*>(mock_pe + mts::daily_rva::kGlobalFowFlag)    = 1;
+    *reinterpret_cast<uint8_t*>(mock_pe + mts::daily_rva::kGlobalAiObserveFlag) = 1u;
+
+    mts::DailyD4TestCallbacks cb{};
+    cb.orig_country_access   = &mock_daily_val_orig;
+    cb.fn_reserve_u16        = &mock_p2c_d4_reserve_u16;
+    cb.fn_country_vis        = &mock_daily_val_vis;
+    cb.fn_country_cloak_det  = &mock_p2c_d4_cloak_det;
+    cb.fn_fleet_cloaked      = &mock_p2c_d4_fleet_cloaked;
+    cb.fn_country_hostile    = &mock_daily_val_hostile;
+    cb.fn_country_ally       = &mock_p2c_d4_country_ally;
+    cb.fn_country_rel_type   = &mock_daily_val_rel;
+    cb.fn_galobj_owner       = &mock_daily_val_owner;
+    cb.fn_country_intel      = &mock_daily_val_intel;
+    cb.fn_country_has_access = &mock_daily_val_has_access;
+    mts::configure_opt_daily_d4_for_test(reinterpret_cast<uintptr_t>(mock_pe), cb);
+
+    // Subcase A: Full matrix across s0..s7 plus invalid sentinel handle (0xFFFFFFFFu)
+    uint32_t sys_handles_a[9] = {
+        0x20000000u, 0x21000001u, 0x22000002u, 0x23000003u,
+        0x24000004u, 0x25000005u, 0x26000006u, 0x27000007u, 0xFFFFFFFFu
+    };
+    *reinterpret_cast<uint32_t**>(gamestate.data() + 0x380u) = sys_handles_a;
+    *reinterpret_cast<int32_t*>(gamestate.data()   + 0x38cu) = 9;
+    g_daily_val_log.clear();
+    g_daily_val_poison_calls = 0u;
+    g_daily_val_orig_calls   = 0u;
+    mts::invoke_opt_daily_country_sys_access_for_test(self_c.data());
+
+    const auto* out_arr = reinterpret_cast<const MockP2cU16Array*>(
+        self_c.data() + mts::daily_rva::kCountrySysAccessArrOff);
+    CHECK(g_daily_val_orig_calls == 0u && g_daily_val_poison_calls == 0u,
+          "Test 13A: zero fallback and zero poison-slot / wrong-offset (+0x00 fleet) calls");
+    CHECK(out_arr->size == 10 && out_arr->data != nullptr &&
+          out_arr->data[0] == 0x0002u &&
+          out_arr->data[1] == 0x0000u &&
+          out_arr->data[2] == 0x0002u &&
+          out_arr->data[3] == 0x0000u &&
+          out_arr->data[4] == 0x0002u &&
+          out_arr->data[5] == 0x0004u &&
+          out_arr->data[6] == 0x0000u &&
+          out_arr->data[7] == 0x0000u,
+          "Test 13A: exact bit1/bit2 outcomes across true/false/short-circuit cases");
+
+    const DailyValidityCallLog expected_a[] = {
+        {DailyValidityCallLog::kGalSlot1,   s0.data(),                   1u},
+        {DailyValidityCallLog::kFleetSlot4, f_host_true.data()  + 0x18u, 1u},
+        {DailyValidityCallLog::kGalSlot1,   s1.data(),                   1u},
+        {DailyValidityCallLog::kFleetSlot4, null_fleet.data()   + 0x18u, 0u},
+        {DailyValidityCallLog::kGalSlot1,   s2.data(),                   1u},
+        {DailyValidityCallLog::kFleetSlot4, f_rel_true.data()   + 0x18u, 1u},
+        {DailyValidityCallLog::kGalSlot1,   s3.data(),                   1u},
+        {DailyValidityCallLog::kFleetSlot4, null_fleet.data()   + 0x18u, 0u},
+        {DailyValidityCallLog::kGalSlot1,   s4.data(),                   1u}, // hostile owner short-circuits fleet loop 2
+        {DailyValidityCallLog::kGalSlot1,   s5.data(),                   1u}, // vis=0 short-circuits fleet loops
+        {DailyValidityCallLog::kGalSlot1,   s6.data(),                   1u},
+        {DailyValidityCallLog::kFleetSlot4, f_host_false.data() + 0x18u, 0u},
+        {DailyValidityCallLog::kGalSlot1,   s7.data(),                   1u},
+        {DailyValidityCallLog::kFleetSlot4, f_rel_false.data()  + 0x18u, 0u},
+        {DailyValidityCallLog::kGalSlot1,   null_gal.data(),             0u}, // invalid handle -> null_gal (+0x00)
+    };
+    bool order_a_ok = (g_daily_val_log.size() == _countof(expected_a));
+    if (order_a_ok) {
+        for (size_t i = 0; i < _countof(expected_a); ++i) {
+            if (g_daily_val_log[i].kind != expected_a[i].kind ||
+                g_daily_val_log[i].rcx  != expected_a[i].rcx  ||
+                g_daily_val_log[i].ret  != expected_a[i].ret) {
+                order_a_ok = false;
+                break;
+            }
+        }
+    }
+    CHECK(order_a_ok,
+          "Test 13A: exact call count (15), order, slot (1 vs 4), RCX (+0x00 vs +0x18), and return bits");
+
+    // Subcase B: has_players=1 && ai_obs_flag=0 short-circuits loop 2 (intel path)
+    *reinterpret_cast<int32_t*>(self_c.data() + mts::daily_rva::kCountryPlayerCountOff) = 1;
+    *reinterpret_cast<uint8_t*>(mock_pe + mts::daily_rva::kGlobalAiObserveFlag) = 0u;
+    g_daily_val_intel_ptr = nullptr;
+    uint32_t sys_handles_b[1] = { 0x22000002u };
+    *reinterpret_cast<uint32_t**>(gamestate.data() + 0x380u) = sys_handles_b;
+    *reinterpret_cast<int32_t*>(gamestate.data()   + 0x38cu) = 1;
+    g_daily_val_log.clear();
+    g_daily_val_poison_calls = 0u;
+    mts::invoke_opt_daily_country_sys_access_for_test(self_c.data());
+    CHECK(g_daily_val_poison_calls == 0u &&
+          g_daily_val_log.size() == 1u &&
+          g_daily_val_log[0].kind == DailyValidityCallLog::kGalSlot1 &&
+          g_daily_val_log[0].rcx  == s2.data() &&
+          out_arr->data[2] == 0x0000u,
+          "Test 13B: has_players && !ai_obs_flag intel path skips fleet_is_valid completely");
+
+    // Subcase C: has_sensors=0 short-circuits both fleet loops even at vis=3
+    *reinterpret_cast<int32_t*>(self_c.data() + mts::daily_rva::kCountryPlayerCountOff) = 0;
+    *reinterpret_cast<int32_t*>(self_c.data() + mts::daily_rva::kCountrySensorCountOff) = 0;
+    *reinterpret_cast<uint8_t*>(mock_pe + mts::daily_rva::kGlobalAiObserveFlag) = 1u;
+    uint32_t sys_handles_c[1] = { 0x20000000u };
+    *reinterpret_cast<uint32_t**>(gamestate.data() + 0x380u) = sys_handles_c;
+    *reinterpret_cast<int32_t*>(gamestate.data()   + 0x38cu) = 1;
+    g_daily_val_log.clear();
+    g_daily_val_poison_calls = 0u;
+    mts::invoke_opt_daily_country_sys_access_for_test(self_c.data());
+    CHECK(g_daily_val_poison_calls == 0u &&
+          g_daily_val_log.size() == 1u &&
+          g_daily_val_log[0].kind == DailyValidityCallLog::kGalSlot1 &&
+          g_daily_val_log[0].rcx  == s0.data() &&
+          out_arr->data[0] == 0x0000u,
+          "Test 13C: !has_sensors skips fleet_is_valid completely");
+
+    mts::reset_opt_daily_phase2c_for_test();
+    VirtualFree(mock_pe, 0, MEM_RELEASE);
+}
+
 } // namespace
 
 int main() {
@@ -3432,6 +3857,7 @@ int main() {
     test_phase2d_hoisted_sparse_bfs_and_slots_view();
     test_phase3d_country_const_view_and_d5_focus_handle();
     test_phase3g_ship_and_galobj_handle_views();
+    test_phase4c2_daily_sdk_validity_contracts();
 
     std::printf("\n=== Summary: %d PASS, %d FAIL ===\n", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "target_id": "win64_v462_9281",
+  "module": "micro",
+  "status": "reviewed",
+  "target_sha256": "f7daaa215840902592b604e2a362528f2a16b01f6418cfc54a4fe4c2cd385020",
+  "review_sha256": "a4827a7facfbe1eadb020911b07fa906734b25b4eeea21054bbf56700d1f5c23",
+  "header_sha256": "b8f8e0de478754108dac0186f7bab7106796a6e636f4645220f8bca22254b706",
+  "facts_sha256": "df34157835ebfc69c785bc920c70f4dbd09315c80639fabdf7e7c058f1b33ce1"
+}

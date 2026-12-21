@@ -21,6 +21,7 @@
 #include "mts_sdk/galactic_object_view.h"
 #include "mts_sdk/ref_database_view.h"
 #include "mts_sdk/ship_view.h"
+#include "mts_sdk/win64_v462_9281/daily.h"
 #include "win64_v462_9281/layouts.g.h"
 
 namespace mts {
@@ -82,8 +83,6 @@ using CountryGetRelTypeFn  = int32_t (__fastcall*)(void* country_a, void* countr
 using GalObjGetOwnerFn     = void* (__fastcall*)(void* sys);
 using CountryGetIntelFn    = void* (__fastcall*)(void* country, void* sys);
 using CountryHasAccessFn   = uint8_t (__fastcall*)(void* country, int32_t access_type, void* owner, void* out_reason);
-using GalObjIsValidFn      = uint8_t (__fastcall*)(void* sys);
-using FleetIsValidFn       = uint8_t (__fastcall*)(void* fleet_iface);
 using TriggerEvalFn        = uint8_t (__fastcall*)(void* trigger, void* scope);
 using ScopeVecDestroyFn    = void (__fastcall*)(void* vec);
 using ScopeGetEmptyDataFn  = void* (__fastcall*)();
@@ -1052,14 +1051,17 @@ inline bool fleet_passes_hostile_filter(
 }
 
 inline bool galobj_is_valid(void* sys) noexcept {
-    void** vt = *reinterpret_cast<void***>(sys);
-    return reinterpret_cast<GalObjIsValidFn>(vt[1])(sys) != 0u;
+    void* sub = static_cast<uint8_t*>(sys) + mts::sdk::win64_v462_9281::daily::kGalObjValidReceiver.bytes();
+    void** vt = *reinterpret_cast<void***>(sub);
+    return reinterpret_cast<mts::sdk::win64_v462_9281::daily::GalObjValidFn>(
+        vt[mts::sdk::win64_v462_9281::daily::kGalObjValidSlot.slot()])(sub) != 0u;
 }
 
 inline bool fleet_is_valid(void* fleet) noexcept {
-    uint8_t* iface = static_cast<uint8_t*>(fleet) + 0x18u;
+    void* iface = static_cast<uint8_t*>(fleet) + mts::sdk::win64_v462_9281::daily::kFleetValidReceiver.bytes();
     void** vt = *reinterpret_cast<void***>(iface);
-    return reinterpret_cast<FleetIsValidFn>(vt[4])(iface) != 0u; // vfn + 0x20
+    return reinterpret_cast<mts::sdk::win64_v462_9281::daily::FleetValidFn>(
+        vt[mts::sdk::win64_v462_9281::daily::kFleetValidSlot.slot()])(iface) != 0u; // vfn + 0x20
 }
 
 void __fastcall detour_country_sys_access(void* country) {

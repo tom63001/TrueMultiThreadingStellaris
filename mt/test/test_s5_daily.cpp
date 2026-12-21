@@ -17,6 +17,9 @@
 
 namespace mts {
 bool run_s5_pacing_fixes_selftest();
+void s5_daily_test_set_pass4_vis12_callbacks(
+    int32_t (__fastcall* fn_rel_type)(void* country_a, void* country_b),
+    void*   (__fastcall* fn_get_intel)(void* country, void* sys)) noexcept;
 }
 
 namespace {
@@ -1074,6 +1077,554 @@ void test_phase3g_entity_handle_views_s5_daily() {
     VirtualFree(mock_pe, 0, MEM_RELEASE);
 }
 
+void test_phase4c2_s5_daily_validity_contracts() {
+    using Hdr = ::mts::sdk::gen::win64_v462_9281::CPdxRefDatabaseHeaderLayout;
+
+    struct Slot16 { uint64_t meta = 0; void* ptr = nullptr; };
+    struct SparsePool {
+        uint8_t             hdr[0x80]{};
+        std::vector<Slot16> slots;
+        void init(uint32_t cap, int32_t max_id) {
+            std::memset(hdr, 0, sizeof(hdr));
+            slots.assign(cap, Slot16{});
+            *reinterpret_cast<Slot16**>(hdr + Hdr::kSlotsOffset.bytes())     = cap ? slots.data() : nullptr;
+            *reinterpret_cast<uint32_t*>(hdr + Hdr::kCapacityOffset.bytes()) = cap;
+            *reinterpret_cast<int32_t*>(hdr + Hdr::kMaxIdOffset.bytes())     = max_id;
+        }
+        void put(uint32_t idx, void* obj) { slots[idx].ptr = obj; }
+    };
+    struct MockPdxU32Arr { void* vtable = nullptr; uint32_t* data = nullptr; int32_t cap = 0; int32_t size = 0; };
+    struct MockPdxU16Arr { void* vtable = nullptr; uint16_t* data = nullptr; int32_t cap = 0; int32_t size = 0; };
+
+    enum CallKind : uint8_t {
+        kKindGalObjSlot1  = 1,
+        kKindFleetSlot4   = 2,
+        kKindCountrySlot1 = 3,
+    };
+    struct CallRec {
+        CallKind kind;
+        void*    rcx;
+        uint8_t  ret;
+    };
+
+    static std::vector<CallRec> s_calls;
+    static std::vector<void*>   s_sys_blocks_seen;
+    static uint32_t             s_wrong_slot_calls      = 0;
+    static uint32_t             s_home_dist_calls       = 0;
+    static uint8_t              s_hostile_ret           = 1u;
+    static uint32_t             s_rel_type_calls        = 0;
+    static int32_t              s_rel_type_ret          = 0;
+    static void*                s_rel_type_last_owner   = nullptr;
+    static void*                s_rel_type_last_country = nullptr;
+    static uint32_t             s_get_intel_calls       = 0;
+    static uint8_t              s_intel_buf[0x40]{};
+    static int32_t              s_cloak_det_ret         = 0;
+    static uint8_t              s_fleet_cloaked_to_ret  = 0u;
+
+    s_calls.clear();
+    s_sys_blocks_seen.clear();
+    s_wrong_slot_calls      = 0;
+    s_home_dist_calls       = 0;
+    s_hostile_ret           = 1u;
+    s_rel_type_calls        = 0;
+    s_rel_type_ret          = 0;
+    s_rel_type_last_owner   = nullptr;
+    s_rel_type_last_country = nullptr;
+    s_get_intel_calls       = 0;
+    std::memset(s_intel_buf, 0, sizeof(s_intel_buf));
+    s_cloak_det_ret         = 0;
+    s_fleet_cloaked_to_ret  = 0u;
+
+    auto trap_wrong_slot = +[](void*) -> uint8_t { ++s_wrong_slot_calls; return 0u; };
+    auto gal_true_fn     = +[](void* rcx) -> uint8_t { s_calls.push_back({ kKindGalObjSlot1,  rcx, 1u }); return 1u; };
+    auto gal_false_fn    = +[](void* rcx) -> uint8_t { s_calls.push_back({ kKindGalObjSlot1,  rcx, 0u }); return 0u; };
+    auto flt_true_fn     = +[](void* rcx) -> uint8_t { s_calls.push_back({ kKindFleetSlot4,   rcx, 1u }); return 1u; };
+    auto flt_false_fn    = +[](void* rcx) -> uint8_t { s_calls.push_back({ kKindFleetSlot4,   rcx, 0u }); return 0u; };
+    auto cty_true_fn     = +[](void* rcx) -> uint8_t { s_calls.push_back({ kKindCountrySlot1, rcx, 1u }); return 1u; };
+    auto cty_false_fn    = +[](void* rcx) -> uint8_t { s_calls.push_back({ kKindCountrySlot1, rcx, 0u }); return 0u; };
+
+    auto count_kind = [](CallKind k) -> size_t {
+        size_t n = 0;
+        for (const auto& c : s_calls) if (c.kind == k) ++n;
+        return n;
+    };
+
+    // Distinct primary & secondary vtables with traps on every wrong slot/receiver combination:
+    // - CGalacticObject: +0x00 slot 1 valid; +0x00 slot 4 and +0x18 slot 1 trapped
+    // - CFleet:          +0x18 slot 4 valid; +0x00 slot 1 and +0x18 slot 1 trapped
+    // - CCountry:        +0x18 slot 1 valid; +0x00 slot 1 and +0x18 slot 4 trapped
+    void* trap_vt[6] = {
+        reinterpret_cast<void*>(trap_wrong_slot), reinterpret_cast<void*>(trap_wrong_slot),
+        reinterpret_cast<void*>(trap_wrong_slot), reinterpret_cast<void*>(trap_wrong_slot),
+        reinterpret_cast<void*>(trap_wrong_slot), reinterpret_cast<void*>(trap_wrong_slot),
+    };
+    void* gal_vt_true[6]  = { nullptr, reinterpret_cast<void*>(gal_true_fn),  nullptr, nullptr, reinterpret_cast<void*>(trap_wrong_slot), nullptr };
+    void* gal_vt_false[6] = { nullptr, reinterpret_cast<void*>(gal_false_fn), nullptr, nullptr, reinterpret_cast<void*>(trap_wrong_slot), nullptr };
+    void* flt_vt_true[6]  = { nullptr, reinterpret_cast<void*>(trap_wrong_slot), nullptr, nullptr, reinterpret_cast<void*>(flt_true_fn),  nullptr };
+    void* flt_vt_false[6] = { nullptr, reinterpret_cast<void*>(trap_wrong_slot), nullptr, nullptr, reinterpret_cast<void*>(flt_false_fn), nullptr };
+    void* cty_vt_true[6]  = { nullptr, reinterpret_cast<void*>(cty_true_fn),  nullptr, nullptr, reinterpret_cast<void*>(trap_wrong_slot), nullptr };
+    void* cty_vt_false[6] = { nullptr, reinterpret_cast<void*>(cty_false_fn), nullptr, nullptr, reinterpret_cast<void*>(trap_wrong_slot), nullptr };
+
+    constexpr size_t kMockPeSpan = 0x03500000u;
+    uint8_t* mock_pe = static_cast<uint8_t*>(VirtualAlloc(nullptr, kMockPeSpan, MEM_RESERVE, PAGE_NOACCESS));
+    check(mock_pe != nullptr, "Phase 4C-2 s5_daily: reserved mock PE");
+    if (!mock_pe) return;
+
+    auto commit_rva = [&](uint32_t rva, DWORD prot = PAGE_READWRITE) -> bool {
+        const uintptr_t page = (reinterpret_cast<uintptr_t>(mock_pe) + rva) & ~uintptr_t{0xFFFu};
+        return VirtualAlloc(reinterpret_cast<void*>(page), 0x2000u, MEM_COMMIT, prot) != nullptr;
+    };
+    const uint32_t data_rvas[] = {
+        mts::s5_daily_rva::kGameStatePtr,        mts::s5_daily_rva::kGameRuleManagerPtr,
+        mts::s5_daily_rva::kGalObjPoolPtr,       mts::s5_daily_rva::kNullGalObjPtr,
+        mts::s5_daily_rva::kCountryPoolPtr,      mts::s5_daily_rva::kNullCountryPtr,
+        mts::s5_daily_rva::kFleetPoolPtr,        mts::s5_daily_rva::kNullFleetPtr,
+        mts::s5_daily_rva::kShipPoolPtr,         mts::s5_daily_rva::kNullShipPtr,
+        mts::s5_daily_rva::kStarbasePoolPtr,     mts::s5_daily_rva::kNullStarbasePtr,
+        mts::s5_daily_rva::kGlobalFowOffFlag,    mts::s5_daily_rva::kGlobalFowModeInt,
+        mts::s5_daily_rva::kGlobalAiObserveFlag,
+        mts::s5_daily_rva::kRoleHullModTable,    mts::s5_daily_rva::kRoleArmorModTable,
+        mts::s5_daily_rva::kRoleShieldModTable,
+    };
+    bool ok = commit_rva(mts::s5_daily_rva::kShipRecalcCalcPowerRet, PAGE_EXECUTE_READWRITE);
+    for (uint32_t r : data_rvas) {
+        if (!commit_rva(r)) ok = false;
+    }
+    check(ok, "Phase 4C-2 s5_daily: committed mock PE globals");
+    if (!ok) {
+        VirtualFree(mock_pe, 0, MEM_RELEASE);
+        return;
+    }
+
+    auto make_sys = [&](uint32_t sh, uint32_t owner_h, void** prim_vt) {
+        std::vector<uint8_t> s(0x1600u, 0u);
+        *reinterpret_cast<void***>(s.data())                                               = prim_vt;
+        *reinterpret_cast<void***>(s.data() + 0x18u)                                       = trap_vt;
+        *reinterpret_cast<uint32_t*>(s.data() + kFixtureGalObjHandleOff)                   = sh;
+        *reinterpret_cast<uint32_t*>(s.data() + mts::s5_daily_rva::kGalObjOwnerHandleOff)  = owner_h;
+        *reinterpret_cast<uint32_t*>(s.data() + mts::s5_daily_rva::kGalObjStarbaseHandleOff) = 0xFFFFFFFFu;
+        return s;
+    };
+    auto make_fleet = [&](uint32_t fh, uint32_t owner_h, uint32_t sys_h, void** sec18_vt) {
+        std::vector<uint8_t> f(0x1400u, 0u);
+        *reinterpret_cast<void***>(f.data())                                              = trap_vt;
+        *reinterpret_cast<void***>(f.data() + 0x18u)                                      = sec18_vt;
+        *reinterpret_cast<uint32_t*>(f.data() + kFixtureFleetHandleOff)                   = fh;
+        *reinterpret_cast<int32_t*>(f.data() + mts::s5_daily_rva::kFleetShipCountOff)     = 1;
+        *reinterpret_cast<uint32_t*>(f.data() + mts::s5_daily_rva::kFleetOwnerHandleOff)  = owner_h;
+        *reinterpret_cast<uint32_t*>(f.data() + mts::s5_daily_rva::kFleetSysHandleOff)    = sys_h;
+        return f;
+    };
+    std::vector<uint8_t> ctype_strict(0x100u, 0u);
+    *reinterpret_cast<uint32_t*>(ctype_strict.data() + 0x80u) = (1u << 21) | (1u << 9); // strict vis, no full-vis bit 22
+    auto make_country = [&](uint32_t ch, void** sec18_vt, uint8_t* vis_buf, uint32_t* vis_flts, uint32_t* new_flts, uint16_t* acc_buf) {
+        std::vector<uint8_t> c(0x3B00u, 0u);
+        *reinterpret_cast<void***>(c.data())                                                 = trap_vt;
+        *reinterpret_cast<void***>(c.data() + 0x18u)                                         = sec18_vt;
+        *reinterpret_cast<uint32_t*>(c.data() + kFixtureCountryHandleOff)                    = ch;
+        *reinterpret_cast<const uint8_t**>(c.data() + mts::s5_daily_rva::kCountryTypePtrOff) = ctype_strict.data();
+        *reinterpret_cast<uint8_t**>(c.data() + mts::s5_daily_rva::kCountryVisDataOff)       = vis_buf;
+        *reinterpret_cast<int32_t*>(c.data() + mts::s5_daily_rva::kCountryVisLenOff)         = 32;
+        auto* va = reinterpret_cast<MockPdxU32Arr*>(c.data() + mts::s5_daily_rva::kCountryVisFleetsOff);
+        va->data = vis_flts; va->cap = 8;
+        auto* na = reinterpret_cast<MockPdxU32Arr*>(c.data() + mts::s5_daily_rva::kCountryNewlyVisFleetsOff);
+        na->data = new_flts; na->cap = 8;
+        auto* acc = reinterpret_cast<MockPdxU16Arr*>(c.data() + mts::s5_daily_rva::kCountrySysAccessArrOff);
+        acc->data = acc_buf; acc->cap = 32;
+        return c;
+    };
+
+    std::vector<uint8_t> vis_zero(32u, 0u), vis_sys5(32u, 0u);
+    vis_sys5[5] = 3u;
+    uint32_t vf_valid[8]{}, nf_valid[8]{}, vf_invalid[8]{}, nf_invalid[8]{};
+    uint16_t acc_valid[32]{}, acc_invalid[32]{};
+
+    auto cty_valid   = make_country(0x01000001u, cty_vt_true,  vis_zero.data(), vf_valid,   nf_valid,   acc_valid);
+    auto cty_invalid = make_country(0x01000002u, cty_vt_false, vis_zero.data(), vf_invalid, nf_invalid, acc_invalid);
+    auto cty_owner   = make_country(0x01000003u, cty_vt_true,  vis_zero.data(), nullptr,    nullptr,    nullptr);
+
+    auto sys_valid   = make_sys(0x02000005u, 0x01000003u, gal_vt_true);
+    auto sys_invalid = make_sys(0x02000006u, 0x01000003u, gal_vt_false);
+
+    auto flt_valid   = make_fleet(0x0300000Au, 0x01000003u, 0x02000005u, flt_vt_true);
+    auto flt_invalid = make_fleet(0x0300000Bu, 0x01000003u, 0x02000005u, flt_vt_false);
+
+    const uint32_t sys5_fleets[] = { 0x0300000Au };
+    *reinterpret_cast<const uint32_t**>(sys_valid.data() + mts::s5_daily_rva::kGalObjFleetsDataOff) = sys5_fleets;
+    *reinterpret_cast<int32_t*>(sys_valid.data() + mts::s5_daily_rva::kGalObjFleetsCountOff)        = 1;
+
+    SparsePool gal_pool{}, fleet_pool{}, ship_pool{}, country_pool{}, starbase_pool{};
+    gal_pool.init(32u, 6);
+    gal_pool.put(5u, sys_valid.data());
+    gal_pool.put(6u, sys_invalid.data());
+    fleet_pool.init(32u, 11);
+    fleet_pool.put(10u, flt_valid.data());
+    fleet_pool.put(11u, flt_invalid.data());
+    country_pool.init(32u, 3);
+    country_pool.put(1u, cty_valid.data());
+    country_pool.put(2u, cty_invalid.data());
+    country_pool.put(3u, cty_owner.data());
+    starbase_pool.init(8u, -1);
+    ship_pool.init(8u, -1);
+
+    std::vector<uint8_t> gs(0x800u, 0u), gal_mgr(0x1100u, 0u);
+    uint8_t dummy_rmgr = 1u;
+    const uint32_t active_systems[] = { 0x02000005u, 0x02000006u };
+    const uint32_t active_fleets[]  = { 0x0300000Au, 0x0300000Bu };
+    *reinterpret_cast<uint8_t**>(gs.data() + 0x750u)        = gal_mgr.data();
+    *reinterpret_cast<int32_t*>(gal_mgr.data() + 0x106cu)   = 11;
+    *reinterpret_cast<int32_t*>(gal_mgr.data() + 0x10dcu)   = 31; // dim = 32
+    *reinterpret_cast<const uint32_t**>(gs.data() + 0x380u) = active_systems;
+    *reinterpret_cast<int32_t*>(gs.data() + 0x38cu)         = 2;
+    *reinterpret_cast<const uint32_t**>(gs.data() + 0x2f0u) = active_fleets;
+    *reinterpret_cast<int32_t*>(gs.data() + 0x2fcu)         = 2;
+
+    *reinterpret_cast<void**>(mock_pe + mts::s5_daily_rva::kGameStatePtr)          = gs.data();
+    *reinterpret_cast<void**>(mock_pe + mts::s5_daily_rva::kGameRuleManagerPtr)    = &dummy_rmgr;
+    *reinterpret_cast<void**>(mock_pe + mts::s5_daily_rva::kGalObjPoolPtr)         = gal_pool.hdr;
+    *reinterpret_cast<void**>(mock_pe + mts::s5_daily_rva::kNullGalObjPtr)         = nullptr;
+    *reinterpret_cast<void**>(mock_pe + mts::s5_daily_rva::kCountryPoolPtr)        = country_pool.hdr;
+    *reinterpret_cast<void**>(mock_pe + mts::s5_daily_rva::kNullCountryPtr)        = nullptr;
+    *reinterpret_cast<void**>(mock_pe + mts::s5_daily_rva::kFleetPoolPtr)          = fleet_pool.hdr;
+    *reinterpret_cast<void**>(mock_pe + mts::s5_daily_rva::kNullFleetPtr)          = nullptr;
+    *reinterpret_cast<void**>(mock_pe + mts::s5_daily_rva::kShipPoolPtr)           = ship_pool.hdr;
+    *reinterpret_cast<void**>(mock_pe + mts::s5_daily_rva::kNullShipPtr)           = nullptr;
+    *reinterpret_cast<void**>(mock_pe + mts::s5_daily_rva::kStarbasePoolPtr)       = starbase_pool.hdr;
+    *reinterpret_cast<void**>(mock_pe + mts::s5_daily_rva::kNullStarbasePtr)       = nullptr;
+    *reinterpret_cast<uint8_t*>(mock_pe + mts::s5_daily_rva::kGlobalFowOffFlag)    = 0u;
+    *reinterpret_cast<int32_t*>(mock_pe + mts::s5_daily_rva::kGlobalFowModeInt)    = 0;
+    *reinterpret_cast<uint8_t*>(mock_pe + mts::s5_daily_rva::kGlobalAiObserveFlag) = 0u;
+
+    // (1) Pass2 snapshot + UpdateVisibleFleets: exact RCX, order, fog-of-war short-circuit (0 calls when fow_off == 1)
+    mts::S5DailySensorTestEnv s_env{};
+    s_env.exe_base      = reinterpret_cast<uintptr_t>(mock_pe);
+    s_env.fn_sys_blocks = +[](void*, void* sys) -> uint8_t { s_sys_blocks_seen.push_back(sys); return 0u; };
+    s_env.fn_rel_flags  = +[](void*, uint32_t* out_f, void*) -> uint32_t* { *out_f = 0u; return out_f; };
+    s_env.orig_pass2_dispatch = +[](void* c1, void* c2, void*, void*) {
+        mts::s5_daily_test_invoke_update_visible_fleets(c1);
+        mts::s5_daily_test_invoke_update_visible_fleets(c2);
+    };
+    mts::s5_daily_test_configure_sensor_env(&s_env);
+
+    // fow_off = 0: both countries call country+0x18 slot 1; cty_valid sees 0 fleets (vis==0), cty_invalid gets full vision (sees flt_valid)
+    s_calls.clear();
+    s_sys_blocks_seen.clear();
+    mts::s5_daily_test_invoke_pass2_dispatch(cty_valid.data(), cty_invalid.data(), nullptr, nullptr);
+    auto* va_valid   = reinterpret_cast<MockPdxU32Arr*>(cty_valid.data()   + mts::s5_daily_rva::kCountryVisFleetsOff);
+    auto* va_invalid = reinterpret_cast<MockPdxU32Arr*>(cty_invalid.data() + mts::s5_daily_rva::kCountryVisFleetsOff);
+    check(s_wrong_slot_calls == 0u &&
+          s_sys_blocks_seen.size() == 1u && s_sys_blocks_seen[0] == sys_valid.data() &&
+          s_calls.size() == 7u &&
+          s_calls[0].kind == kKindGalObjSlot1  && s_calls[0].rcx == sys_valid.data()           && s_calls[0].ret == 1u &&
+          s_calls[1].kind == kKindGalObjSlot1  && s_calls[1].rcx == sys_invalid.data()         && s_calls[1].ret == 0u &&
+          s_calls[2].kind == kKindFleetSlot4   && s_calls[2].rcx == flt_valid.data() + 0x18u   && s_calls[2].ret == 1u &&
+          s_calls[3].kind == kKindGalObjSlot1  && s_calls[3].rcx == sys_valid.data()           && s_calls[3].ret == 1u &&
+          s_calls[4].kind == kKindFleetSlot4   && s_calls[4].rcx == flt_invalid.data() + 0x18u && s_calls[4].ret == 0u &&
+          s_calls[5].kind == kKindCountrySlot1 && s_calls[5].rcx == cty_valid.data() + 0x18u   && s_calls[5].ret == 1u &&
+          s_calls[6].kind == kKindCountrySlot1 && s_calls[6].rcx == cty_invalid.data() + 0x18u && s_calls[6].ret == 0u &&
+          va_valid->size == 0 && va_invalid->size == 1 && va_invalid->data[0] == 0x0300000Au,
+          "Phase 4C-2 s5_daily: Pass2 + UpdateVisibleFleets (fow_off=0) exact RCX, order, zero wrong-slot, and country validity branch");
+
+    // fow_off = 1: country_is_valid MUST be short-circuited (0 calls); both countries get full vision
+    *reinterpret_cast<uint8_t*>(mock_pe + mts::s5_daily_rva::kGlobalFowOffFlag) = 1u;
+    s_calls.clear();
+    mts::s5_daily_test_invoke_pass2_dispatch(cty_valid.data(), cty_invalid.data(), nullptr, nullptr);
+    check(s_wrong_slot_calls == 0u &&
+          count_kind(kKindCountrySlot1) == 0u &&
+          count_kind(kKindGalObjSlot1) == 3u &&
+          count_kind(kKindFleetSlot4) == 2u &&
+          va_valid->size == 1 && va_invalid->size == 1,
+          "Phase 4C-2 s5_daily: UpdateVisibleFleets (fow_off=1) short-circuits country_is_valid with 0 calls");
+    mts::s5_daily_test_configure_sensor_env(nullptr);
+
+    // (2) CalcPower fleet precondition-fail (null, invalid, valid) + Pass4 snapshot + compute_country_sys_access_from_snap
+    static uint8_t s_mod_buf[0x80]{};
+    static uint8_t s_ship_size_buf[0x700]{};
+    static uint8_t s_sz_entry[0x110]{};
+    static uint8_t s_des_tbl[0x40]{};
+    *reinterpret_cast<int64_t*>(s_ship_size_buf + 0x6a8u) = 100000LL;
+    *reinterpret_cast<void**>(s_sz_entry + 0x08u)         = s_ship_size_buf;
+    *reinterpret_cast<uint8_t**>(s_des_tbl + 0x20u)       = s_sz_entry;
+    *reinterpret_cast<int32_t*>(s_des_tbl + 0x2cu)        = 1;
+    void* ship_vt20[16]{};
+    ship_vt20[13] = reinterpret_cast<void*>(+[](void*, int64_t* out_ev, void*) -> int64_t* { *out_ev = 0LL; return out_ev; });
+    ship_vt20[14] = reinterpret_cast<void*>(+[](void*) -> uint8_t { return 1u; });
+    void* ship_mvt[20]{};
+    ship_mvt[18] = reinterpret_cast<void*>(+[](void*) -> void* { return s_mod_buf; });
+    void* ship_dvt[4]{};
+    ship_dvt[2] = reinterpret_cast<void*>(+[](void*) -> void* { return s_des_tbl; });
+    std::vector<uint8_t> ship_obj(0x1400u, 0u);
+    *reinterpret_cast<void***>(ship_obj.data() + 0x20u) = ship_vt20;
+    *reinterpret_cast<void***>(ship_obj.data() + 0x40u) = ship_mvt;
+    *reinterpret_cast<void***>(ship_obj.data() + mts::s5_daily_rva::kShipDesignOff) = ship_dvt;
+
+    mts::S5DailyPhase3GTestEnv p3g{};
+    p3g.exe_base           = reinterpret_cast<uintptr_t>(mock_pe);
+    p3g.mod_epoch          = 1u;
+    p3g.fn_fleet_home_dist = +[](void*) -> uint32_t { ++s_home_dist_calls; return 2u; };
+    p3g.fn_ship_calc_dps   = +[](int64_t* out_d, void*, const void*, void*, uint8_t, void*) -> int64_t* { *out_d = 0LL; return out_d; };
+    p3g.fn_size_power_flag = +[](const void*) -> uint8_t { return 0u; };
+    p3g.fn_combine_power   = +[](int64_t* out_p, const int64_t*, uint8_t) -> int64_t* { *out_p = 1LL; return out_p; };
+    p3g.fn_reserve_u16     = +[](void*, int32_t) {};
+    p3g.fn_cloak_det       = +[](void*, uint32_t) -> int32_t { return s_cloak_det_ret; };
+    p3g.fn_fleet_cloaked_to= +[](void*, void*) -> uint8_t { return s_fleet_cloaked_to_ret; };
+    p3g.fn_is_hostile      = +[](void*, void*) -> uint8_t { return s_hostile_ret; };
+    p3g.fn_is_ally         = +[](void*, void*) -> uint8_t { return 0u; };
+    p3g.fn_has_access      = +[](void*, int32_t, void*, void*) -> uint8_t { return 0u; };
+    mts::s5_daily_test_configure_phase3g_env(&p3g);
+    mts::s5_daily_test_set_pass4_vis12_callbacks(
+        +[](void* f_owner, void* country) -> int32_t {
+            ++s_rel_type_calls;
+            s_rel_type_last_owner   = f_owner;
+            s_rel_type_last_country = country;
+            return s_rel_type_ret;
+        },
+        +[](void*, void*) -> void* {
+            ++s_get_intel_calls;
+            return s_intel_buf;
+        });
+
+    auto calc_pow = mts::s5_daily_test_get_calc_power_detour();
+    int64_t out_p = 0;
+
+    // Null fleet -> 0 calls to fleet_is_valid, 0 calls to fn_fleet_home_dist
+    *reinterpret_cast<uint32_t*>(ship_obj.data() + mts::s5_daily_rva::kShipFleetHandleOff) = 0xFFFFFFFFu;
+    s_calls.clear(); s_home_dist_calls = 0u;
+    calc_pow(&out_p, ship_obj.data());
+    check(s_wrong_slot_calls == 0u && count_kind(kKindFleetSlot4) == 0u && s_home_dist_calls == 0u,
+          "Phase 4C-2 s5_daily: CalcPower with null fleet skips fleet_is_valid and home_dist (0 calls)");
+
+    // Invalid fleet -> 1 call to fleet+0x18 slot 4, 0 calls to fn_fleet_home_dist
+    *reinterpret_cast<uint32_t*>(ship_obj.data() + mts::s5_daily_rva::kShipFleetHandleOff) = 0x0300000Bu;
+    s_calls.clear(); s_home_dist_calls = 0u;
+    calc_pow(&out_p, ship_obj.data());
+    check(s_wrong_slot_calls == 0u && s_calls.size() == 1u &&
+          s_calls[0].kind == kKindFleetSlot4 && s_calls[0].rcx == flt_invalid.data() + 0x18u && s_calls[0].ret == 0u &&
+          s_home_dist_calls == 0u,
+          "Phase 4C-2 s5_daily: CalcPower with invalid fleet calls fleet+0x18 slot 4 once and short-circuits home_dist");
+
+    // Valid fleet -> 1 call to fleet+0x18 slot 4, 1 call to fn_fleet_home_dist
+    *reinterpret_cast<uint32_t*>(ship_obj.data() + mts::s5_daily_rva::kShipFleetHandleOff) = 0x0300000Au;
+    s_calls.clear(); s_home_dist_calls = 0u;
+    calc_pow(&out_p, ship_obj.data());
+    check(s_wrong_slot_calls == 0u && s_calls.size() == 1u &&
+          s_calls[0].kind == kKindFleetSlot4 && s_calls[0].rcx == flt_valid.data() + 0x18u && s_calls[0].ret == 1u &&
+          s_home_dist_calls == 1u,
+          "Phase 4C-2 s5_daily: CalcPower with valid fleet calls fleet+0x18 slot 4 once and calls home_dist once");
+
+    // Pass4 snapshot: galobj valid vs invalid exact RCX & order
+    s_calls.clear();
+    int32_t dim = 0;
+    const bool snap4_ok = mts::s5_daily_test_invoke_build_pass4_snapshot(&dim);
+    check(snap4_ok && dim == 32 && s_wrong_slot_calls == 0u &&
+          s_calls.size() == 2u &&
+          s_calls[0].kind == kKindGalObjSlot1 && s_calls[0].rcx == sys_valid.data()   && s_calls[0].ret == 1u &&
+          s_calls[1].kind == kKindGalObjSlot1 && s_calls[1].rcx == sys_invalid.data() && s_calls[1].ret == 0u,
+          "Phase 4C-2 s5_daily: build_pass4_snapshot checks galobj+0x00 slot 1 in exact order with exact RCX");
+
+    // compute_country_sys_access_from_snap: fow_off == 1 short-circuits country_is_valid (0 calls) and invokes fleet_is_valid
+    *reinterpret_cast<uint8_t*>(mock_pe + mts::s5_daily_rva::kGlobalFowOffFlag) = 1u;
+    s_calls.clear(); s_hostile_ret = 1u;
+    mts::s5_daily_test_invoke_compute_sys_access(cty_valid.data(), dim);
+    check(s_wrong_slot_calls == 0u &&
+          count_kind(kKindCountrySlot1) == 0u &&
+          s_calls.size() == 1u &&
+          s_calls[0].kind == kKindFleetSlot4 && s_calls[0].rcx == flt_valid.data() + 0x18u &&
+          (acc_valid[5] & 2u) == 2u,
+          "Phase 4C-2 s5_daily: compute_country_sys_access (fow_off=1) short-circuits country_is_valid and sets bit 1 on valid hostile fleet");
+
+    // fow_off == 0, valid country (vis==0) -> country_is_valid called once, fleet_is_valid 0 calls, bit 1 clear
+    *reinterpret_cast<uint8_t*>(mock_pe + mts::s5_daily_rva::kGlobalFowOffFlag) = 0u;
+    s_calls.clear(); s_hostile_ret = 1u;
+    mts::s5_daily_test_invoke_compute_sys_access(cty_valid.data(), dim);
+    check(s_wrong_slot_calls == 0u &&
+          s_calls.size() == 1u &&
+          s_calls[0].kind == kKindCountrySlot1 && s_calls[0].rcx == cty_valid.data() + 0x18u &&
+          count_kind(kKindFleetSlot4) == 0u &&
+          (acc_valid[5] & 2u) == 0u,
+          "Phase 4C-2 s5_daily: compute_country_sys_access (fow_off=0, valid country, vis=0) calls country+0x18 slot 1 once and skips fleet_is_valid");
+
+    // fow_off == 0, invalid country (vis==0) -> full_vis=true -> calls country+0x18 slot 1 then fleet+0x18 slot 4!
+    s_calls.clear(); s_hostile_ret = 1u;
+    mts::s5_daily_test_invoke_compute_sys_access(cty_invalid.data(), dim);
+    check(s_wrong_slot_calls == 0u &&
+          s_calls.size() == 2u &&
+          s_calls[0].kind == kKindCountrySlot1 && s_calls[0].rcx == cty_invalid.data() + 0x18u && s_calls[0].ret == 0u &&
+          s_calls[1].kind == kKindFleetSlot4   && s_calls[1].rcx == flt_valid.data() + 0x18u   && s_calls[1].ret == 1u &&
+          (acc_invalid[5] & 2u) == 2u,
+          "Phase 4C-2 s5_daily: compute_country_sys_access (fow_off=0, invalid country) grants full vision and checks fleet+0x18 slot 4");
+
+    // Non-hostile fleet -> 0 calls to fleet_is_valid
+    s_calls.clear(); s_hostile_ret = 0u;
+    mts::s5_daily_test_invoke_compute_sys_access(cty_invalid.data(), dim);
+    check(s_wrong_slot_calls == 0u &&
+          s_calls.size() == 1u &&
+          s_calls[0].kind == kKindCountrySlot1 &&
+          count_kind(kKindFleetSlot4) == 0u &&
+          (acc_invalid[5] & 2u) == 0u,
+          "Phase 4C-2 s5_daily: compute_country_sys_access with non-hostile fleet skips fleet_is_valid (0 calls)");
+
+    // Hostile but invalid fleet -> fleet_is_valid called once with exact RCX, bit 1 stays clear
+    *reinterpret_cast<void***>(flt_valid.data() + 0x18u) = flt_vt_false;
+    s_calls.clear(); s_hostile_ret = 1u;
+    mts::s5_daily_test_invoke_compute_sys_access(cty_invalid.data(), dim);
+    check(s_wrong_slot_calls == 0u &&
+          s_calls.size() == 2u &&
+          s_calls[0].kind == kKindCountrySlot1 && s_calls[0].rcx == cty_invalid.data() + 0x18u &&
+          s_calls[1].kind == kKindFleetSlot4   && s_calls[1].rcx == flt_valid.data() + 0x18u   && s_calls[1].ret == 0u &&
+          (acc_invalid[5] & 2u) == 0u,
+          "Phase 4C-2 s5_daily: compute_country_sys_access with invalid hostile fleet leaves bit 1 clear");
+
+    // (3) Pass4 1 <= vis < 3 branch (opt_s5_daily.cpp:3405-3441): fn_rel_type == 3 -> fleet_is_valid (L3434)
+    *reinterpret_cast<void***>(flt_valid.data() + 0x18u) = flt_vt_true;
+    *reinterpret_cast<uint8_t*>(mock_pe + mts::s5_daily_rva::kGlobalFowOffFlag)    = 0u;
+    *reinterpret_cast<uint8_t*>(mock_pe + mts::s5_daily_rva::kGlobalAiObserveFlag) = 0u;
+    *reinterpret_cast<int32_t*>(cty_valid.data() + mts::s5_daily_rva::kCountryPlayerCountOff) = 0;
+    vis_zero[5] = 2u;
+
+    // 3a. vis=2, non-hostile owner, AI, fn_rel_type==3, fleet_is_valid==true -> bit 1 set, exact RCX & rel_type args
+    s_calls.clear(); s_hostile_ret = 0u; s_rel_type_calls = 0u; s_rel_type_ret = 3;
+    s_rel_type_last_owner = nullptr; s_rel_type_last_country = nullptr; s_get_intel_calls = 0u;
+    mts::s5_daily_test_invoke_compute_sys_access(cty_valid.data(), dim);
+    check(s_wrong_slot_calls == 0u &&
+          s_rel_type_calls == 1u &&
+          s_rel_type_last_owner == cty_owner.data() &&
+          s_rel_type_last_country == cty_valid.data() &&
+          s_get_intel_calls == 0u &&
+          s_calls.size() == 2u &&
+          s_calls[0].kind == kKindCountrySlot1 && s_calls[0].rcx == cty_valid.data() + 0x18u && s_calls[0].ret == 1u &&
+          s_calls[1].kind == kKindFleetSlot4   && s_calls[1].rcx == flt_valid.data() + 0x18u && s_calls[1].ret == 1u &&
+          (acc_valid[5] & 2u) == 2u,
+          "Phase 4C-2 s5_daily: Pass4 vis=2 rel_type==3 valid fleet calls fleet+0x18 slot 4 once and sets bit 1");
+
+    // 3b. vis=2, fn_rel_type==3, fleet_is_valid==false -> calls fleet+0x18 slot 4 once, bit 1 clear
+    *reinterpret_cast<void***>(flt_valid.data() + 0x18u) = flt_vt_false;
+    s_calls.clear(); s_hostile_ret = 0u; s_rel_type_calls = 0u; s_rel_type_ret = 3; s_get_intel_calls = 0u;
+    mts::s5_daily_test_invoke_compute_sys_access(cty_valid.data(), dim);
+    check(s_wrong_slot_calls == 0u &&
+          s_rel_type_calls == 1u && s_get_intel_calls == 0u &&
+          s_calls.size() == 2u &&
+          s_calls[0].kind == kKindCountrySlot1 && s_calls[0].rcx == cty_valid.data() + 0x18u &&
+          s_calls[1].kind == kKindFleetSlot4   && s_calls[1].rcx == flt_valid.data() + 0x18u && s_calls[1].ret == 0u &&
+          (acc_valid[5] & 2u) == 0u,
+          "Phase 4C-2 s5_daily: Pass4 vis=2 rel_type==3 invalid fleet calls fleet+0x18 slot 4 once and leaves bit 1 clear");
+
+    // 3c. vis=1, fn_rel_type!=3 -> short-circuits fleet_is_valid (0 calls), bit 1 clear
+    *reinterpret_cast<void***>(flt_valid.data() + 0x18u) = flt_vt_true;
+    vis_zero[5] = 1u;
+    s_calls.clear(); s_hostile_ret = 0u; s_rel_type_calls = 0u; s_rel_type_ret = 2; s_get_intel_calls = 0u;
+    mts::s5_daily_test_invoke_compute_sys_access(cty_valid.data(), dim);
+    check(s_wrong_slot_calls == 0u &&
+          s_rel_type_calls == 1u && s_get_intel_calls == 0u &&
+          s_calls.size() == 1u && s_calls[0].kind == kKindCountrySlot1 &&
+          count_kind(kKindFleetSlot4) == 0u &&
+          (acc_valid[5] & 2u) == 0u,
+          "Phase 4C-2 s5_daily: Pass4 vis=1 rel_type!=3 short-circuits fleet_is_valid with 0 calls");
+
+    // 3d. vis=2, hostile system owner -> short-circuits fn_rel_type and fleet_is_valid (0 calls each), sets bit 1
+    vis_zero[5] = 2u;
+    s_calls.clear(); s_hostile_ret = 1u; s_rel_type_calls = 0u; s_rel_type_ret = 3; s_get_intel_calls = 0u;
+    mts::s5_daily_test_invoke_compute_sys_access(cty_valid.data(), dim);
+    check(s_wrong_slot_calls == 0u &&
+          s_rel_type_calls == 0u && s_get_intel_calls == 0u &&
+          s_calls.size() == 1u && s_calls[0].kind == kKindCountrySlot1 &&
+          count_kind(kKindFleetSlot4) == 0u &&
+          (acc_valid[5] & 2u) == 2u,
+          "Phase 4C-2 s5_daily: Pass4 vis=2 hostile system owner short-circuits rel_type and fleet_is_valid (0 calls)");
+
+    // 3e. vis=2, has_players && !ai_obs_flag -> intel branch short-circuits rel_type and fleet_is_valid (0 calls)
+    *reinterpret_cast<int32_t*>(cty_valid.data() + mts::s5_daily_rva::kCountryPlayerCountOff) = 1;
+    *reinterpret_cast<int32_t*>(s_intel_buf + 0x24u) = 1;
+    *reinterpret_cast<uint8_t*>(mock_pe + mts::s5_daily_rva::kGlobalAiObserveFlag) = 0u;
+    s_calls.clear(); s_hostile_ret = 0u; s_rel_type_calls = 0u; s_rel_type_ret = 3; s_get_intel_calls = 0u;
+    mts::s5_daily_test_invoke_compute_sys_access(cty_valid.data(), dim);
+    check(s_wrong_slot_calls == 0u &&
+          s_get_intel_calls == 1u && s_rel_type_calls == 0u &&
+          s_calls.size() == 1u && s_calls[0].kind == kKindCountrySlot1 &&
+          count_kind(kKindFleetSlot4) == 0u &&
+          (acc_valid[5] & 2u) == 2u,
+          "Phase 4C-2 s5_daily: Pass4 vis=2 player country (ai_obs=0) takes intel branch and short-circuits fleet_is_valid (0 calls)");
+
+    // 3f. vis=2, has_players && ai_obs_flag==1 -> bypasses intel and enters rel_type==3 -> fleet_is_valid once
+    *reinterpret_cast<uint8_t*>(mock_pe + mts::s5_daily_rva::kGlobalAiObserveFlag) = 1u;
+    s_calls.clear(); s_hostile_ret = 0u; s_rel_type_calls = 0u; s_rel_type_ret = 3; s_get_intel_calls = 0u;
+    mts::s5_daily_test_invoke_compute_sys_access(cty_valid.data(), dim);
+    check(s_wrong_slot_calls == 0u &&
+          s_get_intel_calls == 0u && s_rel_type_calls == 1u &&
+          s_calls.size() == 2u &&
+          s_calls[0].kind == kKindCountrySlot1 &&
+          s_calls[1].kind == kKindFleetSlot4 && s_calls[1].rcx == flt_valid.data() + 0x18u && s_calls[1].ret == 1u &&
+          (acc_valid[5] & 2u) == 2u,
+          "Phase 4C-2 s5_daily: Pass4 vis=2 player country (ai_obs=1) falls through to rel_type==3 and calls fleet_is_valid once");
+    *reinterpret_cast<int32_t*>(cty_valid.data() + mts::s5_daily_rva::kCountryPlayerCountOff) = 0;
+    *reinterpret_cast<uint8_t*>(mock_pe + mts::s5_daily_rva::kGlobalAiObserveFlag) = 0u;
+
+    // 3g. vis=2, two fleets {flt_invalid, flt_valid}: first rel_type==3 with fleet_is_valid==false MUST break (0 calls to 2nd fleet)
+    const uint32_t sys5_fleets_pair[] = { 0x0300000Bu, 0x0300000Au };
+    *reinterpret_cast<const uint32_t**>(sys_valid.data() + mts::s5_daily_rva::kGalObjFleetsDataOff) = sys5_fleets_pair;
+    *reinterpret_cast<int32_t*>(sys_valid.data() + mts::s5_daily_rva::kGalObjFleetsCountOff)        = 2;
+    s_calls.clear();
+    const bool snap4_pair_ok = mts::s5_daily_test_invoke_build_pass4_snapshot(&dim);
+    s_calls.clear(); s_hostile_ret = 0u; s_rel_type_calls = 0u; s_rel_type_ret = 3; s_get_intel_calls = 0u;
+    mts::s5_daily_test_invoke_compute_sys_access(cty_valid.data(), dim);
+    check(snap4_pair_ok && s_wrong_slot_calls == 0u &&
+          s_rel_type_calls == 1u && s_get_intel_calls == 0u &&
+          s_calls.size() == 2u &&
+          s_calls[0].kind == kKindCountrySlot1 &&
+          s_calls[1].kind == kKindFleetSlot4 && s_calls[1].rcx == flt_invalid.data() + 0x18u && s_calls[1].ret == 0u &&
+          (acc_valid[5] & 2u) == 0u,
+          "Phase 4C-2 s5_daily: Pass4 vis=2 breaks on first rel_type==3 invalid fleet without probing second fleet");
+
+    // 3h. vis=2, undetected cloaked first fleet skips rel_type & fleet_is_valid and reaches second valid fleet
+    uint8_t cloak_obj_str5[0x10]{};
+    *reinterpret_cast<int32_t*>(cloak_obj_str5 + 0x08u) = 5;
+    *reinterpret_cast<uint32_t*>(flt_invalid.data() + mts::s5_daily_rva::kFleetFlagsOff) = (1u << 13);
+    *reinterpret_cast<uint8_t**>(flt_invalid.data() + mts::s5_daily_rva::kFleetCloakPtrOff) = cloak_obj_str5;
+    s_calls.clear();
+    const bool snap4_cloak1_ok = mts::s5_daily_test_invoke_build_pass4_snapshot(&dim);
+    s_calls.clear(); s_hostile_ret = 0u; s_rel_type_calls = 0u; s_rel_type_ret = 3;
+    s_fleet_cloaked_to_ret = 1u; s_cloak_det_ret = 2;
+    mts::s5_daily_test_invoke_compute_sys_access(cty_valid.data(), dim);
+    check(snap4_cloak1_ok && s_wrong_slot_calls == 0u &&
+          s_rel_type_calls == 1u &&
+          s_calls.size() == 2u &&
+          s_calls[0].kind == kKindCountrySlot1 &&
+          s_calls[1].kind == kKindFleetSlot4 && s_calls[1].rcx == flt_valid.data() + 0x18u && s_calls[1].ret == 1u &&
+          (acc_valid[5] & 2u) == 2u,
+          "Phase 4C-2 s5_daily: Pass4 vis=2 skips undetected cloaked fleet and probes uncloaked rel_type==3 fleet");
+
+    // 3i. vis=2, all fleets cloaked & undetected -> 0 rel_type calls, 0 fleet_is_valid calls, bit 1 clear
+    *reinterpret_cast<uint32_t*>(flt_valid.data() + mts::s5_daily_rva::kFleetFlagsOff) = (1u << 13);
+    *reinterpret_cast<uint8_t**>(flt_valid.data() + mts::s5_daily_rva::kFleetCloakPtrOff) = cloak_obj_str5;
+    s_calls.clear();
+    const bool snap4_cloak2_ok = mts::s5_daily_test_invoke_build_pass4_snapshot(&dim);
+    s_calls.clear(); s_hostile_ret = 0u; s_rel_type_calls = 0u; s_rel_type_ret = 3;
+    s_fleet_cloaked_to_ret = 1u; s_cloak_det_ret = 2;
+    mts::s5_daily_test_invoke_compute_sys_access(cty_valid.data(), dim);
+    check(snap4_cloak2_ok && s_wrong_slot_calls == 0u &&
+          s_rel_type_calls == 0u &&
+          s_calls.size() == 1u && s_calls[0].kind == kKindCountrySlot1 &&
+          count_kind(kKindFleetSlot4) == 0u &&
+          (acc_valid[5] & 2u) == 0u,
+          "Phase 4C-2 s5_daily: Pass4 vis=2 all cloaked undetected fleets short-circuit rel_type and fleet_is_valid (0 calls)");
+
+    // 3j. vis=2, empty system (fleet_cnt==0) -> 0 rel_type calls, 0 fleet_is_valid calls, bit 1 clear
+    *reinterpret_cast<int32_t*>(sys_valid.data() + mts::s5_daily_rva::kGalObjFleetsCountOff) = 0;
+    s_calls.clear();
+    const bool snap4_empty_ok = mts::s5_daily_test_invoke_build_pass4_snapshot(&dim);
+    s_calls.clear(); s_hostile_ret = 0u; s_rel_type_calls = 0u; s_rel_type_ret = 3;
+    mts::s5_daily_test_invoke_compute_sys_access(cty_valid.data(), dim);
+    check(snap4_empty_ok && s_wrong_slot_calls == 0u &&
+          s_rel_type_calls == 0u &&
+          s_calls.size() == 1u && s_calls[0].kind == kKindCountrySlot1 &&
+          count_kind(kKindFleetSlot4) == 0u &&
+          (acc_valid[5] & 2u) == 0u,
+          "Phase 4C-2 s5_daily: Pass4 vis=2 empty fleet list short-circuits rel_type and fleet_is_valid (0 calls)");
+
+    mts::s5_daily_test_configure_phase3g_env(nullptr);
+    VirtualFree(mock_pe, 0, MEM_RELEASE);
+}
+
 } // namespace
 
 int main() {
@@ -1087,6 +1638,7 @@ int main() {
     test_phase2d_sparse_pools_and_pass2_bounds();
     test_phase3d_country_const_view_s5_daily();
     test_phase3g_entity_handle_views_s5_daily();
+    test_phase4c2_s5_daily_validity_contracts();
 
     std::printf("test_s5_daily: %d passed, %d failed\n", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;

@@ -263,6 +263,192 @@ class EvidenceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "wrong units"):
             audit.check_facts(data, self.target, "ai")
 
+    def _check_validity_interface(self, module, facts, spec):
+        prefix = f"mts::sdk::{self.target}::{module}::"
+        proto_name = prefix + spec["proto"]
+        slot_name = prefix + spec["slot_name"]
+        recv_name = prefix + spec["receiver_name"]
+
+        proto, = (f for f in facts if f["kind"] == "prototype" and f["qualified_name"] == proto_name)
+        slot, = (f for f in facts if f["kind"] == "slot" and f["qualified_name"] == slot_name)
+        recv, = (f for f in facts if f["kind"] == "byte_offset" and f["qualified_name"] == recv_name)
+        slot_use, = (f for f in facts if f["kind"] == "slot_use" and f["qualified_name"] == slot_name)
+        recv_use, = (f for f in facts if f["kind"] == "byte_offset_use" and f["qualified_name"] == recv_name)
+        call, = (f for f in facts if f["kind"] == "slot_call" and f["qualified_name"] == proto_name)
+
+        self.assertEqual(proto["canonical_type"], "unsigned char (*)(void *)")
+        self.assertEqual(proto["return_type"], "unsigned char")
+        self.assertEqual(proto["parameter_types"], ["void *"])
+        self.assertEqual(proto["calling_convention"], "cdecl")
+        self.assertFalse(proto["variadic"])
+
+        self.assertEqual(slot["int_value"], spec["slot_value"])
+        self.assertEqual(recv["int_value"], spec["receiver_bytes"])
+        self.assertEqual(slot_use["canonical_type"], "const class mts::sdk::VtableSlot")
+        self.assertEqual(recv_use["canonical_type"], "const class mts::sdk::ByteOffset")
+
+        self.assertEqual(call["slot_name"], slot_name)
+        self.assertEqual(call["receiver_name"], recv_name)
+        self.assertEqual(call["receiver_base"], spec["receiver_base"])
+        self.assertEqual(call["pointer_bytes"], 8)
+        self.assertEqual(call["canonical_type"], "unsigned char (*)(void *)")
+
+        args = call["arguments"]
+        self.assertEqual(len(args), 1)
+        self.assertEqual(args[0]["index"], 0)
+        self.assertEqual(args[0]["expression"], spec["arg_expr"])
+        self.assertEqual(args[0]["canonical_type"], spec["arg_canonical_type"])
+        self.assertEqual(args[0]["converted_type"], "void *")
+        return proto, slot, recv, call
+
+    def _swap_call_field(self, data, module, record, baseline, proto_a, proto_b, field):
+        prefix = f"mts::sdk::{self.target}::{module}::"
+        mutated = copy.deepcopy(data)
+        facts = mutated["sdk_interface_facts"]
+        call_a, = (f for f in facts if f["kind"] == "slot_call" and f["qualified_name"] == prefix + proto_a)
+        call_b, = (f for f in facts if f["kind"] == "slot_call" and f["qualified_name"] == prefix + proto_b)
+        self.assertNotEqual(call_a[field], call_b[field])
+        call_a[field], call_b[field] = call_b[field], call_a[field]
+        self.assertNotEqual(audit.check_facts(mutated, self.target, module), baseline)
+        with self.assertRaises(ValueError):
+            audit.compare(record, audit.snapshot(audit.ROOT, self.target, module, mutated))
+
+    def test_batch2_micro_interfaces(self):
+        data = self.read("micro")
+        facts = data["sdk_interface_facts"]
+        record = json.loads((audit.ROOT / f"mt/sdk/evidence/{self.target}/micro.json").read_bytes())
+        baseline = audit.check_facts(data, self.target, "micro")
+        audit.compare(record, audit.snapshot(audit.ROOT, self.target, "micro", data))
+        self.assertEqual(len(facts), 18)
+
+        specs = [
+            {"proto": "FleetValidFn", "slot_name": "kFleetValidSlot", "slot_value": 4,
+             "receiver_name": "kFleetValidReceiver", "receiver_bytes": 24,
+             "receiver_base": "fleet", "arg_expr": "sub", "arg_canonical_type": "void *"},
+            {"proto": "ShipValidFn", "slot_name": "kShipValidSlot", "slot_value": 4,
+             "receiver_name": "kShipValidReceiver", "receiver_bytes": 0,
+             "receiver_base": "ship", "arg_expr": "sub", "arg_canonical_type": "void *"},
+            {"proto": "GalObjValidFn", "slot_name": "kGalObjValidSlot", "slot_value": 1,
+             "receiver_name": "kGalObjValidReceiver", "receiver_bytes": 0,
+             "receiver_base": "gal", "arg_expr": "sub", "arg_canonical_type": "void *"},
+        ]
+        call_names = [f["qualified_name"] for f in facts if f["kind"] == "slot_call"]
+        self.assertEqual(set(call_names), {f"mts::sdk::{self.target}::micro::{s['proto']}" for s in specs})
+        self.assertEqual(len(call_names), 3)
+        for spec in specs:
+            self._check_validity_interface("micro", facts, spec)
+
+        # Same-slot wrong-receiver: FleetValidFn (+0x18, slot 4) <-> ShipValidFn (+0x00, slot 4).
+        self._swap_call_field(data, "micro", record, baseline, "FleetValidFn", "ShipValidFn", "receiver_name")
+        # Same-offset wrong-slot: ShipValidFn (+0x00, slot 4) <-> GalObjValidFn (+0x00, slot 1).
+        self._swap_call_field(data, "micro", record, baseline, "ShipValidFn", "GalObjValidFn", "slot_name")
+
+    def test_batch2_daily_interfaces(self):
+        data = self.read("daily")
+        facts = data["sdk_interface_facts"]
+        record = json.loads((audit.ROOT / f"mt/sdk/evidence/{self.target}/daily.json").read_bytes())
+        baseline = audit.check_facts(data, self.target, "daily")
+        audit.compare(record, audit.snapshot(audit.ROOT, self.target, "daily", data))
+        self.assertEqual(len(facts), 12)
+
+        specs = [
+            {"proto": "GalObjValidFn", "slot_name": "kGalObjValidSlot", "slot_value": 1,
+             "receiver_name": "kGalObjValidReceiver", "receiver_bytes": 0,
+             "receiver_base": "static_cast<uint8_t*>(sys)", "arg_expr": "sub", "arg_canonical_type": "void *"},
+            {"proto": "FleetValidFn", "slot_name": "kFleetValidSlot", "slot_value": 4,
+             "receiver_name": "kFleetValidReceiver", "receiver_bytes": 24,
+             "receiver_base": "static_cast<uint8_t*>(fleet)", "arg_expr": "iface", "arg_canonical_type": "void *"},
+        ]
+        call_names = [f["qualified_name"] for f in facts if f["kind"] == "slot_call"]
+        self.assertEqual(set(call_names), {f"mts::sdk::{self.target}::daily::{s['proto']}" for s in specs})
+        self.assertEqual(len(call_names), 2)
+        for spec in specs:
+            self._check_validity_interface("daily", facts, spec)
+
+        # Receiver swap and slot swap negatives.
+        self._swap_call_field(data, "daily", record, baseline, "GalObjValidFn", "FleetValidFn", "receiver_name")
+        self._swap_call_field(data, "daily", record, baseline, "GalObjValidFn", "FleetValidFn", "slot_name")
+
+        # Drop-one-call negative must trigger orphan declaration.
+        dropped = copy.deepcopy(data)
+        target_name = f"mts::sdk::{self.target}::daily::FleetValidFn"
+        dropped_call, = (
+            f for f in dropped["sdk_interface_facts"]
+            if f["kind"] == "slot_call" and f["qualified_name"] == target_name
+        )
+        dropped["sdk_interface_facts"].remove(dropped_call)
+        with self.assertRaisesRegex(ValueError, "orphan declaration"):
+            audit.check_facts(dropped, self.target, "daily")
+        with self.assertRaisesRegex(ValueError, "orphan declaration"):
+            audit.compare(record, audit.snapshot(audit.ROOT, self.target, "daily", dropped))
+
+    def test_batch2_s5_daily_interfaces(self):
+        data = self.read("s5_daily")
+        facts = data["sdk_interface_facts"]
+        record = json.loads((audit.ROOT / f"mt/sdk/evidence/{self.target}/s5_daily.json").read_bytes())
+        baseline = audit.check_facts(data, self.target, "s5_daily")
+        audit.compare(record, audit.snapshot(audit.ROOT, self.target, "s5_daily", data))
+        self.assertEqual(len(facts), 18)
+
+        specs = [
+            {"proto": "GalObjValidFn", "slot_name": "kGalObjValidSlot", "slot_value": 1,
+             "receiver_name": "kGalObjValidReceiver", "receiver_bytes": 0,
+             "receiver_base": "static_cast<uint8_t*>(sys)", "arg_expr": "iface",
+             "arg_canonical_type": "unsigned char *"},
+            {"proto": "FleetValidFn", "slot_name": "kFleetValidSlot", "slot_value": 4,
+             "receiver_name": "kFleetValidReceiver", "receiver_bytes": 24,
+             "receiver_base": "static_cast<uint8_t*>(fleet)", "arg_expr": "iface",
+             "arg_canonical_type": "unsigned char *"},
+            {"proto": "CountryValidFn", "slot_name": "kCountryValidSlot", "slot_value": 1,
+             "receiver_name": "kCountryValidReceiver", "receiver_bytes": 24,
+             "receiver_base": "static_cast<uint8_t*>(country)", "arg_expr": "iface",
+             "arg_canonical_type": "unsigned char *"},
+        ]
+        call_names = [f["qualified_name"] for f in facts if f["kind"] == "slot_call"]
+        self.assertEqual(set(call_names), {f"mts::sdk::{self.target}::s5_daily::{s['proto']}" for s in specs})
+        self.assertEqual(len(call_names), 3)
+        for spec in specs:
+            self._check_validity_interface("s5_daily", facts, spec)
+
+        # Same-offset wrong-slot: FleetValidFn (+0x18, slot 4) <-> CountryValidFn (+0x18, slot 1).
+        self._swap_call_field(data, "s5_daily", record, baseline, "FleetValidFn", "CountryValidFn", "slot_name")
+        # Same-slot wrong-receiver: GalObjValidFn (+0x00, slot 1) <-> CountryValidFn (+0x18, slot 1).
+        self._swap_call_field(data, "s5_daily", record, baseline, "GalObjValidFn", "CountryValidFn", "receiver_name")
+
+    def test_inventory_rejects_removed_domain_with_receipt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for target, modules in audit.REQUIRED.items():
+                for module in modules:
+                    for rel in (
+                        f"mt/sdk/include/mts_sdk/{target}/{module}.h",
+                        f"mt/sdk/evidence/{target}/{module}.md",
+                        f"mt/sdk/evidence/{target}/{module}.json",
+                    ):
+                        p = root / rel
+                        p.parent.mkdir(exist_ok=True, parents=True)
+                        p.write_text("", encoding="utf-8")
+                    src = root / audit.source(target, module)
+                    src.parent.mkdir(exist_ok=True, parents=True)
+                    src.write_text(f"#include <mts_sdk/{target}/{module}.h>\n", encoding="utf-8")
+            audit.inventory(root)
+
+            for module in ("micro", "daily", "s5_daily"):
+                removed = []
+                for rel in (
+                    f"mt/sdk/include/mts_sdk/{self.target}/{module}.h",
+                    f"mt/sdk/evidence/{self.target}/{module}.md",
+                    f"mt/sdk/evidence/{self.target}/{module}.json",
+                ):
+                    p = root / rel
+                    p.unlink()
+                    removed.append(p)
+                with self.assertRaisesRegex(ValueError, f"{self.target}/{module}"):
+                    audit.inventory(root)
+                for p in removed:
+                    p.write_text("", encoding="utf-8")
+            audit.inventory(root)
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)

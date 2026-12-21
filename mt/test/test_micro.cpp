@@ -516,6 +516,12 @@ void configure_opt_micro_m1_for_test(
     void (__fastcall* fn_hangar)(uint8_t*, const void*),
     uint32_t worker_threads) noexcept;
 void invoke_opt_micro_m1_for_test(uint8_t* game_state, int64_t r12_count) noexcept;
+void configure_opt_micro_serial_post_for_test(
+    uint8_t (__fastcall* fn_fleet_is_inactive)(uint8_t*),
+    uint8_t* (__fastcall* fn_coord_get_gal_obj)(const uint8_t*),
+    uint8_t (__fastcall* fn_fleet_has_arrived)(uint8_t*),
+    void (__fastcall* fn_orig_serial_post)(uint8_t*)) noexcept;
+void invoke_opt_micro_serial_post_for_test(uint8_t* fleet_move) noexcept;
 } // namespace mts
 
 namespace {
@@ -1229,6 +1235,362 @@ void test_phase3h_entity_handle_views() {
     VirtualFree(mock_exe, 0, MEM_RELEASE);
 }
 
+void test_phase4c2_micro_validity_interfaces() {
+    std::printf("[Test 9] Phase 4C-2 micro validity interfaces (RCX, slot separation, short-circuit, order)...\n");
+
+    struct VCallEvent {
+        const char* tag;
+        uintptr_t   rcx;
+        int         slot;
+        uint8_t     ret;
+    };
+
+    static std::vector<VCallEvent> s_events;
+    static uint32_t s_trap_hits = 0;
+    static uint8_t  s_fleet_ret = 1u;
+    static uint8_t  s_ship_ret  = 1u;
+    static uint8_t  s_alive_ret = 1u;
+    static uint8_t  s_gal_ret   = 1u;
+    static uint8_t* s_gal_ptr   = nullptr;
+    static uint32_t s_coord_get_calls = 0;
+    static uint32_t s_arrived_calls   = 0;
+    static uint32_t s_post_fallback   = 0;
+    static uint32_t s_p4_combat_calls = 0;
+    static uint8_t  s_inactive_ret    = 0u;
+    static uint8_t  s_arrived_ret     = 1u;
+    static uint8_t  s_dbg_slot[0x20]{};
+
+    auto trap_fn = +[](void*) -> uint8_t {
+        ++s_trap_hits;
+        return 0u;
+    };
+    auto fleet_s4_fn = +[](void* self) -> uint8_t {
+        s_events.push_back({ "fleet_s4", reinterpret_cast<uintptr_t>(self), 4, s_fleet_ret });
+        return s_fleet_ret;
+    };
+    auto ship_s4_fn = +[](void* self) -> uint8_t {
+        s_events.push_back({ "ship_s4", reinterpret_cast<uintptr_t>(self), 4, s_ship_ret });
+        return s_ship_ret;
+    };
+    auto ship_s14_fn = +[](void* self) -> uint8_t {
+        s_events.push_back({ "ship_s14", reinterpret_cast<uintptr_t>(self), 14, s_alive_ret });
+        return s_alive_ret;
+    };
+    auto gal_s1_fn = +[](void* self) -> uint8_t {
+        s_events.push_back({ "gal_s1", reinterpret_cast<uintptr_t>(self), 1, s_gal_ret });
+        return s_gal_ret;
+    };
+
+    static void* vt_trap[16]     = {};
+    static void* vt_fleet18[16]  = {};
+    static void* vt_ship00[16]   = {};
+    static void* vt_ship20[16]   = {};
+    static void* vt_gal00[16]    = {};
+    for (int i = 0; i < 16; ++i) {
+        vt_trap[i]    = reinterpret_cast<void*>(trap_fn);
+        vt_fleet18[i] = reinterpret_cast<void*>(trap_fn);
+        vt_ship00[i]  = reinterpret_cast<void*>(trap_fn);
+        vt_ship20[i]  = reinterpret_cast<void*>(trap_fn);
+        vt_gal00[i]   = reinterpret_cast<void*>(trap_fn);
+    }
+    vt_fleet18[4] = reinterpret_cast<void*>(fleet_s4_fn);
+    vt_ship00[4]  = reinterpret_cast<void*>(ship_s4_fn);
+    vt_ship20[14] = reinterpret_cast<void*>(ship_s14_fn);
+    vt_gal00[1]   = reinterpret_cast<void*>(gal_s1_fn);
+
+    constexpr size_t kMockExeSpan = 0x03800000u;
+    uint8_t* mock_exe = static_cast<uint8_t*>(VirtualAlloc(nullptr, kMockExeSpan, MEM_RESERVE, PAGE_NOACCESS));
+    check(mock_exe != nullptr, "4C-2 micro: reserve sparse mock_exe");
+    if (!mock_exe) return;
+
+    auto commit_rva = [&](uint32_t rva) -> bool {
+        const uintptr_t pg = reinterpret_cast<uintptr_t>(mock_exe) + (rva & ~0xFFFu);
+        return VirtualAlloc(reinterpret_cast<void*>(pg), 0x2000u, MEM_COMMIT, PAGE_READWRITE) != nullptr;
+    };
+    const bool ok_pages =
+        commit_rva(mts::micro_rva::kFleetPoolPtr) &&
+        commit_rva(mts::micro_rva::kNullFleetPtr) &&
+        commit_rva(mts::micro_rva::kShipPoolPtr) &&
+        commit_rva(mts::micro_rva::kNullShipPtr) &&
+        commit_rva(mts::micro_rva::kCountryPoolPtr) &&
+        commit_rva(mts::micro_rva::kNullCountryPtr) &&
+        commit_rva(mts::micro_rva::kGalObjPoolPtr) &&
+        commit_rva(mts::micro_rva::kNullGalObjPtr) &&
+        commit_rva(mts::micro_rva::kStaticShipPtrArr) &&
+        commit_rva(mts::micro_rva::kStaticFleetHandleArr);
+    check(ok_pages, "4C-2 micro: commit sparse global pages");
+    if (!ok_pages) {
+        VirtualFree(mock_exe, 0, MEM_RELEASE);
+        return;
+    }
+
+    struct MiniPool {
+        uint8_t  hdr[0x40]{};
+        uint64_t slots[16]{};
+        void init(uint32_t cap) {
+            std::memset(hdr, 0, sizeof(hdr));
+            std::memset(slots, 0, sizeof(slots));
+            *reinterpret_cast<uint64_t**>(hdr + 0x18u) = slots;
+            *reinterpret_cast<uint32_t*>(hdr + 0x20u)  = cap;
+        }
+        void put(uint32_t slot, void* ptr) {
+            slots[static_cast<size_t>(slot) * 2u + 1u] = reinterpret_cast<uint64_t>(ptr);
+        }
+    };
+
+    MiniPool fleet_pool{}, ship_pool{}, country_pool{}, gal_pool{};
+    fleet_pool.init(4u);
+    ship_pool.init(6u);
+    country_pool.init(2u);
+    gal_pool.init(4u);
+
+    constexpr uint32_t kFleetH   = 0x11000001u;
+    constexpr uint32_t kShipH    = 0x22000002u;
+    constexpr uint32_t kShipBadH = 0x23000003u;
+    constexpr uint32_t kGalH     = 0x33000001u;
+
+    std::vector<uint8_t> fleet_obj(0x1400u, 0u), null_fleet(0x1400u, 0u);
+    std::vector<uint8_t> ship_ok(0xc00u, 0u), ship_bad(0xc00u, 0u), null_ship(0xc00u, 0u);
+    std::vector<uint8_t> country_null(0x80u, 0u);
+    std::vector<uint8_t> gal_obj(0x1300u, 0u), null_gal(0x1300u, 0u);
+
+    // Distinct primary (+0x00) and secondary (+0x18, +0x20) vtables; wrong tables hold trap_fn.
+    *reinterpret_cast<void***>(fleet_obj.data() + 0x00u) = vt_trap;
+    *reinterpret_cast<void***>(fleet_obj.data() + 0x18u) = vt_fleet18;
+    *reinterpret_cast<uint32_t*>(fleet_obj.data() + 0x30u) = kFleetH;
+    *reinterpret_cast<void***>(null_fleet.data() + 0x00u) = vt_trap;
+    *reinterpret_cast<void***>(null_fleet.data() + 0x18u) = vt_fleet18;
+    *reinterpret_cast<uint32_t*>(null_fleet.data() + 0x30u) = 0xFFFFFFFFu;
+
+    *reinterpret_cast<void***>(ship_ok.data() + 0x00u) = vt_ship00;
+    *reinterpret_cast<void***>(ship_ok.data() + 0x20u) = vt_ship20;
+    *reinterpret_cast<uint32_t*>(ship_ok.data() + 0x18u) = kShipH;
+    *reinterpret_cast<uint32_t*>(ship_ok.data() + 0xa58u) = kFleetH;
+    *reinterpret_cast<uint32_t*>(ship_ok.data() + 0x510u) = 0x04u;
+    *reinterpret_cast<int32_t*>(ship_ok.data() + 0xb1cu)  = 5;
+    *reinterpret_cast<int32_t*>(ship_ok.data() + 0x9f4u)  = 3; // inserted into aura_out->arr1 (+0x30)
+
+    *reinterpret_cast<void***>(ship_bad.data() + 0x00u) = vt_ship00;
+    *reinterpret_cast<void***>(ship_bad.data() + 0x20u) = vt_ship20;
+    *reinterpret_cast<uint32_t*>(ship_bad.data() + 0x18u) = kShipBadH;
+
+    *reinterpret_cast<void***>(null_ship.data() + 0x00u) = vt_ship00;
+    *reinterpret_cast<void***>(null_ship.data() + 0x20u) = vt_ship20;
+    *reinterpret_cast<uint32_t*>(null_ship.data() + 0x18u) = 0xFFFFFFFFu;
+
+    *reinterpret_cast<void***>(gal_obj.data() + 0x00u) = vt_gal00;
+    *reinterpret_cast<void***>(gal_obj.data() + 0x28u) = vt_trap;
+    *reinterpret_cast<uint32_t*>(gal_obj.data() + 0x08u) = kGalH;
+
+    *reinterpret_cast<void***>(null_gal.data() + 0x00u) = vt_gal00;
+    *reinterpret_cast<void***>(null_gal.data() + 0x28u) = vt_trap;
+    *reinterpret_cast<uint32_t*>(null_gal.data() + 0x08u) = 0xFFFFFFFFu;
+
+    fleet_pool.put(1u, fleet_obj.data());
+    ship_pool.put(2u, ship_ok.data());
+    ship_pool.put(3u, ship_bad.data());
+    gal_pool.put(1u, gal_obj.data());
+
+    *reinterpret_cast<void**>(mock_exe + mts::micro_rva::kFleetPoolPtr)   = fleet_pool.hdr;
+    *reinterpret_cast<void**>(mock_exe + mts::micro_rva::kNullFleetPtr)   = null_fleet.data();
+    *reinterpret_cast<void**>(mock_exe + mts::micro_rva::kShipPoolPtr)    = ship_pool.hdr;
+    *reinterpret_cast<void**>(mock_exe + mts::micro_rva::kNullShipPtr)    = null_ship.data();
+    *reinterpret_cast<void**>(mock_exe + mts::micro_rva::kCountryPoolPtr) = country_pool.hdr;
+    *reinterpret_cast<void**>(mock_exe + mts::micro_rva::kNullCountryPtr) = country_null.data();
+    *reinterpret_cast<void**>(mock_exe + mts::micro_rva::kGalObjPoolPtr)  = gal_pool.hdr;
+    *reinterpret_cast<void**>(mock_exe + mts::micro_rva::kNullGalObjPtr)  = null_gal.data();
+
+    mts::MicroPhase3HTestEnv env{};
+    env.exe_base             = reinterpret_cast<uintptr_t>(mock_exe);
+    env.fn_get_debug_tracker = +[]() -> void* { return nullptr; };
+    env.fn_get_debug_slot    = +[](void*) -> uint8_t* { return s_dbg_slot; };
+    env.fn_fleet_micro_combat = +[](uint8_t*, const mts::CombatTargetCacheRaw*) { ++s_p4_combat_calls; };
+    mts::micro_test_configure_phase3h_env(&env);
+
+    mts::configure_opt_micro_serial_post_for_test(
+        +[](uint8_t*) -> uint8_t { return s_inactive_ret; },
+        +[](const uint8_t*) -> uint8_t* { ++s_coord_get_calls; return s_gal_ptr; },
+        +[](uint8_t*) -> uint8_t { ++s_arrived_calls; return s_arrived_ret; },
+        +[](uint8_t*) { ++s_post_fallback; });
+
+    // 1. M1 (L769): fleet_s4 true proceeds to ship_s14; false short-circuits ship_s14.
+    uint8_t* m1_ships[1] = { ship_ok.data() };
+    *reinterpret_cast<uint8_t***>(mock_exe + mts::micro_rva::kStaticShipPtrArr + 0x08u) = m1_ships;
+    *reinterpret_cast<int32_t*>(mock_exe + mts::micro_rva::kStaticShipPtrArr + 0x10u)  = 1;
+    *reinterpret_cast<int32_t*>(mock_exe + mts::micro_rva::kStaticShipPtrArr + 0x14u)  = 1;
+    mts::configure_opt_micro_m1_for_test(reinterpret_cast<uintptr_t>(mock_exe), &mock_micro_ship_serial, &mock_micro_hangar_noop, 1u);
+
+    s_events.clear();
+    s_trap_hits = 0;
+    s_fleet_ret = 0u;
+    s_alive_ret = 1u;
+    mts::invoke_opt_micro_m1_for_test(nullptr, 1);
+    check(s_trap_hits == 0u && s_events.size() == 1u &&
+          std::strcmp(s_events[0].tag, "fleet_s4") == 0 &&
+          s_events[0].rcx == reinterpret_cast<uintptr_t>(fleet_obj.data() + 0x18u) &&
+          s_events[0].slot == 4 &&
+          *reinterpret_cast<const int32_t*>(ship_ok.data() + 0xb1cu) == 5 &&
+          *reinterpret_cast<const uint32_t*>(ship_ok.data() + 0x510u) == 0x04u,
+          "4C-2 micro M1: fleet_s4 false passes RCX=fleet+0x18, short-circuits ship_s14, leaves timer/flags untouched");
+
+    s_events.clear();
+    s_fleet_ret = 1u;
+    s_alive_ret = 0u;
+    mts::invoke_opt_micro_m1_for_test(nullptr, 1);
+    check(s_trap_hits == 0u && s_events.size() == 2u &&
+          std::strcmp(s_events[0].tag, "fleet_s4") == 0 &&
+          s_events[0].rcx == reinterpret_cast<uintptr_t>(fleet_obj.data() + 0x18u) &&
+          std::strcmp(s_events[1].tag, "ship_s14") == 0 &&
+          s_events[1].rcx == reinterpret_cast<uintptr_t>(ship_ok.data() + 0x20u) &&
+          *reinterpret_cast<const int32_t*>(ship_ok.data() + 0xb1cu) == 5,
+          "4C-2 micro M1: fleet_s4 true calls ship_s14 with distinct RCX=ship+0x20 and preserves false short-circuit");
+
+    // 2. M4 Phase 4 (L1291): fleet_s4 false skips fn_fleet_micro_combat; true calls it (non-combat path).
+    uint32_t p4_ids[2] = { 0xFFFFFFFFu, kFleetH };
+    *reinterpret_cast<uint32_t**>(mock_exe + mts::micro_rva::kStaticFleetHandleArr + 0x08u) = p4_ids;
+    s_events.clear();
+    s_p4_combat_calls = 0;
+    s_fleet_ret = 0u;
+    mts::micro_test_phase4_fast(1);
+    check(s_events.size() == 1u &&
+          s_events[0].rcx == reinterpret_cast<uintptr_t>(null_fleet.data() + 0x18u) &&
+          s_p4_combat_calls == 0u,
+          "4C-2 micro M4: invalid handle selects null_fleet+0x18 slot 4 and skips combat callback");
+
+    s_events.clear();
+    s_p4_combat_calls = 0;
+    s_fleet_ret = 1u;
+    mts::micro_test_phase4_fast(2);
+    check(s_events.size() == 2u &&
+          s_events[0].rcx == reinterpret_cast<uintptr_t>(null_fleet.data() + 0x18u) &&
+          s_events[1].rcx == reinterpret_cast<uintptr_t>(fleet_obj.data() + 0x18u) &&
+          s_p4_combat_calls == 2u,
+          "4C-2 micro M4: valid fleet_s4 invokes fn_fleet_micro_combat with exact RCX order");
+
+    // 3. M5 SerialPost (L1455): precondition fails skip gal_s1; gal_s1 false triggers fallback; true takes fast steady.
+    std::vector<uint8_t> fleet_move(0x290u, 0u);
+    *reinterpret_cast<uint8_t**>(fleet_move.data() + 0x08u) = fleet_obj.data();
+    // Initialize SMoveTemp at +0x188 to exact default state so reset_move_temp_fast returns without CRT ctor.
+    uint8_t* mt_def = fleet_move.data() + 0x188u;
+    *reinterpret_cast<int32_t*>(mt_def + 0x00u) = -1; // orb_id == -1
+    *reinterpret_cast<int32_t*>(mt_def + 0x38u) = -1;
+    *reinterpret_cast<int32_t*>(mt_def + 0x68u) = -1;
+    *reinterpret_cast<int32_t*>(mt_def + 0x78u) = 0xa;
+    *reinterpret_cast<int32_t*>(mt_def + 0x7cu) = -1;
+    *reinterpret_cast<int32_t*>(mt_def + 0xa0u) = -1;
+    *reinterpret_cast<int32_t*>(mt_def + 0xc8u) = -1;
+    *reinterpret_cast<int32_t*>(mt_def + 0xf0u) = -1;
+    *reinterpret_cast<uint32_t*>(fleet_move.data() + 0x180u) = 2u; // (state & ~5) != 0
+    *reinterpret_cast<uint32_t*>(fleet_obj.data() + 0x1268u) = (1u << 9); // moving, bit5==0
+    s_gal_ptr = gal_obj.data();
+
+    // 3a) Precondition fail: inactive
+    s_events.clear(); s_coord_get_calls = 0; s_arrived_calls = 0; s_post_fallback = 0;
+    s_inactive_ret = 1u;
+    mts::invoke_opt_micro_serial_post_for_test(fleet_move.data());
+    check(s_events.empty() && s_coord_get_calls == 0u && s_arrived_calls == 0u && s_post_fallback == 0u,
+          "4C-2 micro SerialPost: inactive fleet takes idle path with 0 gal_s1 calls");
+
+    // 3b) Precondition fail: bit 5 set (arrived=0 with orb_id=-1 takes fast steady)
+    s_inactive_ret = 0u;
+    *reinterpret_cast<uint32_t*>(fleet_obj.data() + 0x1268u) = (1u << 9) | (1u << 5);
+    s_events.clear(); s_coord_get_calls = 0; s_arrived_calls = 0; s_post_fallback = 0;
+    s_arrived_ret = 0u;
+    mts::invoke_opt_micro_serial_post_for_test(fleet_move.data());
+    check(s_events.empty() && s_coord_get_calls == 0u && s_arrived_calls == 1u && s_post_fallback == 0u,
+          "4C-2 micro SerialPost: bit5 set skips coord lookup and gal_s1 call");
+
+    // 3c) Precondition pass, gal_s1 == false -> fallback, 0 arrived calls
+    *reinterpret_cast<uint32_t*>(fleet_obj.data() + 0x1268u) = (1u << 9);
+    s_events.clear(); s_coord_get_calls = 0; s_arrived_calls = 0; s_post_fallback = 0;
+    s_gal_ret = 0u;
+    mts::invoke_opt_micro_serial_post_for_test(fleet_move.data());
+    check(s_events.size() == 1u &&
+          std::strcmp(s_events[0].tag, "gal_s1") == 0 &&
+          s_events[0].rcx == reinterpret_cast<uintptr_t>(gal_obj.data()) &&
+          s_events[0].slot == 1 &&
+          s_coord_get_calls == 1u && s_arrived_calls == 0u && s_post_fallback == 1u,
+          "4C-2 micro SerialPost: gal_s1 false passes RCX=gal+0x00 slot 1 and falls back with 0 arrived calls");
+
+    // 3d) Precondition pass, gal_s1 == true -> fast steady, 0 fallback
+    s_events.clear(); s_coord_get_calls = 0; s_arrived_calls = 0; s_post_fallback = 0;
+    s_gal_ret = 1u;
+    mts::invoke_opt_micro_serial_post_for_test(fleet_move.data());
+    check(s_events.size() == 1u &&
+          s_events[0].rcx == reinterpret_cast<uintptr_t>(gal_obj.data()) &&
+          s_coord_get_calls == 1u && s_arrived_calls == 1u && s_post_fallback == 0u,
+          "4C-2 micro SerialPost: gal_s1 true takes fast steady path with 0 fallbacks");
+
+    // 4. M5 ShipAura Phase 1 (L1521 gal_s1, L1535 ship_s4): same-offset different-slot & same-slot different-receiver!
+    static uint32_t s_coord_sys_h = kGalH;
+    uint8_t aura_out[0x98]{};
+    uint32_t own_ids[1] = { kShipH };
+    uint32_t arr1_buf[4]{};
+    *reinterpret_cast<uint32_t**>(aura_out + 0x38u) = arr1_buf;
+    *reinterpret_cast<int32_t*>(aura_out + 0x40u)   = 4;
+    *reinterpret_cast<uint32_t**>(fleet_obj.data() + 0x320u) = own_ids;
+    *reinterpret_cast<int32_t*>(fleet_obj.data() + 0x32cu)   = 1;
+
+    uint8_t coord_sub[0x28]{};
+    *reinterpret_cast<uint32_t*>(coord_sub + 0x20u) = s_coord_sys_h;
+    static uint8_t* s_coord_ret = coord_sub;
+    void* coord_vt[2] = { nullptr, reinterpret_cast<void*>(+[](void*) -> uint8_t* { return s_coord_ret; }) };
+    *reinterpret_cast<void***>(fleet_obj.data() + 0x38u) = coord_vt;
+
+    // 4a) gal_s1 false short-circuits n_sys_emitters and ship_s4
+    uint32_t sys_emitters[2] = { kShipBadH, kShipH };
+    *reinterpret_cast<uint32_t**>(gal_obj.data() + 0x1280u) = sys_emitters;
+    *reinterpret_cast<int32_t*>(gal_obj.data() + 0x128cu)   = 2;
+    s_events.clear();
+    s_gal_ret = 0u;
+    mts::micro_test_ship_aura_phase1(fleet_obj.data(), aura_out);
+    check(s_trap_hits == 0u && s_events.size() == 1u &&
+          std::strcmp(s_events[0].tag, "gal_s1") == 0 &&
+          s_events[0].rcx == reinterpret_cast<uintptr_t>(gal_obj.data()),
+          "4C-2 micro AuraP1: gal_s1 false short-circuits all ship_s4 calls");
+
+    // 4b) gal_s1 true, n_sys_emitters == 0 -> 0 ship_s4 calls
+    *reinterpret_cast<int32_t*>(gal_obj.data() + 0x128cu) = 0;
+    s_events.clear();
+    s_gal_ret = 1u;
+    mts::micro_test_ship_aura_phase1(fleet_obj.data(), aura_out);
+    check(s_events.size() == 1u && std::strcmp(s_events[0].tag, "gal_s1") == 0,
+          "4C-2 micro AuraP1: n_sys_emitters == 0 makes 0 ship_s4 calls");
+
+    // 4c) gal_s1 true, 2 emitters (both call ship_s4 at +0x00, dup check avoids owner callbacks)
+    *reinterpret_cast<int32_t*>(gal_obj.data() + 0x128cu) = 2;
+    *reinterpret_cast<int32_t*>(aura_out + 0x44u) = 0;
+    s_events.clear();
+    s_gal_ret = 1u;
+    s_ship_ret = 1u;
+    // ship_bad is NOT in arr1, so pass kShipH twice to stay strictly inside dup=true branch for valid ship,
+    // and first pass kShipBadH with ship_ret=0 vs kShipH with ship_ret=1 via a handle-keyed sequence!
+    static uint32_t s_seq = 0;
+    s_seq = 0;
+    vt_ship00[4] = reinterpret_cast<void*>(+[](void* self) -> uint8_t {
+        const uint8_t ret = (s_seq++ == 0u) ? 0u : 1u;
+        s_events.push_back({ "ship_s4", reinterpret_cast<uintptr_t>(self), 4, ret });
+        return ret;
+    });
+    mts::micro_test_ship_aura_phase1(fleet_obj.data(), aura_out);
+    check(s_trap_hits == 0u && s_events.size() == 3u &&
+          std::strcmp(s_events[0].tag, "gal_s1") == 0 &&
+          s_events[0].rcx == reinterpret_cast<uintptr_t>(gal_obj.data()) &&
+          s_events[0].slot == 1 &&
+          std::strcmp(s_events[1].tag, "ship_s4") == 0 &&
+          s_events[1].rcx == reinterpret_cast<uintptr_t>(ship_bad.data()) &&
+          s_events[1].slot == 4 && s_events[1].ret == 0u &&
+          std::strcmp(s_events[2].tag, "ship_s4") == 0 &&
+          s_events[2].rcx == reinterpret_cast<uintptr_t>(ship_ok.data()) &&
+          s_events[2].slot == 4 && s_events[2].ret == 1u &&
+          *reinterpret_cast<const int32_t*>(aura_out + 0x90u) == 3,
+          "4C-2 micro AuraP1: gal_s1 (+0x00 slot 1) then ship_s4 (+0x00 slot 4) order, false skip, valid dup, exact RCX");
+
+    mts::configure_opt_micro_serial_post_for_test(nullptr, nullptr, nullptr, nullptr);
+    mts::micro_test_configure_phase3h_env(nullptr);
+    VirtualFree(mock_exe, 0, MEM_RELEASE);
+}
+
 } // namespace
 
 int main() {
@@ -1241,6 +1603,7 @@ int main() {
     test_disabled_mode_and_json();
     test_phase2a_ship_array_header_migration();
     test_phase3h_entity_handle_views();
+    test_phase4c2_micro_validity_interfaces();
 
     std::printf("\n=== test_micro Summary: %d passed, %d failed ===\n", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;

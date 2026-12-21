@@ -24,6 +24,7 @@
 #include "mts_sdk/galactic_object_view.h"
 #include "mts_sdk/ref_database_view.h"
 #include "mts_sdk/ship_view.h"
+#include "mts_sdk/win64_v462_9281/s5_daily.h"
 #include "win64_v462_9281/layouts.g.h"
 
 namespace mts {
@@ -744,20 +745,24 @@ __forceinline void* resolve_cosmic_storm_pool_obj(
 }
 
 inline bool galobj_is_valid(void* sys) noexcept {
-    void** vt = *reinterpret_cast<void***>(sys);
-    return reinterpret_cast<BoolVfn0Fn>(vt[1])(sys) != 0u;
+    uint8_t* iface = static_cast<uint8_t*>(sys) + mts::sdk::win64_v462_9281::s5_daily::kGalObjValidReceiver.bytes();
+    void** vt = *reinterpret_cast<void***>(iface);
+    return reinterpret_cast<mts::sdk::win64_v462_9281::s5_daily::GalObjValidFn>(
+        vt[mts::sdk::win64_v462_9281::s5_daily::kGalObjValidSlot.slot()])(iface) != 0u;
 }
 
 inline bool fleet_is_valid(void* fleet) noexcept {
-    uint8_t* iface = static_cast<uint8_t*>(fleet) + 0x18u;
+    uint8_t* iface = static_cast<uint8_t*>(fleet) + mts::sdk::win64_v462_9281::s5_daily::kFleetValidReceiver.bytes();
     void** vt = *reinterpret_cast<void***>(iface);
-    return reinterpret_cast<BoolVfn0Fn>(vt[4])(iface) != 0u;
+    return reinterpret_cast<mts::sdk::win64_v462_9281::s5_daily::FleetValidFn>(
+        vt[mts::sdk::win64_v462_9281::s5_daily::kFleetValidSlot.slot()])(iface) != 0u;
 }
 
 inline bool country_is_valid(void* country) noexcept {
-    uint8_t* iface = static_cast<uint8_t*>(country) + 0x18u;
+    uint8_t* iface = static_cast<uint8_t*>(country) + mts::sdk::win64_v462_9281::s5_daily::kCountryValidReceiver.bytes();
     void** vt = *reinterpret_cast<void***>(iface);
-    return reinterpret_cast<BoolVfn0Fn>(vt[1])(iface) != 0u;
+    return reinterpret_cast<mts::sdk::win64_v462_9281::s5_daily::CountryValidFn>(
+        vt[mts::sdk::win64_v462_9281::s5_daily::kCountryValidSlot.slot()])(iface) != 0u;
 }
 
 // ============================================================================
@@ -4428,6 +4433,8 @@ void s5_daily_test_configure_phase3g_env(const S5DailyPhase3GTestEnv* env) {
         g_s5.fn_fleet_cloaked_to   = nullptr;
         g_s5.fn_is_hostile         = nullptr;
         g_s5.fn_is_ally            = nullptr;
+        g_s5.fn_rel_type           = nullptr;
+        g_s5.fn_get_intel          = nullptr;
         g_s5.fn_has_access         = nullptr;
         return;
     }
@@ -4452,6 +4459,8 @@ void s5_daily_test_configure_phase3g_env(const S5DailyPhase3GTestEnv* env) {
     g_s5.fn_fleet_cloaked_to   = env->fn_fleet_cloaked_to;
     g_s5.fn_is_hostile         = env->fn_is_hostile;
     g_s5.fn_is_ally            = env->fn_is_ally;
+    g_s5.fn_rel_type           = nullptr;
+    g_s5.fn_get_intel          = nullptr;
     g_s5.fn_has_access         = env->fn_has_access;
 }
 
@@ -4473,6 +4482,14 @@ bool s5_daily_test_invoke_build_pass4_snapshot(int32_t* out_dim) {
 
 void s5_daily_test_invoke_compute_sys_access(void* country, int32_t dim) {
     compute_country_sys_access_from_snap(country, dim);
+}
+
+void s5_daily_test_set_pass4_vis12_callbacks(
+    int32_t (__fastcall* fn_rel_type)(void* country_a, void* country_b),
+    void*   (__fastcall* fn_get_intel)(void* country, void* sys)) noexcept
+{
+    g_s5.fn_rel_type  = fn_rel_type;
+    g_s5.fn_get_intel = fn_get_intel;
 }
 
 } // namespace mts

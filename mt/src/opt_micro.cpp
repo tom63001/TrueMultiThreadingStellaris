@@ -17,6 +17,7 @@
 #include "mts_sdk/galactic_object_view.h"
 #include "mts_sdk/ref_database_view.h"
 #include "mts_sdk/ship_view.h"
+#include "mts_sdk/win64_v462_9281/micro.h"
 #include "win64_v462_9281/layouts.g.h"
 
 namespace mts {
@@ -673,14 +674,17 @@ inline void prefetch_ship_slot(const uint8_t* pool, uint32_t handle) {
 }
 
 inline bool call_fleet_is_valid(uint8_t* fleet) {
-    void* sub = fleet + 0x18;
+    void* sub = fleet + mts::sdk::win64_v462_9281::micro::kFleetValidReceiver.bytes();
     auto* vtbl = *reinterpret_cast<void***>(sub);
-    return reinterpret_cast<VtableBoolFn>(vtbl[4])(sub) != 0; // +0x20
+    return reinterpret_cast<mts::sdk::win64_v462_9281::micro::FleetValidFn>(
+        vtbl[mts::sdk::win64_v462_9281::micro::kFleetValidSlot.slot()])(sub) != 0;
 }
 
 inline bool call_ship_is_valid(uint8_t* ship) {
-    auto* vtbl = *reinterpret_cast<void***>(ship);
-    return reinterpret_cast<VtableBoolFn>(vtbl[4])(ship) != 0; // +0x20
+    void* sub = ship + mts::sdk::win64_v462_9281::micro::kShipValidReceiver.bytes();
+    auto* vtbl = *reinterpret_cast<void***>(sub);
+    return reinterpret_cast<mts::sdk::win64_v462_9281::micro::ShipValidFn>(
+        vtbl[mts::sdk::win64_v462_9281::micro::kShipValidSlot.slot()])(sub) != 0;
 }
 
 inline bool call_ship_is_alive(uint8_t* ship) {
@@ -690,8 +694,10 @@ inline bool call_ship_is_alive(uint8_t* ship) {
 }
 
 inline bool call_gal_obj_is_valid(uint8_t* gal) {
-    auto* vtbl = *reinterpret_cast<void***>(gal);
-    return reinterpret_cast<VtableBoolFn>(vtbl[1])(gal) != 0; // +0x08
+    void* sub = gal + mts::sdk::win64_v462_9281::micro::kGalObjValidReceiver.bytes();
+    auto* vtbl = *reinterpret_cast<void***>(sub);
+    return reinterpret_cast<mts::sdk::win64_v462_9281::micro::GalObjValidFn>(
+        vtbl[mts::sdk::win64_v462_9281::micro::kGalObjValidSlot.slot()])(sub) != 0;
 }
 
 inline bool is_fleet_in_combat_ship_check(const uint8_t* fleet) {
@@ -2110,6 +2116,26 @@ void configure_opt_micro_m1_for_test(
 
 void invoke_opt_micro_m1_for_test(uint8_t* game_state, int64_t r12_count) noexcept {
     micro_ship_serial_fast(game_state, r12_count);
+}
+
+void configure_opt_micro_serial_post_for_test(
+    uint8_t (__fastcall* fn_fleet_is_inactive)(uint8_t*),
+    uint8_t* (__fastcall* fn_coord_get_gal_obj)(const uint8_t*),
+    uint8_t (__fastcall* fn_fleet_has_arrived)(uint8_t*),
+    void (__fastcall* fn_orig_serial_post)(uint8_t*)) noexcept
+{
+    g_micro.fn_fleet_is_inactive = fn_fleet_is_inactive;
+    g_micro.fn_coord_get_gal_obj = fn_coord_get_gal_obj;
+    g_micro.fn_fleet_has_arrived = fn_fleet_has_arrived;
+    g_micro.orig_fleet_move_post = fn_orig_serial_post;
+    g_micro.m5_post_calls        = 0;
+    g_micro.m5_post_fast_idle    = 0;
+    g_micro.m5_post_fast_steady  = 0;
+    g_micro.m5_post_fallback     = 0;
+}
+
+void invoke_opt_micro_serial_post_for_test(uint8_t* fleet_move) noexcept {
+    detour_fleet_move_serial_post(fleet_move);
 }
 
 void micro_test_configure_phase3h_env(const MicroPhase3HTestEnv* env) noexcept {

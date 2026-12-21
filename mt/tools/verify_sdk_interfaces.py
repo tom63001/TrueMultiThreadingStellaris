@@ -18,7 +18,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 # Deleting a header together with its evidence must not silently drop a check.
 REQUIRED = {
-    "win64_v462_9281": {"scheduler", "s4_micro", "ai", "distmatrix"},
+    "win64_v462_9281": {"scheduler", "s4_micro", "ai", "distmatrix", "micro", "daily", "s5_daily"},
     "win64_v314_b9c5": {"scheduler", "distmatrix"},
 }
 DECLARATIONS = {"prototype", "rva", "byte_offset", "slot"}
