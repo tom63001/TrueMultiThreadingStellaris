@@ -90,6 +90,7 @@ struct alignas(kAppleCacheLine) MacDistMatrixState {
     char       last_fallback_reason[64] = {};
 
     uint64_t              verify_limit = 0;
+    bool                  strict = true;
     DistMatrixVerification verification;
     std::atomic<uint64_t> verify_total_pairs_checked{0};
     std::atomic<uint64_t> verify_total_bypass_checked{0};
@@ -535,8 +536,11 @@ void detour_recalc_galactic_distance_matrix(
         return true;
     };
     if (const char* reason = ::mts::distmatrix::consistency_failure(graph, position)) {
-        invoke_fallback(reason);
-        return;
+        if (g_dm.strict || std::strcmp(reason, ::mts::distmatrix::kUnproven) != 0) {
+            invoke_fallback(reason);
+            return;
+        }
+        dm_logf("MAC_DISTMATRIX relaxed mode: %s, distances and hops may differ from vanilla", reason);
     }
 
     // Reserve after preflight, before touching either game matrix. A failed shadow
@@ -1207,6 +1211,7 @@ MacModuleStatus init_opt_mac_distmatrix(const MacContext& ctx) {
     g_dm.cntfrq_hz    = (ctx.topo.cntfrq_hz > 0) ? ctx.topo.cntfrq_hz : 24000000ULL;
     g_dm.enabled      = mac_env_bool("MTS_OPT_DISTMATRIX", true);
     g_dm.verify_limit = parse_mac_distmatrix_verify_limit(std::getenv("MTS_DISTMATRIX_VERIFY"));
+    g_dm.strict = ::mts::distmatrix::strict_mode(g_dm.verify_limit);
 
     if (!g_dm.enabled) {
         res.enabled   = false;
@@ -1256,8 +1261,8 @@ MacModuleStatus init_opt_mac_distmatrix(const MacContext& ctx) {
             ? "off"
             : ((g_dm.verify_limit == (std::numeric_limits<uint64_t>::max)()) ? "all" : "limited");
         std::snprintf(res.detail, sizeof(res.detail),
-                      "hooked 0x%08lx (%s), p_threads=%u, verify=%s",
-                      static_cast<unsigned long>(spec.rva), spec.name, g_dm.worker_threads, vmode);
+                      "hooked 0x%08lx (%s), p_threads=%u, verify=%s, strict=%d",
+                      static_cast<unsigned long>(spec.rva), spec.name, g_dm.worker_threads, vmode, g_dm.strict ? 1 : 0);
     } else {
         g_dm.installed    = false;
         g_dm.hooks_ok     = 0;

@@ -97,6 +97,7 @@ struct DistMatrixState {
 
     // Shadow-verification state (MTS_DISTMATRIX_VERIFY: 0=off, 1=first, UINT64_MAX=all, N=first N)
     uint64_t              verify_limit = 0;
+    bool                  strict = true;
     mts::DistMatrixVerification verification;
     std::atomic<uint64_t> verify_total_pairs_checked{0};
     std::atomic<uint64_t> verify_total_bypass_checked{0};
@@ -512,8 +513,11 @@ void __fastcall detour_recalc_galactic_distance_matrix(
         return true;
     };
     if (const char* reason = ::mts::distmatrix::consistency_failure(graph, position)) {
-        invoke_fallback(reason);
-        return;
+        if (g_dm.strict || std::strcmp(reason, ::mts::distmatrix::kUnproven) != 0) {
+            invoke_fallback(reason);
+            return;
+        }
+        dm_logf("DISTMATRIX relaxed mode: %s, distances and hops may differ from vanilla", reason);
     }
 
     const auto check = g_dm.verification.reserve(g_dm.orig_recalc_fn ? g_dm.verify_limit : 0);
@@ -1172,6 +1176,7 @@ OptModuleResult init_opt_distmatrix(const MtContext& ctx) {
     if (vlen > 0 && vlen < 64) {
         g_dm.verify_limit = parse_distmatrix_verify_limit(verify_buf);
     }
+    g_dm.strict = ::mts::distmatrix::strict_mode(g_dm.verify_limit);
 
     // Choose optimal worker thread count (allow override via MTS_DISTMATRIX_THREADS).
     // Default uses all logical processors (capped at 32) because per-thread working set
@@ -1216,8 +1221,8 @@ OptModuleResult init_opt_distmatrix(const MtContext& ctx) {
             ? "off"
             : ((g_dm.verify_limit == (std::numeric_limits<uint64_t>::max)()) ? "all" : "limited");
         std::snprintf(res.summary, sizeof(res.summary),
-                      "hooked 0x%08x (RecalcGalacticDistanceMatrix), threads=%u, verify=%s",
-                      spec.rva, g_dm.worker_threads, vmode);
+                      "hooked 0x%08x (RecalcGalacticDistanceMatrix), threads=%u, verify=%s, strict=%d",
+                      spec.rva, g_dm.worker_threads, vmode, g_dm.strict ? 1 : 0);
     } else {
         g_dm.installed    = false;
         g_dm.hooks_ok     = 0;
@@ -1331,9 +1336,12 @@ void distmatrix_test_invoke_recalc(
     g_dm.worker_threads = (worker_threads > 0u) ? worker_threads : 1u;
     g_dm.orig_recalc_fn = orig_recalc_fn;
     g_dm.verify_limit   = verify_limit;
+    const bool saved_strict = g_dm.strict;
+    g_dm.strict = ::mts::distmatrix::strict_mode(verify_limit);
 
     detour_recalc_galactic_distance_matrix(self_rcx, system_ids_rdx);
 
+    g_dm.strict         = saved_strict;
     g_dm.verify_limit   = saved_verify;
     g_dm.orig_recalc_fn = saved_orig;
     g_dm.worker_threads = saved_threads;

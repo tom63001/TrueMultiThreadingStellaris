@@ -10,6 +10,11 @@ Plug-and-play universal single-binary C++20 runtime performance module for **Ste
 
 ## Quick Install & How to Use (No Mod Activation, Zero Launch Options)
 
+> **Known issue for multiplayer and upgrades**
+> Galaxy distance optimization now defaults to relaxed mode, including older INI files without the new key. **Before multiplayer**, each player using the plugin should set `MTS_DISTMATRIX_STRICT = 1` in `stellaris_mt.ini` and restart the game. The plugin does not detect lobbies. The same checksum does not guarantee sync.
+>
+> `MTS_DISTMATRIX_STRICT = 0` (default) allows the parallel solver on graphs where vanilla A* may give different hop counts or distances. This can affect expansion and claim costs. Set it to `1` for strict fallback, or set `MTS_OPT_DISTMATRIX = 0` for vanilla. Enabling distance matrix verification forces strict mode.
+
 1. **Open your Stellaris game folder**: In Steam, right-click **Stellaris** → **Manage** → **Browse local files** (the folder containing `stellaris.exe`, e.g. `...\SteamLibrary\steamapps\common\Stellaris\`).
 2. **Place `version.dll` and `stellaris_mt.ini` directly next to `stellaris.exe`** (do not leave them inside a subfolder):
    - From a **GitHub Release zip** (`stellaris_mt_universal_win64.zip`): extract `version.dll` and `stellaris_mt.ini` directly into the `Stellaris\` folder (`stellaris_mt.ini` is ready to use out of the box on both v4.6.2 and v3.14.1592653!).
@@ -34,10 +39,10 @@ Delete `version.dll` and `stellaris_mt.ini` (and optional `stellaris_mt.log`) fr
 - **Environment variables ALWAYS win over `stellaris_mt.ini`.** Any `MTS_*` variable already present in the process environment is never overwritten by `stellaris_mt.ini`.
 - **Zero-overhead pass-through default:** If `stellaris_mt.ini` is not present beside `version.dll` and no `MTS_*` environment variables are set, no hooks or patches are installed.
 - **Strict version guard:** Every hook and in-place patch verifies exact machine-code signatures against **Stellaris v4.6.2 (`9281`)** (16 top-level modules / 25 optimization submodules, 205 verified sites on Windows x64; 6 modules, 75 verified sites on macOS arm64) or **Stellaris v3.14.1592653 (`b9c5`)** (9 modules, 102 verified sites on Windows x64) before patching. On any unrecognized game version or executable, it acts as a zero-hook pass-through proxy instead of crashing.
-- **Bit-exactness & Cross-Platform Multiplayer verified:**
+- **Historical parity and multiplayer tests** (relaxed mode is outside this guarantee)
   - **Stellaris v4.6.2 (`9281`)**: **100.000% SHA-256 bit-identical** `debug_dumpgamestate` parity on 30-day test saves (`9,529,518 bytes`, `0` diffs; `3,846,550` live shadow checks + `15,011+` combat shadow checks, `0` mismatches), 80-year continuous 5,000-star stability run (`2220 -> 2300`, `0` crashes, flat `PeakWS = 5,268 MB`), and `149.7M+` live modded shadow checks on historical v4.6.1 (`25d2`) with `0` mismatches.
   - **Stellaris v3.14.1592653 (`b9c5`)**: **100.000% SHA-256 bit-identical** `debug_dumpgamestate` parity on 30-day test saves (`11,859,109 bytes`, `random_count` delta `0`), plus `4.81M` new-game smoke shadow checks across all 9/9 modules with `0` mismatches.
-  - **Cross-OS & Cross-ISA Live Multiplayer**: Verified across **Windows `x64` (AVX2) <-> macOS Apple Silicon `arm64` (NEON)** dual-client live multiplayer over multiple in-game months with **`-deepsyncscan`** enabled and **`0` OOS** (works in mixed lobbies with vanilla peers; having all human players install `stellaris_mt` unlocks full multi-threaded tick speed for the entire lobby).
+  - Earlier Windows x64 and macOS arm64 sessions with `-deepsyncscan` recorded zero desyncs over multiple game months. Use strict mode before joining or hosting a game.
 - **Supply-Chain Provenance & SBOM Verification:** Official GitHub Releases publish CycloneDX 1.5 SBOMs (`sbom-*.cdx.json`), Microsoft Defender + ClamAV + Grype scan reports (`security-report-*.json`), and SLSA build-provenance attestations for both the `.zip` archives and standalone binaries (`gh attestation verify version.dll --repo tom63001/TrueMultiThreadingStellaris` / `gh attestation verify libstellaris_mt.dylib --repo tom63001/TrueMultiThreadingStellaris`).
 - **Code Signing & Privacy Policy:** See [CODE_SIGNING_POLICY.md](../../CODE_SIGNING_POLICY.md) (`https://github.com/tom63001/TrueMultiThreadingStellaris/blob/main/CODE_SIGNING_POLICY.md`) for SignPath Foundation Windows Authenticode signing governance, PE64 post-signing byte-equivalence verification, and our strict zero-network, zero-telemetry offline privacy policy.
 

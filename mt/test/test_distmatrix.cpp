@@ -1431,6 +1431,8 @@ void test_phase3e_galactic_object_view() {
             const int64_t far_x = 200000;
             std::memcpy(objs[3].raw + 0x38, &far_x, sizeof(far_x));
             for (uint64_t limit : {0ULL, 1ULL}) {
+                // Explicit strict mode and verification both retain the old preflight.
+                SetEnvironmentVariableW(L"MTS_DISTMATRIX_STRICT", limit ? L"0" : L"1");
                 const auto before = mts::get_opt_distmatrix_stats();
                 mts::distmatrix_test_invoke_recalc(reinterpret_cast<uintptr_t>(mock_pe), 2u,
                     &p3e_mock_orig_recalc, nullptr, &sys_arr, limit);
@@ -1440,7 +1442,22 @@ void test_phase3e_galactic_object_view() {
                       std::strcmp(after.last_fallback_reason, "astar_consistency_unproven") == 0 &&
                       hop_mat->values.data[tri_at(0, 3)] == 99, "Unsafe graph wrote the matrix or spent verification quota");
             }
-            CHECK(rt.orig_calls == 2u, "Unsafe input must delegate with or without VERIFY");
+            CHECK(rt.orig_calls == 2u, "Strict mode and verification must delegate");
+            SetEnvironmentVariableW(L"MTS_DISTMATRIX_STRICT", nullptr);
+            const auto before_relaxed = mts::get_opt_distmatrix_stats();
+            mts::distmatrix_test_invoke_recalc(reinterpret_cast<uintptr_t>(mock_pe), 2u,
+                &p3e_mock_orig_recalc, nullptr, &sys_arr);
+            const auto relaxed = mts::get_opt_distmatrix_stats();
+            CHECK(relaxed.fast_calls == before_relaxed.fast_calls + 1 && rt.orig_calls == 2u &&
+                  hop_mat->values.data[tri_at(0, 3)] == saved_hop, "Default must solve an unproven graph");
+            const int64_t invalid_x = mts::distmatrix::kCoordinateLimit + 1;
+            std::memcpy(objs[3].raw + 0x38, &invalid_x, sizeof(invalid_x));
+            mts::distmatrix_test_invoke_recalc(reinterpret_cast<uintptr_t>(mock_pe), 2u,
+                &p3e_mock_orig_recalc, nullptr, &sys_arr);
+            const auto invalid = mts::get_opt_distmatrix_stats();
+            CHECK(invalid.fast_calls == relaxed.fast_calls && rt.orig_calls == 3u &&
+                  std::strcmp(invalid.last_fallback_reason, "coordinate_range") == 0,
+                  "Relaxed mode must retain coordinate validation");
             std::memset(objs[3].raw + 0x38, 0, sizeof(far_x));
             hop_mat->values.data[tri_at(0, 3)] = saved_hop;
             rt.orig_calls = 0;
@@ -1499,6 +1516,12 @@ void test_phase3e_galactic_object_view() {
 
 static void test_astar_consistency() {
     using namespace mts::distmatrix;
+    SetEnvironmentVariableW(L"MTS_DISTMATRIX_STRICT", L"0oops");
+    CHECK(strict_mode(0), "Malformed config must stay strict");
+    SetEnvironmentVariableW(L"MTS_DISTMATRIX_STRICT", L"0");
+    CHECK(!strict_mode(0) && strict_mode(1), "Verification must override relaxed mode");
+    SetEnvironmentVariableW(L"MTS_DISTMATRIX_STRICT", nullptr);
+    CHECK(!strict_mode(0), "Missing setting defaults to relaxed mode");
     const Position a{0, 0}, b{300000, 400000};
     CHECK(!strictly_consistent_edge(a, b, 450512), "Equal priorities can close the wrong parent first");
     CHECK(strictly_consistent_edge(a, b, 450513), "Strict inequality above the rounding margin");

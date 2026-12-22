@@ -14,7 +14,7 @@
    - In unit tests (`mt/test/test_*.cpp`), never mask invariant violations, race conditions, or signature mismatches behind defensive fallbacks. Failing fast with an explicit `[FAIL]` diagnostic and non-zero exit code is how regressions are caught.
    - At runtime inside `stellaris.exe`, `mts::detect_stellaris_target` (`mt/src/target_detect.cpp`) and per-site 12-byte prologue checks (`mts::mts_install_detour` / `mts::mts_apply_code_patch` in `mt/src/hook.cpp`) enforce hard fail-safe boundaries: if a binary timestamp or prologue does not match, refuse to patch cleanly rather than corrupting `.text`.
 2. **Bit-Exact Simulation Equivalence**:
-   - Never trade simulation fidelity for speed. All simulation hooks must preserve deterministic fixed-point math (`CFixedPoint` $\times 100000$), tie-breaking order (e.g., `(int64_t dist, uint16_t hops)`), and RNG consumption semantics.
+   - The only permitted parity exception is the documented relaxed distance matrix mode in `AGENTS.md`. Outside that exception, all simulation hooks must preserve deterministic fixed-point math (`CFixedPoint` $\times 100000$), tie-breaking order (e.g., `(int64_t dist, uint16_t hops)`), and RNG consumption semantics.
    - New or modified simulation fast paths must support or pass live shadow verification (`MTS_*_VERIFY=1`) with **`0` mismatches**.
 3. **Strict PE Dependency Hygiene**:
    - `stellaris_mt.dll` (deployed as `version.dll`) compiles with static CRT (`/MT`) and static `mimalloc` (`MI_STATIC_LIB`, `MI_WIN_USE_FLS`).

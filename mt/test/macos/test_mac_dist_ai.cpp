@@ -1,4 +1,5 @@
 #include "../../src/macos/opt_mac_distmatrix.h"
+#include "../../src/distmatrix_consistency.h"
 #include "../../src/macos/opt_mac_ai.h"
 
 #include <algorithm>
@@ -1184,6 +1185,14 @@ void test_end_to_end_live_detours_and_shadow_verifiers() {
 
     // Enable live shadow verification on BOTH modules!
     ::setenv("MTS_OPT_DISTMATRIX", "1", 1);
+    ::unsetenv("MTS_DISTMATRIX_STRICT");
+    CHECK(!mts::distmatrix::strict_mode(0));
+    ::setenv("MTS_DISTMATRIX_STRICT", "1", 1);
+    CHECK(mts::distmatrix::strict_mode(0));
+    ::setenv("MTS_DISTMATRIX_STRICT", "0oops", 1);
+    CHECK(mts::distmatrix::strict_mode(0));
+    ::setenv("MTS_DISTMATRIX_STRICT", "0", 1);
+    CHECK(!mts::distmatrix::strict_mode(0));
     ::setenv("MTS_DISTMATRIX_VERIFY", "2", 1);
     ::setenv("MTS_OPT_AI", "1", 1);
     ::setenv("MTS_AI_VERIFY", "all", 1);
@@ -1475,6 +1484,7 @@ void test_end_to_end_live_detours_and_shadow_verifiers() {
     const auto risky = get_opt_mac_distmatrix_stats();
     CHECK(risky.fast_calls == 2 && risky.verify_calls == 2 && risky.fallback_calls == 3);
     CHECK(std::strcmp(risky.last_fallback_reason, "astar_consistency_unproven") == 0);
+    ::unsetenv("MTS_DISTMATRIX_STRICT");
 
     // Free heap buffers owned by mock_GalacticDistanceCache
     std::free(global_cache->nearest_bypass.data);

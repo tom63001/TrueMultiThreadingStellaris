@@ -5,6 +5,16 @@
 > - On any unrecognized game version, `libstellaris_mt.dylib` safely passes through with `0` hooks installed.
 > - Zero game files inside `Stellaris.app` are modified or re-signed, and your vanilla checksum (`9281`), Ironman mode, and achievements remain completely intact.
 
+> **Known issue for multiplayer and upgrades**
+> Galaxy distance optimization now defaults to relaxed mode, including older INI files without the new key. **Before multiplayer**, each player using the plugin should set `MTS_DISTMATRIX_STRICT = 1` in `stellaris_mt.ini` and restart the game. The plugin does not detect lobbies. The same checksum does not guarantee sync.
+>
+> Relaxed mode (`MTS_DISTMATRIX_STRICT = 0`) can change hop counts, distances and gameplay costs. Use `MTS_OPT_DISTMATRIX = 0` to keep the vanilla solver.
+
+> **已知问题与联机设置**
+> 银河距离矩阵默认使用宽松加速，旧配置缺少新选项时也会启用。**联机前**，每位安装插件的玩家都应在 `stellaris_mt.ini` 中设置 `MTS_DISTMATRIX_STRICT = 1`，然后重启游戏。插件不会自动识别联机房间，校验和相同也可能失步。
+>
+> 默认宽松模式（`MTS_DISTMATRIX_STRICT = 0`）可能改变跳数、距离及相关费用。设 `MTS_OPT_DISTMATRIX = 0` 可始终使用原版距离矩阵。
+
 ---
 
 ## Quick Install (English — No Xcode Required)

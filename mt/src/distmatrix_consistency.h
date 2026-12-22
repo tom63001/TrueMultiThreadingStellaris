@@ -1,9 +1,34 @@
 #pragma once
 
 #include <cstdint>
+#include <cstdlib>
+#include <cstring>
 #include <vector>
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 namespace mts::distmatrix {
+
+// Missing or 0 enables relaxed single-player mode. Other values fail closed.
+// Verification always requires strict preflight, even after its budget runs out.
+// Win32 INI values live in the process environment,
+// which the statically linked CRT's getenv need not see.
+inline bool strict_mode(uint64_t verify_limit) noexcept {
+    if (verify_limit) return true;
+#ifdef _WIN32
+    wchar_t value[2]{};
+    const DWORD len = GetEnvironmentVariableW(L"MTS_DISTMATRIX_STRICT", value, 2);
+    if (!len) return GetLastError() != ERROR_ENVVAR_NOT_FOUND;
+    return len != 1 || value[0] != L'0';
+#else
+    const char* value = std::getenv("MTS_DISTMATRIX_STRICT");
+    return value && std::strcmp(value, "0") != 0;
+#endif
+}
+
+inline constexpr char kUnproven[] = "astar_consistency_unproven";
 
 struct Position {
     int64_t x, y; // CFixedPoint, 100000 units per map unit
@@ -48,7 +73,7 @@ const char* consistency_failure(const Graph& graph, ReadPosition read) {
         for (auto i = graph.row_ptr[u]; i < graph.row_ptr[u + 1]; ++i) {
             const auto& e = graph.edges[i];
             if (u < e.to && !strictly_consistent_edge(positions[u], positions[e.to], e.weight))
-                return "astar_consistency_unproven";
+                return kUnproven;
         }
     }
     return nullptr;
