@@ -1812,7 +1812,8 @@ void test_distmatrix_validity() {
               mode == 0 ? "vtbl" : "slot", env.validity_calls.size());
     }
 
-    // Case D: whole-graph fallback (inconsistent edge weight < Euclidean distance)
+    // Case D: explicit strict mode falls back on an unproven edge.
+    SetEnvironmentVariableW(L"MTS_DISTMATRIX_STRICT", L"1");
     env.validity_calls.clear();
     env.coord_calls.clear();
     env.orig_fn_calls = 0;
@@ -1826,6 +1827,14 @@ void test_distmatrix_validity() {
               std::strcmp(reason, "astar_consistency_unproven") == 0,
           "inconsistent graph must trigger whole-graph fallback once (orig=%llu reason=%s)",
           static_cast<unsigned long long>(env.orig_fn_calls), reason);
+
+    SetEnvironmentVariableW(L"MTS_DISTMATRIX_STRICT", L"0");
+    recalc_galactic_distance_matrix_for_test(
+        reinterpret_cast<uintptr_t>(fake_base), &spy_orig_recalc, nullptr, &sys_ids,
+        &fast_calls, &fb_calls, reason, sizeof(reason));
+    CHECK(fast_calls == 1u && fb_calls == 0u && env.orig_fn_calls == 1u,
+          "Relaxed mode should solve the same graph without another fallback");
+    SetEnvironmentVariableW(L"MTS_DISTMATRIX_STRICT", nullptr);
 
     VirtualFree(fake_base, 0, MEM_RELEASE);
     g_val_env = nullptr;

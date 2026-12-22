@@ -6,7 +6,10 @@
 
 [English](README.md) | **简体中文**
 
-面向 **Windows x64** 下 **Stellaris《群星》v4.6.2 "Corona Borealis"（校验和 `9281`）** 与 **v3.14.1592653 "Circinus"（校验和 `b9c5`）** 的即插即用、单文件双版本通用原生 C++20 运行时性能与多线程优化插件（`version.dll` + `stellaris_mt.ini`），同时提供原生 **macOS Apple Silicon（`arm64`）** 移植支持（`libstellaris_mt.dylib`，**仅针对 Stellaris v4.6.2 `9281`**）——**不阉割人口、不砍 AI、不改动任何游戏规则与校验和（`9281` / `b9c5` 不变）**，全算子经 **1.5 亿+ 次实时影测 0 偏差、30 天短窗 SHA-256 存档逐字节一致性与跨系统/跨架构 `-deepsyncscan` 实机联机零 OOS 验证**。
+面向 **Windows x64** 下 **Stellaris《群星》v4.6.2 "Corona Borealis"（校验和 `9281`）** 与 **v3.14.1592653 "Circinus"（校验和 `b9c5`）** 的即插即用、单文件双版本通用原生 C++20 运行时性能与多线程优化插件（`version.dll` + `stellaris_mt.ini`），同时提供原生 **macOS Apple Silicon（`arm64`）** 移植支持（`libstellaris_mt.dylib`，**仅针对 Stellaris v4.6.2 `9281`**）。
+
+> **已知问题与联机设置**
+> 银河距离矩阵默认使用宽松加速，旧配置缺少新选项时也会启用。**联机前**，每位安装插件的玩家都应在 `stellaris_mt.ini` 中设置 `MTS_DISTMATRIX_STRICT = 1`，然后重启游戏。插件不会自动识别联机房间，校验和相同也可能失步。
 
 > [!IMPORTANT]
 > **平台与游戏版本适配范围（`v1.2.0`）**：
@@ -20,7 +23,7 @@
 
 ## 实测 A/B 基准数据亮点（`原版` vs `v1.0.0` vs `v1.2.0`）
 
-> 下表保留各版本的历史数据。当前构建每次重建银河距离矩阵时都会检查航道权重与星系坐标。日志出现 `astar_consistency_unproven` 时，游戏使用原版算法，这类存档不能沿用表中的读档加速比。
+> 下表为历史测试结果。日志中的 `relaxed mode: astar_consistency_unproven` 表示继续快算，`fallback -> orig_fn` 表示改用原版。加速幅度取决于星图和实际执行路径。
 
 以下 v4.6.2 核心对比均在 **AMD Ryzen 7 5800X3D（8 核 16 线程，96 MB 3D V-Cache）** + **RTX 4080** 上顺序连续实测，统一开启 **`1920×1080` 前台可见 D3D11 渲染（`ticks_per_turn=1`）** 并使用各版本**未经修改的开箱默认 `stellaris_mt.ini`**（除单独标注外均为原生不锁帧 FPS）。为同时呈现**常规玩家默认设置局**与**极端后期高压瓶颈局**的真实表现，以下按 **场景 A（标准 `1.0×` 超空间航道常规存档）** 与 **场景 B（`2.5×` 高密度航道 + `695–1,257` 传送节点及 `6,302` 舰单星系决战极端高压环境）** 分类展示：
 
@@ -169,9 +172,11 @@ Stellaris/
 
 > **常见问题**：如果启动游戏后**没有生成 `stellaris_mt.log`**，99% 是因为解压时多套了一层子文件夹，请确认 `version.dll` 和 `stellaris_mt.ini` 就躺在 `stellaris.exe` 旁边。
 >
-> **多人联机说明（已通过跨系统 / 跨指令集架构实机验证）**：本插件**完全支持多人联机**。由于插件零删减游戏规则、不修改存档结构与原版联机校验和（`9281` / `b9c5`），且并行归约保持位精确确定性（已通过 **Windows `x64` AVX2 <-> macOS Apple Silicon `arm64` NEON** 开启引擎最严格 `-deepsyncscan` 深度同步扫描的多月实机联机测试，**`0` OOS 零失步**）：
-> - **支持单边/混装进房**：你自己装插件、房主或队友不装也能正常进房联机且不失步（注：群星锁步联机的整体推进速度受房间内最慢那台机器的木桶效应限制）；
-> - **全员加速最佳实践**：推荐房间内所有玩家都安装本插件（Windows 装 `version.dll`，Apple Silicon Mac 装 `libstellaris_mt.dylib`），全员共同获得最高后期推演速度。
+> **距离矩阵设置（Windows 两版和 macOS）**
+>
+> - `MTS_DISTMATRIX_STRICT = 0`（默认，建议仅用于单机）允许在无法证明原版 A* 与 Dijkstra 等价的星图上继续快算。4,971 星 Windows 样本中，距离相同，约 0.018% 的星系对跳数不同。其他星图的距离也可能不同，进而影响扩张、宣称费用或 AI 决策。这个比例只描述矩阵条目。
+> - `MTS_DISTMATRIX_STRICT = 1` 在无法证明一致性时回退原版。开启 `MTS_DISTMATRIX_VERIFY` 会在整个进程中强制严格模式。要始终使用原版距离矩阵，设 `MTS_OPT_DISTMATRIX = 0`。
+> - 编辑插件旁的 `stellaris_mt.ini` 后重启。环境变量优先。联机时请使用严格模式或关闭该模块，尤其是与原版玩家混用时。
 >
 > **16 GB 内存 + 重度 Mod（`40+ Mod / 4+ GB 贴图包 + 600+ 星`）与虚拟内存诊断（`MTS_MEM_DIAG`）**：现版 `opt_allocator` 默认采用 64 KiB 按需提交（`eager_commit=0`）+ 真实反提交（`MEM_DECOMMIT`）+ 退出线程孤儿段即时回收——其中“节省 `4–6 GB` 提交量”为**相对 `v1.1.x` 预提交 32 MiB 段策略及存档前中期提交量的实测节省**，并在系统总提交率超过 `85%` 时自动触发紧急回收与回收前/后精确差值日志。**重要物理边界说明**：在超重度 Mod 组合（如 **`40+ Mod / 4+ GB 贴图包 + 600+ 星`**）下，**即便纯原版无插件**也会在开局 10 分钟内达到 **`20–22 GB` 系统提交量（Commit Charge）**；因此 **16 GB 物理内存**机器**必须**：(1) 配置 **`>= 24–32 GB` Windows 系统页面文件**；(2) 在启动游戏前关闭 `WSL2`（执行 `wsl --shutdown` 释放 `vmmemWSL`）及浏览器等后台大内存进程；(3) 在 `stellaris_mt.ini` 中取消注释 **`[preset_low_memory_16gb]`（`MTS_LOW_MEM_MODE = 1`）**。排查提交占用时可开启 **`MTS_MEM_DIAG = 1`**，直接在 `stellaris_mt.log` 中输出精确 `mi_arenas`（`mi_is_in_heap_region` 位图归因）、`gpu_wc` 显卡驱动写合并缓冲拆分、Top-4 大块与 `large16m_by_dll`（`>= 16 MiB` `VirtualAlloc` 调用方 DLL 归因）。
 >
@@ -190,7 +195,7 @@ Stellaris/
 
 | 优化阶段 | 包含模块 | 核心优化技术 |
 |---|---|---|
-| **Stage 3A — 核心运行时** | `opt_distmatrix`、`opt_allocator`、`opt_scheduler` | 通过启发函数一致性检查后并行计算银河距离矩阵；Microsoft `mimalloc` v2.2.7 按需提交 + `MEM_DECOMMIT` 内存分配器（相对 `v1.1.x` 预提交策略及前中期存档节省 `4–6 GB` 虚拟内存提交量、物理峰值降 `2.2 GB`）；Clausewitz `WakeFix` + 无锁 `TaskSlab` + 5 处 TTAS 自旋锁补丁 + Zen `PAUSE` 调优 + X3D / 双 CCD / Intel 大小核自动拓扑分流。 |
+| **Stage 3A — 核心运行时** | `opt_distmatrix`、`opt_allocator`、`opt_scheduler` | 并行计算银河距离矩阵，严格模式按航道一致性决定是否回退；Microsoft `mimalloc` v2.2.7 按需提交 + `MEM_DECOMMIT` 内存分配器（相对 `v1.1.x` 预提交策略及前中期存档节省 `4–6 GB` 虚拟内存提交量、物理峰值降 `2.2 GB`）；Clausewitz `WakeFix` + 无锁 `TaskSlab` + 5 处 TTAS 自旋锁补丁 + Zen `PAUSE` 调优 + X3D / 双 CCD / Intel 大小核自动拓扑分流。 |
 | **Stage 3B — 核心模拟重构** | `opt_ai`、`opt_daily`、`opt_micro` | `<220 KB` L2 驻留正/反向稀疏 CSR + 双向 4 叉堆 Dijkstra / 层次 BFS + 8 槽位可续跑源/汇缓存（彻底取消 `512` 传送门上限）、LPT 国家负载调度 + `tpt=1` 主线程防卡死保护 + 外交 TLS 竞争修复；星区 BFS 与并行舰船重算 + AVX2 修正项扫描 + 星系通行缓存 + 并行 `CountryFocus`；并行 `ShipMicroSerial` + 精确 157,081 项 `Sin` 查找表 + 零拷贝舰船批处理。 |
 | **Stage 4 — 深度多线程并行** | `opt_s4_daily`、`opt_s4_micro`、`opt_s4_ai` | 并行 `any_relation`、空桶修正项跳过、传感器/视野与星区缓存、AVX2 舰船回复计算；8 线程 `FleetMove`（静止舰队零写入跳过）、并行 `Aura` 光环 + Murmur3 差分、O(1) 计数器 PRNG、战斗与舰载机快速路径；工作线程哨兵自旋风暴修复、可续跑寻路、舰队排序去重、`NPlanetJobs` 哈希缓存、迭代式 `CTrigger` 语法树求值器 + `.rdata` `CCompositeTrigger::CheckSynchronized` 悬垂子触发器自愈保护。 |
 | **Stage 5 — 日结算融合与零缓存抖动** | `opt_s5_daily` | 空 `DelayedEvents` O(1) 跳过与死代码消除；`S5A7` `double` ABI 精度 `MidTickRender` 预门控与 `S5A8` 每 64 支舰队 `DailyUpdateSerial` 日内渲染检查点；三合一融合 `CalcRegenAll` / `CalcPower` + HSA 继承缓存（`16384` 槽位 TLS 查找表）；`FleetPar` LPT 调度 + `ShipRecalc` 纪元去重；零 RFO 缓存行争用的 `CModifier` 合并/克隆 + 叶节点 `MarkDirty` 跳过；稀疏增量 `CloakDetect` 与 Pass2/Pass4 重构。 |
@@ -203,7 +208,7 @@ Stellaris/
 
 | 包含模块（`mt/src/v314/`） | 4.0 前引擎专属核心优化 |
 |---|---|
-| `opt_v314_allocator`、`opt_v314_distmatrix`、`opt_v314_scheduler`、`opt_v314_fastmath` | `mimalloc` v2.2.7 静态 UCRT 内存接管；通过一致性检查后并行计算银河距离矩阵；无锁 Vyukov MPMC `ShortTask` 队列替代 4.0 前双全局互斥锁池 + 无锁 `CTask` 回收池 + 7 处 TTAS 补丁 + 对称双 CCD 跨核调度；精确 `Sin`/`Cos` 查找表与 O(1) 计数器 PRNG。 |
+| `opt_v314_allocator`、`opt_v314_distmatrix`、`opt_v314_scheduler`、`opt_v314_fastmath` | `mimalloc` v2.2.7 静态 UCRT 内存接管；与 4.6.2 共用距离矩阵严格模式选项；无锁 Vyukov MPMC `ShortTask` 队列替代 4.0 前双全局互斥锁池 + 无锁 `CTask` 回收池 + 7 处 TTAS 补丁 + 对称双 CCD 跨核调度；精确 `Sin`/`Cos` 查找表与 O(1) 计数器 PRNG。 |
 | `opt_v314_ai`、`opt_v314_daily`、`opt_v314_micro` | L2 稀疏 CSR + 双向/可续跑 Dijkstra（覆盖包括 `NoRelayHops` 在内的全部 4 个传送门距离查询）、`/GA` 槽位 0 PE `.tls` 外交缓存传播、990 虚表迭代式 `CTrigger` AST + UAF 清洗器；消除 `CModifierNode` 4 万次互斥锁争用（阻塞降 `26.5×`，`MergeParent` 100% 消除）、稀疏句柄安全 `SectorHopBFS`、并行 `CShip::RecalculateStats`、持久 8 线程 5 阶段 `FleetMove` / `Aura` / `CShipSection`。 |
 | `opt_v314_pops_trade`、`opt_v314_render` | **v3.14 独占优化**：加速 4.0 前独立 `CPop` / `CJobType` 岗位空位与权重去重 + AVX2 住房与政治权力计算，物理恒星基地 `CTradeRouteManager` 有界保护范围 BFS（80%+ 零范围快速跳过）与贸易路径寻路；Stage 6/6.5 巨型列表镜像、8 线程悬停不闪烁输入预过滤、`O(N)` `GalIcons` 与智能快进渲染节流全套移植。 |
 
@@ -231,9 +236,9 @@ Stellaris/
 
 ### 3. 正确性与位级确定性保障（Correctness —— 零规则阉割与四层验证门禁）
 
-- **100% 算子数学等价（不删人口、不降 AI 智商、不改校验和）**：所有优化均严格保持与原版一致的定点运算（`_mul128` 128 位 `CPdxFixedPoint` 64.64 精确乘除）、最短路图语义、触发器求值与伪随机数序列；联机/铁人校验和（`9281` / `b9c5`）及磁盘存档格式 **100% 原封不动**。
+- **等价性范围**。插件不删人口、不禁用 AI、不改动存档格式或原版校验和。下列历史验证结果只覆盖当时测试的场景。默认宽松模式不保证距离矩阵与原版逐项相同。
 - **确定性并行归约**：多线程工作阶段仅读取不可变快照并写入线程私有或实体独立槽位，所有有状态副作用（随机数抽取、伤害结算、舰队排序、殖民地修正）均按规范实体 ID 顺序确定性提交，杜绝线程调度顺序改变游戏结果。
-- **跨系统、跨架构实机联机验证**：**已通过 Windows `x64`（AVX2）<-> macOS Apple Silicon `arm64`（NEON）跨操作系统、跨指令集架构开启 `-deepsyncscan` 的双端实机联机多月零 OOS 验证**。
+- **联机验证范围**。以往 Windows x64 与 macOS arm64 的 `-deepsyncscan` 实测记录到零失步。该结果不覆盖默认宽松模式下的所有星图。
 - **四层硬核验证体系**：
   1. **静态反汇编与二进制契约审计**：`mt/verify_all.py` 与 `mt/verify_macos.py` 基于 Capstone 对全部 **205 个** v4.6.2 x64 验证位点（16 个顶层模块 / 25 个优化子模块）、**102 个** v3.14 x64 验证位点（9 个模块）和 **75 个** macOS ARM64 验证位点（6 个模块）做指令级审计——强制 **`0` 地址重叠**、静态 PE `.tls` `< 5 KB`、Windows 导入表严格限定于 `KERNEL32 / USER32 / ADVAPI32` 且完整转发 `17/17` 个 `version.dll` 导出符号。
   2. **35 套 Windows + 6 套 macOS C++20 自动化单元测试**：通过 CTest 与隔离测试矩阵逐模块覆盖 Win64/ARM64 寄存器保护、`.rdata` 虚表悬垂触发器自愈、内存精确归因诊断、数值溢出边界与随机差分模糊测试。

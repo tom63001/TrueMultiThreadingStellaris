@@ -34,9 +34,12 @@
 #   - Homogeneous Single-L3 Intel/AMD (10400F / 7700X) : auto 9T/12T (1.5x physical cores)
 # ------------------------------------------------------------------------------
 [core_stage3a]
-MTS_OPT_DISTMATRIX = 1     # Parallel all-pairs galactic distances on eligible graphs.
-# Each rebuild checks edge weights against star coordinates before touching the tables.
-# Unsupported graphs use the original game even with verification off and consume no checks.
+MTS_OPT_DISTMATRIX = 1     # Parallel all-pairs galactic distances. Set to 0 for vanilla.
+# Known difference: relaxed mode allows Dijkstra when A* consistency is unproven.
+# Distances or hop counts can change, affecting costs and decisions. Single-player only.
+# Set STRICT to 1 before multiplayer. There is no automatic lobby detection.
+MTS_DISTMATRIX_STRICT = 0  # 0 (default, also when absent) = relaxed, 1 = strict fallback.
+# Enabling MTS_DISTMATRIX_VERIFY forces strict mode for the entire session.
 # 0 = off (default), N = first N eligible rebuilds, all = every eligible rebuild. Checks keep the
 # game's result. After a mismatch, later unchecked rebuilds use the game until process exit.
 # MTS_DISTMATRIX_VERIFY = 1

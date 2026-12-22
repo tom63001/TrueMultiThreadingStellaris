@@ -6,7 +6,10 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-Plug-and-play universal single-binary C++20 runtime performance & multi-threading optimizer for **Stellaris v4.6.2 "Corona Borealis" (checksum `9281`)** and **Stellaris v3.14.1592653 "Circinus" (checksum `b9c5`)** on **Windows x64** (`version.dll` + `stellaris_mt.ini`), plus a native **macOS Apple Silicon (`arm64`)** Mach-O port (`libstellaris_mt.dylib`, **exclusively for Stellaris v4.6.2 `9281`**) — zero gameplay rule cuts, unchanged vanilla checksums (`9281` / `b9c5`), and **100% bit-exact operator equivalence verified by 150M+ live shadow checks, 30-day SHA-256 gamestate parity & cross-OS/cross-ISA `-deepsyncscan` multiplayer**.
+Plug-and-play universal single-binary C++20 runtime performance & multi-threading optimizer for **Stellaris v4.6.2 "Corona Borealis" (checksum `9281`)** and **Stellaris v3.14.1592653 "Circinus" (checksum `b9c5`)** on **Windows x64** (`version.dll` + `stellaris_mt.ini`), plus a native **macOS Apple Silicon (`arm64`)** Mach-O port (`libstellaris_mt.dylib`, **exclusively for Stellaris v4.6.2 `9281`**).
+
+> **Known issue for multiplayer and upgrades**
+> Galaxy distance optimization now defaults to relaxed mode, including older INI files without the new key. **Before multiplayer**, each player using the plugin should set `MTS_DISTMATRIX_STRICT = 1` in `stellaris_mt.ini` and restart the game. The plugin does not detect lobbies. The same checksum does not guarantee sync.
 
 > [!IMPORTANT]
 > **Platform & Game-Version Support Matrix (`v1.2.0`)**:
@@ -20,7 +23,7 @@ Plug-and-play universal single-binary C++20 runtime performance & multi-threadin
 
 ## Verified A/B Benchmark Highlights (`Vanilla` vs `v1.0.0` vs `v1.2.0`)
 
-> These benchmarks describe the listed builds. The current build checks hyperlane weights against star positions on every matrix rebuild. A log entry of `astar_consistency_unproven` means the game used its original solver, so historical load-time speedups do not apply to that graph.
+> These are historical benchmarks. In the log, `relaxed mode: astar_consistency_unproven` allows the fast solver to continue. `fallback -> orig_fn` selects vanilla. Speedups depend on the graph and solver used.
 
 All primary v4.6.2 benchmarks below were measured back-to-back on **AMD Ryzen 7 5800X3D (8C/16T, 96 MB 3D V-Cache)** + **RTX 4080** in **`1920×1080` foreground visible D3D11 rendering (`ticks_per_turn=1`)** using each release's **untouched out-of-the-box `stellaris_mt.ini`** (unthrottled native FPS unless explicitly noted). To reflect both normal playthroughs and worst-case late-game bottlenecks, benchmarks are split into **Part A (Standard `1.0×` Hyperlane Playthroughs)** and **Part B (Extreme Stress Regimes: `2.5×` Hyperlanes + `695–1,257` Active Portals & `6,302`-Ship Single-System Doomstack Combat)**:
 
@@ -169,9 +172,11 @@ The included `stellaris_mt.ini` works **out of the box**, or you can open it in 
 
 > **Troubleshooting**: If **`stellaris_mt.log` does not appear** after launching Stellaris, verify that `version.dll` and `stellaris_mt.ini` sit directly next to `stellaris.exe` (not inside a subfolder).
 >
-> **Multiplayer Compatibility (Cross-OS & Cross-ISA Verified)**: `stellaris_mt` is **fully multiplayer-compatible**. Because it never alters game rules, save formats, or vanilla checksums (`9281` / `b9c5`) and preserves bit-exact simulation math (verified in live multi-month **Windows `x64` AVX2 <-> macOS Apple Silicon `arm64` NEON** sessions under `-deepsyncscan` with **`0` OOS**):
-> - **Mixed lobbies work**: You can join or host lobbies with vanilla players without checksum mismatches or desyncs (note that Clausewitz lockstep paces the lobby to the slowest connected machine).
-> - **Best multiplayer speedup**: Have all human players in the lobby install `stellaris_mt` (`version.dll` on Windows / `libstellaris_mt.dylib` on Apple Silicon macOS) so every peer simulates ticks at full multi-threaded speed.
+> **Galaxy distance settings for Windows and macOS**
+>
+> - `MTS_DISTMATRIX_STRICT = 0` (default, recommended only for single-player) allows Dijkstra when equivalence with vanilla A* is unproven. On a 4,971-system Windows save, distances matched and about 0.018% of system pairs differed in hop count. Other graphs may also differ in distance. Expansion costs, claims and AI decisions can change. The percentage describes matrix entries only.
+> - `MTS_DISTMATRIX_STRICT = 1` falls back to vanilla when the consistency check fails. Enabling `MTS_DISTMATRIX_VERIFY` forces strict mode for the entire process. To always use the original solver, set `MTS_OPT_DISTMATRIX = 0`.
+> - Edit `stellaris_mt.ini` beside the plugin and restart. Environment variables take precedence. Use strict mode or disable this module for multiplayer, especially in mixed lobbies.
 >
 > **16 GB RAM + Heavy Modpacks (`40+ Mods / 4+ GB Texture Packs + 600+ Stars`) & Commit Diagnostics**: `opt_allocator` uses demand-committed 64 KiB slices + `MEM_DECOMMIT` + abandoned-segment reclamation by default — saving `4–6 GB` of Commit Charge **relative to `v1.1.x`'s eager 32 MiB pre-commit policy and early/mid-game save commit baselines** — and automatically triggers an emergency purge (logging exact pre/post purge deltas) if system commit exceeds `85%`. **Important physical boundary**: under ultra-heavy modpacks (such as **`40+ mods / 4+ GB texture packs + 600+ stars`**), **even pure vanilla Stellaris without any plugin** reaches **`20–22 GB` of system-wide Commit Charge within 10 minutes**. Therefore, **16 GB physical RAM** machines **must**: (1) configure a **`>= 24–32 GB` Windows system Pagefile**, (2) close background commit consumers (**`WSL2` via `wsl --shutdown` and browser processes**) before launching the game, and (3) enable **`[preset_low_memory_16gb]` (`MTS_LOW_MEM_MODE = 1`)** in `stellaris_mt.ini`. Setting **`MTS_MEM_DIAG = 1`** logs exact `mi_arenas` (`mi_is_in_heap_region`), `gpu_wc` driver write-combine buffers, Top-4 `large>=16M` blocks, and `large16m_by_dll` caller-DLL `VirtualAlloc >= 16 MiB` attribution directly to `stellaris_mt.log`.
 >
@@ -190,7 +195,7 @@ Close Stellaris and delete `version.dll`, `stellaris_mt.ini`, and `stellaris_mt.
 
 | Stage | Modules | Key Optimizations |
 |---|---|---|
-| **Stage 3A — Core Runtime** | `opt_distmatrix`, `opt_allocator`, `opt_scheduler` | Parallel CSR Dijkstra on graphs that pass the heuristic consistency check; Microsoft `mimalloc` v2.2.7 demand-commit + `MEM_DECOMMIT` allocator (`-4 to -6 GB` Commit Charge vs `v1.1.x` eager pre-commit, `-2.2 GB` RAM); Clausewitz `WakeFix` + lock-free `TaskSlab` + 5 TTAS spinlock patches + Zen PAUSE tuning + auto X3D / Dual-CCD / Intel Hybrid P+E `CpuSets` placement. |
+| **Stage 3A — Core Runtime** | `opt_distmatrix`, `opt_allocator`, `opt_scheduler` | Parallel CSR Dijkstra with optional strict consistency checks; Microsoft `mimalloc` v2.2.7 demand-commit + `MEM_DECOMMIT` allocator (`-4 to -6 GB` Commit Charge vs `v1.1.x` eager pre-commit, `-2.2 GB` RAM); Clausewitz `WakeFix` + lock-free `TaskSlab` + 5 TTAS spinlock patches + Zen PAUSE tuning + auto X3D / Dual-CCD / Intel Hybrid P+E `CpuSets` placement. |
 | **Stage 3B — Simulation Overhaul** | `opt_ai`, `opt_daily`, `opt_micro` | `<220 KB` L2-resident Forward/Reverse Sparse CSR + Bidirectional 4-ary Heap Dijkstra / Level-BFS + 8-slot Resumable Source/Sink Cache (zero `512`-portal cap), LPT country dispatch + `tpt=1` main-thread freeze shield, diplo TLS fix; sector BFS & parallel ship recalc + AVX2 modifier scan + system access cache + parallel `CountryFocus`; parallel `ShipMicroSerial` + exact 157,081-entry `Sin` LUT + zero-copy ship batches. |
 | **Stage 4 — Deep Parallelism** | `opt_s4_daily`, `opt_s4_micro`, `opt_s4_ai` | Parallel `any_relation`, empty-bucket modifier skip, sensor/visibility & sector caches, AVX2 ship regen; 8T `FleetMove` (zero-write stationary skip), parallel `Aura` + Murmur3 diff, O(1) counter-PRNG, Combat/Hangar fast paths; worker sentinel spin-storm fix, resumable pathing, fleet sort dedup, `NPlanetJobs` hash cache, iterative `CTrigger` AST evaluator + `.rdata` `CCompositeTrigger::CheckSynchronized` UAF-child sanitizer. |
 | **Stage 5 — Daily Fusion & Zero-RFO** | `opt_s5_daily` | Empty `DelayedEvents` O(1) skip & dead-code removal; `S5A7` `double`-ABI RDTSC `MidTickRender` pre-gate & `S5A8` 64-fleet `DailyUpdateSerial` mid-tick render checkpoints; fused 3-in-1 `CalcRegenAll` & `CalcPower` + HSA carry-over cache (`16384`-slot TLS LUT for heavy modpacks); `FleetPar` LPT + `ShipRecalc` epoch dedup; zero-RFO `CModifier` merge/clone + leaf `MarkDirty` skip; sparse incremental `CloakDetect` + Pass2/Pass4 overhaul. |
@@ -203,7 +208,7 @@ Close Stellaris and delete `version.dll`, `stellaris_mt.ini`, and `stellaris_mt.
 
 | Modules (`mt/src/v314/`) | Key Pre-4.0 Engine Optimizations |
 |---|---|
-| `opt_v314_allocator`, `opt_v314_distmatrix`, `opt_v314_scheduler`, `opt_v314_fastmath` | `mimalloc` v2.2.7 static UCRT base hooks; parallel CSR distance matrix on graphs that pass the consistency check; lock-free Vyukov MPMC `ShortTask` queue replacing pre-4.0 dual-mutex `CPdxTaskPool` + lock-free `CTask` recycler + 7 TTAS patches + symmetric dual-CCD support; `Sin`/`Cos` LUTs & O(1) counter-PRNG. |
+| `opt_v314_allocator`, `opt_v314_distmatrix`, `opt_v314_scheduler`, `opt_v314_fastmath` | `mimalloc` v2.2.7 static UCRT base hooks; parallel CSR distance matrix with the same strict mode as 4.6.2; lock-free Vyukov MPMC `ShortTask` queue replacing pre-4.0 dual-mutex `CPdxTaskPool` + lock-free `CTask` recycler + 7 TTAS patches + symmetric dual-CCD support; `Sin`/`Cos` LUTs & O(1) counter-PRNG. |
 | `opt_v314_ai`, `opt_v314_daily`, `opt_v314_micro` | L2 Sparse CSR + Bidir/Resumable Dijkstra across all 4 bypass queries (incl. `NoRelayHops`), `/GA` slot-0 PE `.tls` opinion-cache propagation, 990-vtable iterative `CTrigger` AST + UAF sanitizer; `CModifierNode` 40k-mutex-stall elimination (`-26.5×` stalls, `MergeParent` `100%` eliminated), sparse-handle-safe `SectorHopBFS`, parallel `CShip::RecalculateStats`, persistent 8T 5-stage `FleetMove` + `Aura` + `CShipSection`. |
 | `opt_v314_pops_trade`, `opt_v314_render` | **v3.14-Exclusive**: pre-4.0 individual `CPop` / `CJobType` slot & job-weight deduplication + AVX2 housing & political power, physical starbase `CTradeRouteManager` bounded BFS (`80%+` zero-range fast skip) & trade pathfinding; Stage 6/6.5 GUI mirror, 8T `HandleInput` hover-safe filter, `O(N)` `GalIcons`, and Smart FF pacing ported to v3.14. |
 
@@ -231,9 +236,9 @@ Close Stellaris and delete `version.dll`, `stellaris_mt.ini`, and `stellaris_mt.
 
 ### 3. Correctness & Bit-Exact Parity (Zero Gameplay Cuts)
 
-- **100% Mathematical Equivalence**: `stellaris_mt` **never** culls pops, **never** disables or throttles AI decisions, **never** skips combat ticks, and **never** alters game rules, save formats, or multiplayer/Ironman checksums (`9281` / `b9c5`). Fixed-point arithmetic uses exact 128-bit `_mul128` (`CPdxFixedPoint` 64.64) and single-pass AVX2 modifier scans that preserve exact vanilla rounding and accumulation order.
+- **Scope of parity testing**. The plugin preserves pops, AI, save formats and vanilla checksums. The historical checks below cover the tested scenarios. Relaxed distance matrices can differ from vanilla.
 - **Deterministic Parallel Reduction**: Parallel worker passes read immutable snapshot state, accumulate into thread-local or per-entity slots, and commit stateful mutations (PRNG draws, damage application, fleet sorting, colony modifiers) in canonical deterministic entity-ID order.
-- **Cross-OS & Cross-ISA Live Multiplayer Verified**: Passed multi-month live dual-client multiplayer verification across **Windows `x64` (AVX2) <-> macOS Apple Silicon `arm64` (NEON)** (cross-OS, cross-ISA) with **`-deepsyncscan`** enabled and **`0` OOS (Out-of-Sync)**.
+- **Multiplayer coverage**. Previous Windows x64 and macOS arm64 sessions with `-deepsyncscan` recorded zero desyncs. These runs do not establish sync for arbitrary graphs in relaxed mode.
 - **4-Layer Verification Gate**:
   1. **Static Disassembly & Binary Contract Audit**: `mt/verify_all.py` and `mt/verify_macos.py` audit all **205** v4.6.2 x64 verified sites (16 top-level modules / 25 optimization submodules), **102** v3.14 x64 verified sites (9 modules), and **75** macOS ARM64 verified sites (6 modules) via Capstone disassembly — enforcing **`0` RVA/byte overlaps**, `<5 KB` static PE `.tls`, strict OS import allowlists (`KERNEL32 / USER32 / ADVAPI32` on Windows), and `17/17` `version.dll` proxy exports.
   2. **35 Windows + 6 macOS Automated C++20 Test Suites**: Every module is covered by dedicated CTest / isolated matrix suites validating Win64/ARM64 register preservation, `.rdata` vtable UAF trigger sanitizers, memory attribution diagnostics, boundary overflows, and randomized differential fuzzing.

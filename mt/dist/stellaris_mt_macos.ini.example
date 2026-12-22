@@ -44,7 +44,12 @@
 # ------------------------------------------------------------------------------
 [apple_silicon_core]
 MTS_OPT_SCHEDULER     = 1   # AMP P/E scheduler: P-core Task_N cap, E-core QOS_CLASS_UTILITY Task_BN, 128B TaskSlab, ISB backoff, per-task timer skip, CNTVCT_EL0 MidTick gate
-MTS_OPT_DISTMATRIX    = 1   # Parallel CSR all-pairs galactic distance matrix (~10x+ faster 5,000-star save load)
+MTS_OPT_DISTMATRIX    = 1  # Parallel all-pairs galactic distances. Set to 0 for vanilla.
+# Known difference: relaxed mode allows Dijkstra when A* consistency is unproven.
+# Distances or hop counts can change, affecting costs and decisions. Single-player only.
+# Set STRICT to 1 before multiplayer. There is no automatic lobby detection.
+MTS_DISTMATRIX_STRICT = 0  # 0 (default, also when absent) = relaxed, 1 = strict fallback.
+# Enabling MTS_DISTMATRIX_VERIFY forces strict mode for the entire session.
 MTS_OPT_AI            = 1   # <250 KB L1/L2-resident Forward/Reverse Sparse CSR Dijkstra, Resumable SSSP, CAICountry LPT & iterative CTrigger AST
 MTS_OPT_POPMOD        = 1   # Stage 8A demand-driven lazy CPopGroup modifier trees + 4x2 unrolled ARM NEON (`vceqq_u32`) CModifier/ShipModDualLookup kernels
 MTS_OPT_DAILY_MICRO   = 1   # S4D3 O(1) 5,000-star sensor table, D4 UpdateSystemAccessCache memoization, D1 SectorHopBFS, Sin_QuarterTurn LUT & stationary fleet skip
