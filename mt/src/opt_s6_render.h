@@ -495,6 +495,7 @@ uint32_t s6_cached_dblclick_eval(
     uint32_t (*query_fn)());
 
 // Zero-hook mid-tick render pre-gate predicate (registered via mts_set_midtick_pregate)
+bool s6_pregate_cache_hit(uint64_t now_tsc, uint64_t cache_tsc, uint64_t ttl_tsc) noexcept;
 bool s6_should_allow_midtick_render() noexcept;
 
 // ============================================================================

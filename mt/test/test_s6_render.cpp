@@ -1816,6 +1816,28 @@ static void test_s6r7_cumulative_budget_and_camera_filters() {
         CHECK(!defer_day_newwin,
               "S6R7 (d): Day-tick 0 runs immediately at start of next frame window (never starves)");
     }
+
+    // (e) S6R5 mid-tick pre-gate RDTSC cache helper (must cache BOTH allow and deny within TTL)
+    {
+        constexpr uint64_t kTtl = 3400000ULL;
+        CHECK(!mts::s6_pregate_cache_hit(10000000ULL, 0ULL, kTtl),
+              "S6R5 pregate cache: uninitialized/invalidated cache_tsc==0 is always a miss");
+        CHECK(!mts::s6_pregate_cache_hit(10000000ULL, 10000000ULL, 0ULL),
+              "S6R5 pregate cache: ttl_tsc==0 disables caching");
+        CHECK(mts::s6_pregate_cache_hit(10000000ULL, 10000000ULL, kTtl),
+              "S6R5 pregate cache: dt==0 hits cache");
+        CHECK(mts::s6_pregate_cache_hit(13399999ULL, 10000000ULL, kTtl),
+              "S6R5 pregate cache: dt==ttl-1 hits cache (caches both allow & deny!)");
+        CHECK(!mts::s6_pregate_cache_hit(13400000ULL, 10000000ULL, kTtl),
+              "S6R5 pregate cache: dt==ttl expires and forces live refresh");
+        CHECK(!mts::s6_pregate_cache_hit(20000000ULL, 10000000ULL, kTtl),
+              "S6R5 pregate cache: dt>ttl expires cleanly");
+        // Unsigned wrap-around safety across UINT64_MAX
+        CHECK(mts::s6_pregate_cache_hit(500ULL, UINT64_MAX - 500ULL, kTtl),
+              "S6R5 pregate cache: unsigned TSC wrap-around within TTL stays a hit");
+        CHECK(!mts::s6_pregate_cache_hit(kTtl, UINT64_MAX - 500ULL, kTtl),
+              "S6R5 pregate cache: unsigned TSC wrap-around past TTL expires");
+    }
 }
 
 } // namespace

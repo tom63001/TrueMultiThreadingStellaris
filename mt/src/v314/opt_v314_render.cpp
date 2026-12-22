@@ -377,9 +377,11 @@ struct S6RenderRuntime {
     bool                   cursor_initialized     = false;
     uint64_t               last_input_poll_ms     = 0;
     bool                   cached_input_active    = false;
-    uint64_t               last_iconic_poll_ms    = 0;
-    bool                   cached_is_iconic       = false;
-    uint64_t               pregate_cache_tsc      = 0;
+    uint64_t               last_iconic_poll_ms      = 0;
+    bool                   cached_is_iconic         = false;
+    uint64_t               last_focus_poll_ms       = 0;
+    bool                   cached_focused_or_inside = false;
+    uint64_t               pregate_cache_tsc        = 0;
     uint64_t               pregate_ttl_tsc        = 3400000ULL;
     bool                   pregate_cached_allow   = true;
 
@@ -1408,6 +1410,16 @@ static inline bool s6_is_window_focused_or_cursor_inside(POINT* out_pt) noexcept
     return false;
 }
 
+static inline bool s6_is_window_focused_or_cursor_inside_cached() noexcept {
+    const uint64_t now_ms = GetTickCount64();
+    if (g_s6.last_focus_poll_ms != 0u && (now_ms - g_s6.last_focus_poll_ms) < 16u) {
+        return g_s6.cached_focused_or_inside;
+    }
+    g_s6.last_focus_poll_ms       = now_ms;
+    g_s6.cached_focused_or_inside = s6_is_window_focused_or_cursor_inside(nullptr);
+    return g_s6.cached_focused_or_inside;
+}
+
 static bool s6_check_user_input_active() noexcept {
     const uint64_t now_ms = GetTickCount64();
     if (g_s6.last_input_poll_ms != 0u && (now_ms - g_s6.last_input_poll_ms) < 16u) {
@@ -1416,7 +1428,10 @@ static bool s6_check_user_input_active() noexcept {
     g_s6.last_input_poll_ms = now_ms;
 
     POINT pt{};
-    if (!s6_is_window_focused_or_cursor_inside(&pt)) {
+    const bool focused_or_inside  = s6_is_window_focused_or_cursor_inside(&pt);
+    g_s6.last_focus_poll_ms       = now_ms;
+    g_s6.cached_focused_or_inside = focused_or_inside;
+    if (!focused_or_inside) {
         g_s6.cached_input_active = false;
         return false;
     }
@@ -1456,7 +1471,7 @@ static bool s6_check_user_input_active() noexcept {
 }
 
 static bool s6_check_cam_control_keys() noexcept {
-    if (!g_s6.main_hwnd || GetForegroundWindow() != g_s6.main_hwnd) {
+    if (!g_s6.main_hwnd) {
         g_s6.cached_cam_key_active = false;
         return false;
     }
@@ -1465,6 +1480,10 @@ static bool s6_check_cam_control_keys() noexcept {
         return g_s6.cached_cam_key_active;
     }
     g_s6.last_cam_key_poll_ms = now_ms;
+    if (GetForegroundWindow() != g_s6.main_hwnd) {
+        g_s6.cached_cam_key_active = false;
+        return false;
+    }
 
     static constexpr int kCamKeys[] = {
         VK_RBUTTON, VK_MBUTTON,
@@ -1541,7 +1560,7 @@ static S6PaceDecision s6_eval_live_pace(int64_t now_qpc) noexcept {
             }
         }
         const bool cam_input_active  = (now_qpc < g_s6.cam_input_until_qpc);
-        const bool focused_or_inside = s6_is_window_focused_or_cursor_inside(nullptr);
+        const bool focused_or_inside = s6_is_window_focused_or_cursor_inside_cached();
         bool is_sys_switch           = false;
         bool perceptible_cam_moved   = false;
         bool lock_suppressed         = false;
@@ -2072,6 +2091,9 @@ void __fastcall detour_app_update_one_frame(void* app, uint8_t b_outer_loop) {
     }
     g_s6.orig_update_frame(app, b_outer_loop);
     g_s6.in_midtick_frame = prev_mid;
+    if (in_midtick && g_s6.fast_hz >= 0) {
+        g_s6.pregate_cache_tsc = 0u;
+    }
 }
 
 // S6R5b: CInGameIdler::Render (0x006f4bd0, 1-arg CInGameIdler*)
@@ -2110,6 +2132,9 @@ void __fastcall detour_ingame_idler_render(void* idler) {
     g_s6.orig_ingame_render(idler);
     g_s6.in_outer_render  = prev_outer;
     g_s6.pace_state.last_rendered_qpc = s6_qpc_now();
+    if (g_s6.fast_hz >= 0) {
+        g_s6.pregate_cache_tsc = 0u;
+    }
     ++g_s6.rendered_since_tick;
 }
 
@@ -2288,16 +2313,20 @@ size_t get_render_verify_table(const RenderHookVerifyEntry** out_entries) {
 // Zero-Hook Mid-Tick Render Pre-Gate Callback
 // ============================================================================
 
+bool s6_pregate_cache_hit(uint64_t now_tsc, uint64_t cache_tsc, uint64_t ttl_tsc) noexcept {
+    return (cache_tsc != 0u) && (ttl_tsc > 0u) && ((now_tsc - cache_tsc) < ttl_tsc);
+}
+
 bool s6_should_allow_midtick_render() noexcept {
     if (!g_s6.enabled || !g_s6.enable_render_pace || g_s6.in_outer_render) {
         return true;
     }
     const uint64_t tsc = __rdtsc();
-    if (!g_s6.pregate_cached_allow &&
-        g_s6.pregate_cache_tsc != 0u &&
-        (tsc - g_s6.pregate_cache_tsc) < g_s6.pregate_ttl_tsc) {
-        ++g_s6.midtick_pregate_skips;
-        return false;
+    if (s6_pregate_cache_hit(tsc, g_s6.pregate_cache_tsc, g_s6.pregate_ttl_tsc)) {
+        if (!g_s6.pregate_cached_allow) {
+            ++g_s6.midtick_pregate_skips;
+        }
+        return g_s6.pregate_cached_allow;
     }
     g_s6.pregate_cache_tsc = tsc;
 

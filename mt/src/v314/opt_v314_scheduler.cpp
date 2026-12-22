@@ -1703,9 +1703,11 @@ static uint8_t __fastcall hk_ShouldRenderMidTick(
     if (!mts_check_midtick_pregate()) {
         return 0u;
     }
-    const int64_t now = read_qpc_i64();
-    if (!g_sched.midtick_gate.should_allow_peek(now)) {
-        return 0u;
+    if (g_sched.midtick_gate.target_hz > 0) {
+        const int64_t now = read_qpc_i64();
+        if (!g_sched.midtick_gate.should_allow_peek(now)) {
+            return 0u;
+        }
     }
     return g_sched.orig_should_render_mid(game_state, force_flag, offset_sec);
 }

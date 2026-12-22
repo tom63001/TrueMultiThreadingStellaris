@@ -137,11 +137,18 @@ struct S9DRuntime {
     int64_t   grace_qpc              = 2500000LL;
     int64_t   max_dedup_qpc          = 2500000LL;
 
-    // 0.5 ms RDTSC negative-decision fast path for ShouldRenderMidTick (~50,000x/day)
+    // 0.5 ms RDTSC fast paths for ShouldRenderMidTick (~50,000x/day)
     uint64_t  rdtsc_suppress_ttl     = 1000000ULL;
     uint64_t  last_suppress_tsc      = 0ULL;
     uint32_t  last_suppress_subtick  = 0u;
     bool      suppress_cache_active  = false;
+    uint64_t  last_allow_tsc         = 0ULL;
+    uint32_t  last_allow_subtick     = 0u;
+    int32_t   last_allow_viewed_sys  = -2;
+    uint64_t  last_allow_frame_bits  = 0ULL;
+    uint8_t   last_allow_paused      = 0u;
+    uint8_t   last_allow_exiting     = 0u;
+    bool      allow_cache_active     = false;
 
     // 16 ms-throttled window/input polling state
     HWND      main_hwnd              = nullptr;
@@ -1686,6 +1693,20 @@ bool s9d_should_allow_midtick_render() noexcept {
     const uint8_t paused  = idler[s9d_rva::kIdlerGamePausedOff];
     const uint8_t exiting = idler[s9d_rva::kIdlerExitingOff];
 
+    // Zero-syscall fast-path in Galaxy View (viewed_sys < 0) when not restoring from minimize:
+    // preserves exact s9d_eval_subtick_dedup_pure state transitions without burning QPC,
+    // GetTickCount64, or 76B memcpy millions of times per second in foreground Galaxy View!
+    if (viewed_sys < 0 && !g_s9d.dedup_state.was_minimized) {
+        g_s9d.suppress_cache_active           = false;
+        g_s9d.allow_cache_active              = false;
+        g_s9d.dedup_state.initialized         = true;
+        g_s9d.dedup_state.last_viewed_sys     = viewed_sys;
+        g_s9d.dedup_state.subtick_tracked     = false;
+        g_s9d.dedup_state.rendered_in_subtick = false;
+        ++g_s9d.midtick_allowed;
+        return true;
+    }
+
     // 0.5 ms RDTSC fast-path when we ALREADY confirmed & suppressed this exact sub-tick
     if (g_s9d.suppress_cache_active &&
         viewed_sys >= 0 &&
@@ -1700,26 +1721,42 @@ bool s9d_should_allow_midtick_render() noexcept {
         }
     }
 
-    S9DSubtickDedupInput in{};
-    in.now_qpc        = s9d_qpc_now();
-    in.grace_qpc      = g_s9d.grace_qpc;
-    in.max_dedup_qpc  = g_s9d.max_dedup_qpc;
-    in.enabled        = true;
-    in.window_active  = s9d_read_window_active();
-    in.has_game_state = true;
-    in.has_idler      = true;
-    in.exiting        = (exiting != 0u);
-    in.paused         = (paused != 0u);
-    in.viewed_sys     = viewed_sys;
-    in.subtick        = cur_subtick;
-
     const auto* gfx_master = *reinterpret_cast<const uint8_t* const*>(
         idler + s9d_rva::kIdlerGfxMasterCtxOff);
-    if (gfx_master != nullptr) {
-        in.has_frame_stamp  = true;
-        in.frame_stamp_bits = *reinterpret_cast<const uint64_t*>(
-            gfx_master + s9d_rva::kGfxMasterLastRenderSecOff);
+    const bool     has_frame_stamp  = (gfx_master != nullptr);
+    const uint64_t frame_stamp_bits = has_frame_stamp
+        ? *reinterpret_cast<const uint64_t*>(gfx_master + s9d_rva::kGfxMasterLastRenderSecOff)
+        : 0ULL;
+
+    // 0.5 ms RDTSC allow-cache in Solar-System View (invalidates immediately if frame_stamp_bits
+    // advances after a real frame, or if subtick/viewed_sys/paused/exiting changes!)
+    if (g_s9d.allow_cache_active &&
+        cur_subtick == g_s9d.last_allow_subtick &&
+        viewed_sys == g_s9d.last_allow_viewed_sys &&
+        paused == g_s9d.last_allow_paused &&
+        exiting == g_s9d.last_allow_exiting &&
+        frame_stamp_bits == g_s9d.last_allow_frame_bits) {
+        const uint64_t tsc = __rdtsc();
+        if ((tsc - g_s9d.last_allow_tsc) < g_s9d.rdtsc_suppress_ttl) {
+            ++g_s9d.midtick_allowed;
+            return true;
+        }
     }
+
+    S9DSubtickDedupInput in{};
+    in.now_qpc          = s9d_qpc_now();
+    in.grace_qpc        = g_s9d.grace_qpc;
+    in.max_dedup_qpc    = g_s9d.max_dedup_qpc;
+    in.enabled          = true;
+    in.window_active    = s9d_read_window_active();
+    in.has_game_state   = true;
+    in.has_idler        = true;
+    in.exiting          = (exiting != 0u);
+    in.paused           = (paused != 0u);
+    in.viewed_sys       = viewed_sys;
+    in.subtick          = cur_subtick;
+    in.has_frame_stamp  = has_frame_stamp;
+    in.frame_stamp_bits = frame_stamp_bits;
 
     std::memcpy(in.cam_vp,  idler + s9d_rva::kIdlerCamVpOff,  sizeof(in.cam_vp));
     std::memcpy(in.cam_pos, idler + s9d_rva::kIdlerCamPosOff, sizeof(in.cam_pos));
@@ -1733,6 +1770,20 @@ bool s9d_should_allow_midtick_render() noexcept {
 
     if (allow) {
         g_s9d.suppress_cache_active = false;
+        // Only cache `allow` when the next poll on the same (subtick, viewed_sys, paused,
+        // exiting, frame_stamp_bits) is guaranteed to remain allowed — never cache when
+        // !has_frame_stamp has already latched rendered_in_subtick=true (next poll must suppress!).
+        const bool can_cache_allow =
+            (reason == S9DDedupReason::AllowedFirstInSubtick && has_frame_stamp && !g_s9d.dedup_state.rendered_in_subtick) ||
+            (reason == S9DDedupReason::AllowedInputGraceWindow) ||
+            (reason == S9DDedupReason::AllowedPausedOrExiting);
+        g_s9d.allow_cache_active    = can_cache_allow;
+        g_s9d.last_allow_subtick    = cur_subtick;
+        g_s9d.last_allow_viewed_sys = viewed_sys;
+        g_s9d.last_allow_paused     = paused;
+        g_s9d.last_allow_exiting    = exiting;
+        g_s9d.last_allow_frame_bits = frame_stamp_bits;
+        g_s9d.last_allow_tsc        = __rdtsc();
         ++g_s9d.midtick_allowed;
         if (reason == S9DDedupReason::AllowedUserInput) {
             ++g_s9d.midtick_input_wakes;
@@ -1742,6 +1793,7 @@ bool s9d_should_allow_midtick_render() noexcept {
             ++g_s9d.midtick_safety_floor_allows;
         }
     } else {
+        g_s9d.allow_cache_active    = false;
         g_s9d.suppress_cache_active = true;
         g_s9d.last_suppress_subtick = cur_subtick;
         g_s9d.last_suppress_tsc     = __rdtsc();
@@ -1824,6 +1876,7 @@ void reset_s9d_sys3d_render_stats_for_test() noexcept {
     g_s9d.verify_mismatches.store(0, std::memory_order_relaxed);
     g_s9d.dedup_state           = {};
     g_s9d.suppress_cache_active = false;
+    g_s9d.allow_cache_active    = false;
 }
 
 // ============================================================================

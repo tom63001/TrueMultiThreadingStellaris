@@ -1806,6 +1806,17 @@ void test_disabled_lifecycle() {
     mts::v314::append_opt_s6_render_json(json, sizeof(json), &pos);
     CHECK(std::strstr(json, "\"enabled\": false") != nullptr, "Disabled JSON output valid");
     CHECK(mts::v314::s6_should_allow_midtick_render(), "Midtick pregate returns true when disabled");
+    {
+        constexpr uint64_t kTtl = 3400000ULL;
+        CHECK(!mts::v314::s6_pregate_cache_hit(10000000ULL, 0ULL, kTtl),
+              "v314 S6R5 pregate cache: cache_tsc==0 misses");
+        CHECK(mts::v314::s6_pregate_cache_hit(13399999ULL, 10000000ULL, kTtl),
+              "v314 S6R5 pregate cache: dt<ttl hits (caches both allow & deny)");
+        CHECK(!mts::v314::s6_pregate_cache_hit(13400000ULL, 10000000ULL, kTtl),
+              "v314 S6R5 pregate cache: dt>=ttl expires");
+        CHECK(mts::v314::s6_pregate_cache_hit(500ULL, UINT64_MAX - 500ULL, kTtl),
+              "v314 S6R5 pregate cache: unsigned TSC wrap-around stays safe");
+    }
     mts::v314::shutdown_opt_s6_render(false);
 }
 
