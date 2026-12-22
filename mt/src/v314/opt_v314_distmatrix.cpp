@@ -88,8 +88,7 @@ struct DistMatrixState {
     SRWLOCK               reason_lock = SRWLOCK_INIT;
     char                  last_fallback_reason[64] = {};
 
-    // Shadow-verification state (MTS_DISTMATRIX_VERIFY: 0=off, 1=first, UINT64_MAX=all, N=first N)
-    uint64_t              verify_limit = 0;
+    uint64_t              verify_limit = 0;  // MTS_DISTMATRIX_VERIFY: 0 off, N first N, UINT64_MAX all.
     bool                  strict = true;
     mts::DistMatrixVerification verification;
     std::atomic<uint64_t> verify_total_pairs_checked{0};
