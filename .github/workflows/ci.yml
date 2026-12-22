@@ -22,19 +22,10 @@ permissions:
   contents: read
 
 jobs:
-  # Run the standalone fixtures alongside the native builds. The full two-tree
-  # checks still run with each platform's real compilation databases and extractor.
+  # Keep the long standalone Windows regression suite off the native build's critical path.
   sdk-regressions:
-    name: SDK regressions (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            python: python
-          - os: macos-latest
-            python: python3
-    runs-on: ${{ matrix.os }}
+    name: Windows SDK regressions
+    runs-on: windows-latest
     timeout-minutes: 45
     permissions:
       contents: read
@@ -43,15 +34,15 @@ jobs:
         with:
           persist-credentials: false
       - name: Verify dependency lockfile
-        run: ${{ matrix.python }} .github/Scripts/verify_dependencies_lock.py
+        run: python .github/Scripts/verify_dependencies_lock.py
       - name: Verify retired offsets
-        run: ${{ matrix.python }} -B mt/tools/test_phase5_offset_retirement.py
+        run: python -B mt/tools/test_phase5_offset_retirement.py
       - name: Check offset policy
-        run: ${{ matrix.python }} -B mt/tools/test_offset_policy.py
+        run: python -B mt/tools/test_offset_policy.py
       - name: Test SDK contract differences
-        run: ${{ matrix.python }} -B mt/tools/test_diff_sdk_contracts.py
+        run: python -B mt/tools/test_diff_sdk_contracts.py
       - name: Test SDK delta orchestration
-        run: ${{ matrix.python }} -B .github/Scripts/test_sdk_delta.py
+        run: python -B .github/Scripts/test_sdk_delta.py
 
   windows-x64:
     name: Windows x64 (16 top-level / 25 v4.6.2 submodules + 9 v3.14 modules, 35 suites)
@@ -65,6 +56,41 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # synchronize can carry the previous merge_commit_sha while GITHUB_SHA
+      # already names the new merge. Require independent agreement before using it.
+      - &verify_pr_merge
+        name: Confirm refreshed PR merge against origin and both parents
+        id: sdk_event
+        if: github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.event.pull_request.merge_commit_sha != github.sha
+        shell: python3 -I -B {0}
+        run: |
+          import json, os, subprocess
+          from pathlib import Path
+
+          def git(*args):
+              return subprocess.check_output(["git", *args], text=True).strip()
+
+          event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
+          pr = event["pull_request"]
+          ref = f"refs/pull/{int(event['number'])}/merge"
+          sha = os.environ["GITHUB_SHA"]
+          if os.environ["GITHUB_REF"] != ref or git("rev-parse", "HEAD") != sha:
+              raise SystemExit("PR checkout does not match the event ref and SHA")
+          if git("ls-remote", "--exit-code", "origin", ref).split() != [sha, ref]:
+              raise SystemExit("PR merge ref moved. Run checks on the latest revision.")
+          # Read the raw commit since checkout may be shallow.
+          header = git("cat-file", "-p", sha).split("\n\n", 1)[0]
+          parents = [line[7:] for line in header.splitlines() if line.startswith("parent ")]
+          if parents != [pr["base"]["sha"], pr["head"]["sha"]] or event["after"] != parents[1]:
+              raise SystemExit("Merge parents do not match the synchronized base and head")
+          print(f"Verified merge {sha} for {ref} (payload reported {pr.get('merge_commit_sha')})")
+          # Keep the original event intact. Only the verified merge ID changes in this local copy.
+          pr["merge_commit_sha"] = sha
+          path = Path(os.environ["RUNNER_TEMP"]) / "verified-sdk-pr.json"
+          path.write_text(json.dumps(event), encoding="utf-8")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              print(f"path={path}", file=output)
 
       - name: Verify third-party dependency lockfile before build (read-only)
         shell: pwsh
@@ -326,6 +352,7 @@ jobs:
         shell: pwsh
         env:
           EXTRACTOR_EXE: ${{ steps.phase15_win64.outputs.extractor_exe }}
+          SDK_EVENT_PATH: ${{ steps.sdk_event.outputs.path || github.event_path }}
           INPUT_BASE_SHA: ${{ inputs.base_sha }}
           INPUT_CANDIDATE_SHA: ${{ inputs.candidate_sha }}
         run: |
@@ -421,7 +448,7 @@ jobs:
               "-I", "-B", $trustedOrchScript,
               "--resolve-event",
               "--event-name", $env:GITHUB_EVENT_NAME,
-              "--event-path", $env:GITHUB_EVENT_PATH,
+              "--event-path", $env:SDK_EVENT_PATH,
               "--expected-checkout-sha", $env:GITHUB_SHA,
               "--repo-root", $PWD,
               "--base-worktree-out", $baseRoot,
@@ -562,6 +589,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - *verify_pr_merge
 
       - name: Verify third-party dependency lockfile before build (read-only)
         shell: bash
@@ -773,6 +802,7 @@ jobs:
         shell: bash
         env:
           EXTRACTOR_EXE: ${{ steps.phase15_macos.outputs.extractor_exe }}
+          SDK_EVENT_PATH: ${{ steps.sdk_event.outputs.path || github.event_path }}
           INPUT_BASE_SHA: ${{ inputs.base_sha }}
           INPUT_CANDIDATE_SHA: ${{ inputs.candidate_sha }}
         run: |
@@ -863,7 +893,7 @@ jobs:
               -I -B "${TRUSTED_ORCH_SCRIPT}"
               --resolve-event
               --event-name "${GITHUB_EVENT_NAME}"
-              --event-path "${GITHUB_EVENT_PATH}"
+              --event-path "${SDK_EVENT_PATH}"
               --expected-checkout-sha "${GITHUB_SHA}"
               --repo-root "$PWD"
               --base-worktree-out "${BASE_ROOT}"
@@ -989,6 +1019,16 @@ jobs:
           path: ${{ runner.temp }}/sdk_delta_reports_macos
           if-no-files-found: error
           retention-days: 30
+
+      # Reuse this arm64 runner rather than queueing a second macOS job.
+      - name: Verify retired offsets
+        run: python3 -B mt/tools/test_phase5_offset_retirement.py
+      - name: Check offset policy
+        run: python3 -B mt/tools/test_offset_policy.py
+      - name: Test SDK contract differences
+        run: python3 -B mt/tools/test_diff_sdk_contracts.py
+      - name: Test SDK delta orchestration
+        run: python3 -B .github/Scripts/test_sdk_delta.py
 
       - name: Upload macOS arm64 release candidate artifact (v4.6.2 / 9281 ONLY)
         if: ${{ success() }}
