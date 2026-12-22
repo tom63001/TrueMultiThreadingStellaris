@@ -583,7 +583,8 @@ jobs:
           STAGE_DIR="${CMAKE_DIR}/stage"
 
           T0=$(python3 -c 'import time; print(f"{time.time():.3f}")')
-          cmake --preset macos-arm64-release
+          # Standalone Clang tooling needs the SDK in the compile database even when AppleClang can infer it.
+          cmake --preset macos-arm64-release -DCMAKE_OSX_SYSROOT=macosx
           T1=$(python3 -c 'import time; print(f"{time.time():.3f}")')
 
           # Audit compile_commands.json flags against mt/build_macos.sh invariants
@@ -596,7 +597,7 @@ jobs:
           for e in entries:
               cmd = e["command"]
               f = e["file"]
-              for req in ("-O3", "-std=c++20", "-march=armv8.5-a+lse", "-arch arm64", "-Wall", "-Wextra", "-Wno-unused-parameter"):
+              for req in ("-O3", "-std=c++20", "-march=armv8.5-a+lse", "-arch arm64", "-isysroot", "-Wall", "-Wextra", "-Wno-unused-parameter"):
                   assert req in cmd, f"Missing '{req}' on {f}: {cmd}"
               assert "-DNDEBUG" not in cmd, f"Unexpected -DNDEBUG on {f}: {cmd}"
               if "stellaris_mt.dir" in cmd:
@@ -862,7 +863,7 @@ jobs:
             CAND_SHA="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["candidate_sha"])' "${DELTA_REPORTS_DIR}/resolved_event.json")"
             HEAD_SHA="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["head_sha"])' "${DELTA_REPORTS_DIR}/resolved_event.json")"
 
-            cmake -S "${BASE_ROOT}" -B "${BASE_DB_DIR}" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+            cmake -S "${BASE_ROOT}" -B "${BASE_DB_DIR}" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_SYSROOT=macosx -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
             BASE_CFG_RC=$?
 
             if [[ "${BASE_CFG_RC}" -eq 0 ]]; then
