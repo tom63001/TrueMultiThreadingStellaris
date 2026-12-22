@@ -22,10 +22,41 @@ permissions:
   contents: read
 
 jobs:
+  # Run the standalone fixtures alongside the native builds. The full two-tree
+  # checks still run with each platform's real compilation databases and extractor.
+  sdk-regressions:
+    name: SDK regressions (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            python: python
+          - os: macos-latest
+            python: python3
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify dependency lockfile
+        run: ${{ matrix.python }} .github/Scripts/verify_dependencies_lock.py
+      - name: Verify retired offsets
+        run: ${{ matrix.python }} -B mt/tools/test_phase5_offset_retirement.py
+      - name: Check offset policy
+        run: ${{ matrix.python }} -B mt/tools/test_offset_policy.py
+      - name: Test SDK contract differences
+        run: ${{ matrix.python }} -B mt/tools/test_diff_sdk_contracts.py
+      - name: Test SDK delta orchestration
+        run: ${{ matrix.python }} -B .github/Scripts/test_sdk_delta.py
+
   windows-x64:
     name: Windows x64 (16 top-level / 25 v4.6.2 submodules + 9 v3.14 modules, 35 suites)
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     permissions:
       contents: read
 
@@ -57,14 +88,6 @@ jobs:
           python mt/tools/audit_raw_offsets.py --selftest
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python mt/tools/audit_raw_offsets.py --check
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -B mt/tools/test_phase5_offset_retirement.py
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -B mt/tools/test_offset_policy.py
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -B mt/tools/test_diff_sdk_contracts.py
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -B .github/Scripts/test_sdk_delta.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build, run 35-suite test matrix & verify PE64 forwarder contract
@@ -530,7 +553,7 @@ jobs:
   macos-arm64:
     name: macOS arm64 Apple Silicon (6 modules, 75 verified sites, 6 suites)
     runs-on: macos-latest
-    timeout-minutes: 30
+    timeout-minutes: 50
     permissions:
       contents: read
 
@@ -552,10 +575,6 @@ jobs:
           python3 mt/tools/validate_abi.py
           python3 mt/tools/generate_sdk.py --check
           python3 mt/tools/audit_raw_offsets.py --check
-          python3 -B mt/tools/test_phase5_offset_retirement.py
-          python3 -B mt/tools/test_offset_policy.py
-          python3 -B mt/tools/test_diff_sdk_contracts.py
-          python3 -B .github/Scripts/test_sdk_delta.py
 
       - name: Build libstellaris_mt.dylib & run all 6 macOS arm64 test suites
         shell: bash
@@ -1034,7 +1053,7 @@ jobs:
 
   supply-chain-security:
     name: Supply-Chain Security (ClamAV + CycloneDX SBOM + Grype + pip-audit)
-    needs: [ windows-x64, macos-arm64, defender-scan-win64 ]
+    needs: [ windows-x64, macos-arm64, defender-scan-win64, sdk-regressions ]
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
