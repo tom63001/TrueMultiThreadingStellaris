@@ -579,7 +579,7 @@ jobs:
 
   macos-arm64:
     name: macOS arm64 Apple Silicon (6 modules, 75 verified sites, 6 suites)
-    runs-on: macos-latest
+    runs-on: macos-15
     timeout-minutes: 50
     permissions:
       contents: read
