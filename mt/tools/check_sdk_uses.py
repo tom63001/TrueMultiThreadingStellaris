@@ -468,17 +468,24 @@ def _extract_flags_from_args(args: Sequence[str], directory: Path) -> Dict[str, 
             i += 1
             continue
         # Skip output/source/volatile flags for switch delta comparison
-        if tok in ("-c", "/c", "-o", "/Fo", "/Fd", "/FS"):
-            if tok in ("-o",) and next_tok is not None:
-                i += 2
-            else:
-                i += 1
-            continue
-        if tok.startswith(("/Fo", "/Fd", "/Fi", "/Fp", "-MF", "-MT")):
+        if tok in ("-c", "/c"):
             i += 1
             continue
-        if tok.startswith(("-", "/")):
+        if tok in ("-o", "-MF", "-MT", "-MQ", "-isysroot") and next_tok is not None:
+            i += 2
+            continue
+        if tok in ("-o", "/Fo", "/Fd", "/FS"):
+            i += 1
+            continue
+        if tok.startswith(("/Fo", "/Fd", "/Fi", "/Fp", "-MF", "-MT", "-MQ")):
+            i += 1
+            continue
+        if tok.startswith("-"):
             switches.append(tok)
+        elif tok.startswith("/") and len(tok) > 1:
+            # Distinguish MSVC `/flag` options from POSIX absolute source/artifact paths (e.g. `/tmp/.../foo.cpp`).
+            if "/" not in tok[1:] and not tok.lower().endswith((".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".mm", ".m", ".o", ".obj", ".d")):
+                switches.append(tok)
         i += 1
     return {
         "compiler_exe": compiler_exe,
@@ -1308,6 +1315,12 @@ def _run_real_preprocessor(
                 if m:
                     cur_line = int(m.group(1))
                     raw_path = m.group(2).replace("\\\\", "\\")
+                    # Exclude compiler synthetic pseudo-filenames (Clang/GCC `<built-in>`, `<command line>`,
+                    # `<command-line>`, `<stdin>`) so an in-tree compile DB directory never turns them into
+                    # bogus repository files while keeping real missing header files strictly blocked.
+                    if raw_path.startswith("<") and raw_path.endswith(">"):
+                        cur_rel = None
+                        continue
                     try:
                         rp = Path(raw_path)
                         if not rp.is_absolute():

@@ -867,17 +867,21 @@ class SdkUsesTestSuite(unittest.TestCase):
         - MSVC `/MT` predefined macro `_MT` (`#if defined(_MT)` active vs `#if !defined(_MT)` inactive)
         - Object-like macro alias for TLS write (`#define DO_STORE TlsSetValue` in `env.inc` -> `store.inl`)
         - Active vs inactive `#if !defined(_MT)` SDK daily header macro includes
-        Tests BOTH freestanding DB (with `-MT` flag) AND real `cl.exe /X /MT` DB when `cl.exe` is on PATH.
+        Force fallback with an absent compiler, then exercise each available real driver.
         """
-        modes: List[Tuple[str, bool]] = [("fallback_mt", False)]
+        modes = ["fallback_mt"]
+        if shutil.which("clang++"):
+            modes.append("real_clang_mt")
         if shutil.which("cl.exe"):
-            modes.append(("real_cl_mt", True))
+            modes.append("real_cl_mt")
 
         hdr = "mts_sdk/win64_v462_9281/daily.h"
-        for mode_tag, use_cl in modes:
+        for mode_tag in modes:
+            fallback = mode_tag == "fallback_mt"
+            expected_pp = {"unavailable" if fallback else "ok": 2}
             with self.subTest(mode=mode_tag):
                 b, c, bdb, cdb = self._make_pair()
-                if use_cl:
+                if mode_tag == "real_cl_mt":
                     for root_p, db_p in ((b, bdb), (c, cdb)):
                         entries = json.loads(db_p.read_bytes())
                         for e in entries:
@@ -890,7 +894,10 @@ class SdkUsesTestSuite(unittest.TestCase):
                     for db_p in (bdb, cdb):
                         entries = json.loads(db_p.read_bytes())
                         for e in entries:
-                            e["arguments"] = list(e["arguments"][:-2]) + ["-MT", *e["arguments"][-2:]]
+                            args = e["arguments"]
+                            if fallback:
+                                args[0] = str(b.parent / "absent" / "clang++")
+                            args.insert(-2, "-MT" if fallback else "-D_MT=1")
                         _write_lf(db_p, json.dumps(entries, indent=2) + "\n")
 
                 # Pre-seed TlsSetValue declaration in BOTH base and candidate (matches Astra/Codex control)
@@ -919,16 +926,14 @@ class SdkUsesTestSuite(unittest.TestCase):
                     rc, uses_doc, _, _, _ = self._run_checker(b, c, bdb, cdb)
                     self.assertEqual(rc, 1, f"{mode_tag}/{sub_name} should block")
                     self.assertGreaterEqual(len(uses_doc["dependency_discovery"]["unregistered_consumers"]), 1)
-                    if use_cl:
-                        self.assertEqual(uses_doc["dependency_discovery"]["real_pp_status_counts"], {"ok": 2})
+                    self.assertEqual(uses_doc["dependency_discovery"]["real_pp_status_counts"], expected_pp)
 
                 # 2. inactive_daily (#if !defined(_MT)) -> rc=0, n_extra=0
                 _write_lf(worker, common + "#if !defined(_MT)\n" + daily_src + "#endif\n")
                 rc, uses_doc, _, _, _ = self._run_checker(b, c, bdb, cdb)
                 self.assertEqual(rc, 0, f"{mode_tag}/inactive_daily should pass: {uses_doc.get('blocking_diagnostics')}")
                 self.assertEqual(len(uses_doc["dependency_discovery"]["unregistered_consumers"]), 0)
-                if use_cl:
-                    self.assertEqual(uses_doc["dependency_discovery"]["real_pp_status_counts"], {"ok": 2})
+                self.assertEqual(uses_doc["dependency_discovery"]["real_pp_status_counts"], expected_pp)
 
                 # 3. TLS in store.inl: direct, if_mt, aliased -> rc=1; if_not_mt -> rc=0
                 tls_call = "    TlsSetValue(7, p);\n"
@@ -947,8 +952,7 @@ class SdkUsesTestSuite(unittest.TestCase):
                         self.assertIn("unregistered_tls_write_added", cats, f"{mode_tag}/{sub_name} missing TLS diag")
                     else:
                         self.assertEqual(cats, [])
-                    if use_cl:
-                        self.assertEqual(uses_doc["dependency_discovery"]["real_pp_status_counts"], {"ok": 2})
+                    self.assertEqual(uses_doc["dependency_discovery"]["real_pp_status_counts"], expected_pp)
 
                 # 4. Revert clean
                 self._verify_revert_clean(b, c, bdb, snap)
@@ -1079,6 +1083,90 @@ class SdkUsesTestSuite(unittest.TestCase):
         # 7. Restore clean
         self._verify_revert_clean(b, c, bdb, snap)
         self._record("pos_08_exc_qualified_restored", 0, 0, {"reverted_rc": 0})
+
+    def test_pos_05_in_tree_and_out_of_tree_build_dir_pseudo_markers(self) -> None:
+        """Verify Clang/GCC pseudo-filename line markers are ignored for both in-tree and out-of-tree build dirs,
+        real missing repo headers remain blocked, and POSIX source paths do not pollute compile switches."""
+        from unittest.mock import patch
+        import io
+
+        b, c, bdb, _ = self._make_pair()
+        in_tree_dir = c / "build/cmake/macos-arm64-release"
+        in_tree_dir.mkdir(parents=True, exist_ok=True)
+        out_tree_dir = c.parent / "out_of_tree_build"
+        out_tree_dir.mkdir(parents=True, exist_ok=True)
+
+        # 1. Both in-tree (base=out-of-tree, cand=in-tree) end-to-end check passes rc=0
+        c_entries = json.loads((c / "compile_commands.json").read_text(encoding="utf-8"))
+        for ent in c_entries:
+            ent["directory"] = str(in_tree_dir)
+        cdb_in_tree = in_tree_dir / "compile_commands.json"
+        _write_lf(cdb_in_tree, json.dumps(c_entries, indent=2) + "\n")
+
+        b_entries = json.loads(bdb.read_text(encoding="utf-8"))
+        for ent in b_entries:
+            ent["directory"] = str(out_tree_dir)
+        bdb_out_tree = out_tree_dir / "compile_commands.json"
+        _write_lf(bdb_out_tree, json.dumps(b_entries, indent=2) + "\n")
+
+        rc, uses_doc, _, _, stderr = self._run_checker(b, c, bdb_out_tree, cdb_in_tree)
+        self.assertEqual(rc, 0, f"in-tree vs out-of-tree DB must pass: {stderr} {uses_doc.get('blocking_diagnostics')}")
+
+        # 2. Direct GCC/Clang -E line-marker check: pseudo-files excluded, real missing repo header kept & blocked
+        fake_stdout_text = (
+            '# 1 "<built-in>" 1\n'
+            "int __builtin_probe = 1;\n"
+            '# 1 "<command line>" 1\n'
+            "int __cmdline_probe = 1;\n"
+            '# 1 "<command-line>" 1\n'
+            '# 1 "<stdin>" 1\n'
+            f'# 1 "{(c / "mt/src/opt_worker.cpp").as_posix()}" 1\n'
+            "int ok_real = 1;\n"
+            f'# 1 "{(c / "mt/src/missing_real_header.h").as_posix()}" 1\n'
+            "int from_missing = 1;\n"
+        )
+
+        class _FakeProc:
+            def __init__(self, out_s: str) -> None:
+                self.stdout = io.StringIO(out_s)
+                self.stderr = io.StringIO("")
+
+            def wait(self, timeout: Optional[int] = None) -> int:
+                return 0
+
+        for label, build_dir in (("in_tree", in_tree_dir), ("out_of_tree", out_tree_dir)):
+            tu_rec = {
+                "directory": build_dir,
+                "compiler_exe": "clang++",
+                "arguments": ["clang++", "-std=c++20", "-c", str(c / "mt/src/opt_worker.cpp")],
+            }
+            with patch.object(check_sdk_uses, "_resolve_compiler_exe", return_value=(Path("/usr/bin/clang++"), "gnu")), \
+                 patch.object(check_sdk_uses.subprocess, "Popen", return_value=_FakeProc(fake_stdout_text)):
+                res = check_sdk_uses._run_real_preprocessor(tu_rec, c)
+            self.assertEqual(res["status"], "ok", f"{label}: {res}")
+            files_seen = res["active_repo_files"]
+            for pseudo in ("<built-in>", "<command line>", "<command-line>", "<stdin>"):
+                self.assertFalse(any(pseudo in f for f in files_seen), f"{label}: pseudo file leaked into active_repo_files: {files_seen}")
+            self.assertIn("mt/src/opt_worker.cpp", files_seen)
+            self.assertIn("mt/src/missing_real_header.h", files_seen, f"{label}: real missing header must stay tracked for uncovered_dependency blocking")
+
+        # 3. POSIX absolute source paths & -isysroot must not pollute compile switch deltas, while real flags stay
+        fl_a = check_sdk_uses._extract_flags_from_args(
+            ["clang++", "-O3", "-std=c++20", "-isysroot", "/Library/Developer/SDKs/MacOSX.sdk", "-c", "/tmp/base/mt/src/macos/mac_config.cpp"],
+            out_tree_dir,
+        )
+        fl_b = check_sdk_uses._extract_flags_from_args(
+            ["clang++", "-O3", "-std=c++20", "-isysroot", "/Library/Developer/SDKs/MacOSX.sdk", "-c", "/tmp/cand/mt/src/macos/mac_config.cpp"],
+            in_tree_dir,
+        )
+        self.assertEqual(fl_a["switches"], fl_b["switches"])
+        self.assertNotIn("/tmp/base/mt/src/macos/mac_config.cpp", fl_a["switches"])
+        self.assertIn("-O3", fl_a["switches"])
+        fl_win = check_sdk_uses._extract_flags_from_args(["cl.exe", "/O2", "/MT", "/DNDEBUG", "/c", "foo.cpp"], in_tree_dir)
+        self.assertIn("/O2", fl_win["switches"])
+        self.assertIn("/MT", fl_win["switches"])
+
+        self._record("pos_05_in_tree_out_of_tree_pseudo_markers", 0, 0, {"verified_dirs": ["in_tree", "out_of_tree"]})
 
 
 def main() -> int:
