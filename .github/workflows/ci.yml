@@ -6,6 +6,17 @@ on:
   pull_request:
     branches: [ main, master ]
   workflow_dispatch:
+    inputs:
+      base_sha:
+        description: "Exact verifiable base commit SHA (64-hex SHA-256 or 40-hex SHA-1) for trusted delta runs"
+        required: false
+        type: string
+        default: ""
+      candidate_sha:
+        description: "Exact verifiable candidate commit SHA (64-hex SHA-256 or 40-hex SHA-1) for trusted delta runs"
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -46,6 +57,14 @@ jobs:
           python mt/tools/audit_raw_offsets.py --selftest
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python mt/tools/audit_raw_offsets.py --check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -B mt/tools/test_phase5_offset_retirement.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -B mt/tools/test_offset_policy.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -B mt/tools/test_diff_sdk_contracts.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -B .github/Scripts/test_sdk_delta.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build, run 35-suite test matrix & verify PE64 forwarder contract
@@ -193,6 +212,7 @@ jobs:
           }
 
       - name: Phase 1.5 pinned LLVM 22.1.8 Clang AST/CFG bootstrap, regression suite & dual-track reconciliation
+        id: phase15_win64
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -214,6 +234,9 @@ jobs:
             Select-Object -First 1 -ExpandProperty FullName
           if ([string]::IsNullOrWhiteSpace($extractorExe)) {
             throw "Compiled mts_clang_extractor.exe not found under $extractorBuildDir"
+          }
+          if (-not [string]::IsNullOrWhiteSpace($env:GITHUB_OUTPUT)) {
+            Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "extractor_exe=$extractorExe" -Encoding UTF8
           }
 
           $prevEap = $ErrorActionPreference
@@ -275,6 +298,221 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
+      - name: Phase 5B-3 trusted-base SDK/ABI delta gate & test_sdk_uses (Windows x64)
+        id: phase5b3_win64
+        shell: pwsh
+        env:
+          EXTRACTOR_EXE: ${{ steps.phase15_win64.outputs.extractor_exe }}
+          INPUT_BASE_SHA: ${{ inputs.base_sha }}
+          INPUT_CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $baseRoot = Join-Path $env:RUNNER_TEMP "sdk_delta_base_win64"
+          $baseDbDir = Join-Path $env:RUNNER_TEMP "sdk_delta_base_db_win64"
+          $deltaReportsDir = Join-Path $env:RUNNER_TEMP "sdk_delta_reports_win64"
+          $deltaCacheDir = Join-Path $env:RUNNER_TEMP "sdk_delta_cache_win64"
+          $trustedOrchDir = Join-Path $env:RUNNER_TEMP "sdk_delta_trusted_orch_win64"
+          $trustedOrchScript = Join-Path $trustedOrchDir "check_sdk_delta.py"
+          $candDb = Join-Path $PWD "build\cmake\windows-release\compile_commands.json"
+          New-Item -ItemType Directory -Force -Path $deltaReportsDir, $trustedOrchDir | Out-Null
+
+          $prevEap = $ErrorActionPreference
+          $prevNativeEap = $PSNativeCommandUseErrorActionPreference
+          $ErrorActionPreference = 'Continue'
+          $PSNativeCommandUseErrorActionPreference = $false
+
+          # Trusted inline bootstrap: verify HEAD == GITHUB_SHA and extract .github/Scripts/check_sdk_delta.py
+          # directly from the immutable event base commit object via `git show` (ZERO candidate code executed).
+          @'
+          import json, os, re, subprocess, sys
+          from pathlib import Path
+
+          repo = Path(sys.argv[1]).resolve()
+          out_script = Path(sys.argv[2]).resolve()
+          reports_dir = Path(sys.argv[3]).resolve()
+          event_name = os.environ.get("GITHUB_EVENT_NAME", "").strip()
+          event_path = os.environ.get("GITHUB_EVENT_PATH", "").strip()
+          github_sha = os.environ.get("GITHUB_SHA", "").strip().lower()
+          in_base = os.environ.get("INPUT_BASE_SHA", "").strip().lower()
+
+          def fail(code, msg):
+              summary = {
+                  "schema_version": 1, "tool": "ci_trusted_bootstrap", "event_name": event_name,
+                  "platform": "win64", "return_code": 2, "verdict": "error", "disposition": code,
+                  "remote_branch_protection": "unverified_offline",
+                  "blocking_diagnostics": [{"stage": "trusted_bootstrap", "code": code, "message": msg}],
+                  "evidence": {"offline_delta": "not_run_bootstrap_error", "hosted_ci": "unverified_offline", "live_game": "not_run"},
+              }
+              reports_dir.mkdir(parents=True, exist_ok=True)
+              (reports_dir / "delta_summary.json").write_bytes((json.dumps(summary, indent=2, sort_keys=True) + "\n").encode("utf-8"))
+              (reports_dir / "delta_report.md").write_bytes(f"# SDK/ABI Delta Check Report (Phase 5B-3)\n\n- **Verdict**: `ERROR` (`2`)\n- **Disposition**: `{code}`\n- **Detail**: {msg}\n".encode("utf-8"))
+              print(f"[ERROR] {code}: {msg}", file=sys.stderr)
+              sys.exit(2)
+
+          def git(*args):
+              return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, encoding="utf-8", errors="replace")
+
+          fmt = git("rev-parse", "--show-object-format").stdout.strip().lower()
+          exp_len = 64 if fmt == "sha256" else 40
+          sha_re = re.compile("^[0-9a-f]{" + str(exp_len) + "}$")
+          head = git("rev-parse", "--verify", "HEAD").stdout.strip().lower()
+          if not sha_re.match(head) or git("cat-file", "-t", head).stdout.strip() != "commit":
+              fail("missing_head_commit", "Unable to resolve checkout HEAD commit.")
+          if github_sha and head != github_sha:
+              fail("checkout_sha_mismatch", f"Checkout HEAD {head} != GITHUB_SHA {github_sha}.")
+          ev = {}
+          if event_path and Path(event_path).is_file():
+              ev = json.loads(Path(event_path).read_text(encoding="utf-8"))
+          if event_name == "pull_request":
+              base_sha = str(((ev.get("pull_request") or {}).get("base") or {}).get("sha") or "").strip().lower()
+          elif event_name == "push":
+              base_sha = str(ev.get("before") or "").strip().lower()
+          elif event_name == "workflow_dispatch":
+              base_sha = in_base or str(((ev.get("inputs") or {}).get("base_sha")) or "").strip().lower()
+          else:
+              fail("unsupported_event", f"Unsupported event {event_name!r}.")
+          if not sha_re.match(base_sha) or set(base_sha) == {"0"}:
+              fail("invalid_commit_sha", f"Invalid or zero trusted base SHA for {event_name}: {base_sha!r}.")
+          if git("cat-file", "-e", base_sha + "^{commit}").returncode != 0:
+              git("fetch", "--no-tags", "--depth=1", "origin", base_sha)
+          if git("cat-file", "-e", base_sha + "^{commit}").returncode != 0:
+              fail("missing_base_commit", f"Trusted base commit {base_sha} unavailable.")
+          blob = subprocess.run(["git", "-C", str(repo), "show", f"{base_sha}:.github/Scripts/check_sdk_delta.py"], capture_output=True)
+          if blob.returncode != 0 or not blob.stdout:
+              fail("trusted_base_orchestrator_missing", f"Trusted base {base_sha} lacks .github/Scripts/check_sdk_delta.py; refusing candidate fallback.")
+          out_script.parent.mkdir(parents=True, exist_ok=True)
+          out_script.write_bytes(blob.stdout)
+          print(f"[PASS] Extracted trusted-base orchestrator from {base_sha}")
+          '@ | python -I -B - $PWD $trustedOrchScript $deltaReportsDir
+          $bootstrapRc = $LASTEXITCODE
+
+          $resolveRc = 0
+          $baseCfgRc = 0
+          $deltaRc = 0
+          $reportAuditRc = 0
+          $usesSuiteRc = 0
+          $deltaStage2TestRc = 0
+
+          if ($bootstrapRc -eq 0) {
+            $resolveArgs = @(
+              "-I", "-B", $trustedOrchScript,
+              "--resolve-event",
+              "--event-name", $env:GITHUB_EVENT_NAME,
+              "--event-path", $env:GITHUB_EVENT_PATH,
+              "--expected-checkout-sha", $env:GITHUB_SHA,
+              "--repo-root", $PWD,
+              "--base-worktree-out", $baseRoot,
+              "--out-dir", $deltaReportsDir,
+              "--fetch-missing"
+            )
+            if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
+              $resolveArgs += @("--base-sha", $env:INPUT_BASE_SHA, "--candidate-sha", $env:INPUT_CANDIDATE_SHA)
+            }
+            python @resolveArgs
+            $resolveRc = $LASTEXITCODE
+          }
+
+          if ($bootstrapRc -eq 0 -and $resolveRc -eq 0) {
+            $resolvedMeta = Get-Content -LiteralPath (Join-Path $deltaReportsDir "resolved_event.json") -Raw | ConvertFrom-Json
+            cmake -S $baseRoot -B $baseDbDir -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+            $baseCfgRc = $LASTEXITCODE
+
+            if ($baseCfgRc -eq 0) {
+              $baseDb = Join-Path $baseDbDir "compile_commands.json"
+              $trustedBaseDeltaScript = Join-Path $baseRoot ".github\Scripts\check_sdk_delta.py"
+              if (-not (Test-Path -LiteralPath $trustedBaseDeltaScript -PathType Leaf)) {
+                Write-Error "[ERROR] Extracted trusted base tree is missing .github/Scripts/check_sdk_delta.py"
+                $deltaRc = 2
+              } else {
+                python -I -B $trustedBaseDeltaScript `
+                  --base-root $baseRoot `
+                  --candidate-root $PWD `
+                  --platform win64 `
+                  --base-sha "$($resolvedMeta.base_sha)" `
+                  --candidate-sha "$($resolvedMeta.candidate_sha)" `
+                  --head-sha "$($resolvedMeta.head_sha)" `
+                  --event-name $env:GITHUB_EVENT_NAME `
+                  --base-db $baseDb `
+                  --candidate-db $candDb `
+                  --clang-extractor $env:EXTRACTOR_EXE `
+                  --cache-dir $deltaCacheDir `
+                  --require-uses `
+                  --out-dir $deltaReportsDir
+                $deltaRc = $LASTEXITCODE
+              }
+            }
+          }
+
+          # Verify produced delta summary, markdown report, and stage reports are present, non-empty, and consistent
+          @'
+          import json, sys
+          from pathlib import Path
+
+          rdir = Path(sys.argv[1])
+          bootstrap_rc = int(sys.argv[2])
+          resolve_rc = int(sys.argv[3])
+          base_cfg_rc = int(sys.argv[4])
+          expected_rc = int(sys.argv[5])
+          ran_delta = (bootstrap_rc == 0 and resolve_rc == 0 and base_cfg_rc == 0)
+          if bootstrap_rc == 0 and resolve_rc == 0 and base_cfg_rc != 0:
+              req = ["resolved_event.json"]
+          else:
+              req = ["delta_summary.json", "delta_report.md"]
+          if ran_delta:
+              req.extend([
+                  "stage1_offset_policy/policy_delta.json",
+                  "stage1_abi_diff/abi_diff.json",
+                  "stage2_uses/uses_delta.json",
+                  "stage2_uses/unresolved.csv",
+                  "stage2_uses/exceptions_delta.json",
+              ])
+          missing = [rel for rel in req if not (rdir / rel).is_file() or (rdir / rel).stat().st_size == 0]
+          if missing:
+              print(f"[ERROR] Missing or empty required Phase 5B-3 report file(s): {missing}", file=sys.stderr)
+              sys.exit(2)
+          if "delta_summary.json" in req:
+              doc = json.loads((rdir / "delta_summary.json").read_text(encoding="utf-8"))
+              if ran_delta and doc.get("return_code") != expected_rc:
+                  print(f"[ERROR] delta_summary.json return_code={doc.get('return_code')} != exit_code={expected_rc}", file=sys.stderr)
+                  sys.exit(2)
+              print(f"[PASS] Verified {len(req)} Phase 5B-3 report artifact(s) (return_code={doc.get('return_code')})")
+          else:
+              print(f"[PASS] Verified {len(req)} Phase 5B-3 pre-configure report artifact(s)")
+          '@ | python -I -B - $deltaReportsDir $bootstrapRc $resolveRc $baseCfgRc $deltaRc
+          $reportAuditRc = $LASTEXITCODE
+
+          python -B mt/tools/test_sdk_uses.py --clang-extractor $env:EXTRACTOR_EXE
+          $usesSuiteRc = $LASTEXITCODE
+
+          python -B .github/Scripts/test_sdk_delta.py --stage2-only --clang-extractor $env:EXTRACTOR_EXE
+          $deltaStage2TestRc = $LASTEXITCODE
+
+          $PSNativeCommandUseErrorActionPreference = $prevNativeEap
+          $ErrorActionPreference = $prevEap
+
+          $deltaMd = Join-Path $deltaReportsDir "delta_report.md"
+          if ((-not [string]::IsNullOrWhiteSpace($env:GITHUB_STEP_SUMMARY)) -and (Test-Path -LiteralPath $deltaMd)) {
+            $mdText = Get-Content -LiteralPath $deltaMd -Raw
+            Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value ($mdText + "`n") -Encoding UTF8
+          }
+
+          if ($bootstrapRc -ne 0) { throw "Trusted-base orchestrator bootstrap failed (rc=$bootstrapRc)" }
+          if ($resolveRc -ne 0) { throw "check_sdk_delta.py --resolve-event failed (rc=$resolveRc)" }
+          if ($baseCfgRc -ne 0) { throw "Base Release CMake configure for compile_commands.json failed (rc=$baseCfgRc)" }
+          if ($deltaRc -ne 0) { throw "check_sdk_delta.py (win64) failed (rc=$deltaRc)" }
+          if ($reportAuditRc -ne 0) { throw "Phase 5B-3 report completeness audit failed (rc=$reportAuditRc)" }
+          if ($usesSuiteRc -ne 0) { throw "test_sdk_uses.py failed (rc=$usesSuiteRc)" }
+          if ($deltaStage2TestRc -ne 0) { throw "test_sdk_delta.py --stage2-only failed (rc=$deltaStage2TestRc)" }
+
+      - name: Upload Phase 5B-3 SDK/ABI delta reports (Windows x64)
+        if: ${{ !cancelled() && steps.phase5b3_win64.outcome != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: stellaris-sdk-phase5-delta-reports-win64
+          path: ${{ runner.temp }}/sdk_delta_reports_win64
+          if-no-files-found: error
+          retention-days: 30
+
       - name: Upload release candidate artifact (reused verbatim for local live verification & release)
         if: ${{ success() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -314,6 +552,10 @@ jobs:
           python3 mt/tools/validate_abi.py
           python3 mt/tools/generate_sdk.py --check
           python3 mt/tools/audit_raw_offsets.py --check
+          python3 -B mt/tools/test_phase5_offset_retirement.py
+          python3 -B mt/tools/test_offset_policy.py
+          python3 -B mt/tools/test_diff_sdk_contracts.py
+          python3 -B .github/Scripts/test_sdk_delta.py
 
       - name: Build libstellaris_mt.dylib & run all 6 macOS arm64 test suites
         shell: bash
@@ -437,6 +679,7 @@ jobs:
           PY
 
       - name: Phase 1.5 pinned LLVM 22.1.8 Clang AST/CFG bootstrap, regression suite & dual-track reconciliation
+        id: phase15_macos
         shell: bash
         run: |
           set -euo pipefail
@@ -455,6 +698,9 @@ jobs:
           if [[ -z "${EXTRACTOR_EXE}" || ! -x "${EXTRACTOR_EXE}" ]]; then
             echo "[FAIL] Compiled mts_clang_extractor binary not found under ${EXTRACTOR_BUILD_DIR}" >&2
             exit 1
+          fi
+          if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
+            echo "extractor_exe=${EXTRACTOR_EXE}" >> "${GITHUB_OUTPUT}"
           fi
 
           set +e
@@ -500,6 +746,228 @@ jobs:
           name: stellaris-sdk-phase15-reports-macos-arm64
           path: ${{ runner.temp }}/phase15_reports_macos_arm64/*
           if-no-files-found: warn
+          retention-days: 30
+
+      - name: Phase 5B-3 trusted-base SDK/ABI delta gate (macOS arm64)
+        id: phase5b3_macos
+        shell: bash
+        env:
+          EXTRACTOR_EXE: ${{ steps.phase15_macos.outputs.extractor_exe }}
+          INPUT_BASE_SHA: ${{ inputs.base_sha }}
+          INPUT_CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+        run: |
+          set -euo pipefail
+          BASE_ROOT="${RUNNER_TEMP}/sdk_delta_base_macos"
+          BASE_DB_DIR="${RUNNER_TEMP}/sdk_delta_base_db_macos"
+          DELTA_REPORTS_DIR="${RUNNER_TEMP}/sdk_delta_reports_macos"
+          DELTA_CACHE_DIR="${RUNNER_TEMP}/sdk_delta_cache_macos"
+          TRUSTED_ORCH_DIR="${RUNNER_TEMP}/sdk_delta_trusted_orch_macos"
+          TRUSTED_ORCH_SCRIPT="${TRUSTED_ORCH_DIR}/check_sdk_delta.py"
+          CAND_DB="$PWD/build/cmake/macos-arm64-release/compile_commands.json"
+          mkdir -p "${DELTA_REPORTS_DIR}" "${TRUSTED_ORCH_DIR}"
+
+          set +e
+          # Trusted inline bootstrap: verify HEAD == GITHUB_SHA and extract .github/Scripts/check_sdk_delta.py
+          # directly from the immutable event base commit object via `git show` (ZERO candidate code executed).
+          python3 -I -B - "$PWD" "${TRUSTED_ORCH_SCRIPT}" "${DELTA_REPORTS_DIR}" <<'PY'
+          import json, os, re, subprocess, sys
+          from pathlib import Path
+
+          repo = Path(sys.argv[1]).resolve()
+          out_script = Path(sys.argv[2]).resolve()
+          reports_dir = Path(sys.argv[3]).resolve()
+          event_name = os.environ.get("GITHUB_EVENT_NAME", "").strip()
+          event_path = os.environ.get("GITHUB_EVENT_PATH", "").strip()
+          github_sha = os.environ.get("GITHUB_SHA", "").strip().lower()
+          in_base = os.environ.get("INPUT_BASE_SHA", "").strip().lower()
+
+          def fail(code, msg):
+              summary = {
+                  "schema_version": 1, "tool": "ci_trusted_bootstrap", "event_name": event_name,
+                  "platform": "macos-arm64", "return_code": 2, "verdict": "error", "disposition": code,
+                  "remote_branch_protection": "unverified_offline",
+                  "blocking_diagnostics": [{"stage": "trusted_bootstrap", "code": code, "message": msg}],
+                  "evidence": {"offline_delta": "not_run_bootstrap_error", "hosted_ci": "unverified_offline", "live_game": "not_run"},
+              }
+              reports_dir.mkdir(parents=True, exist_ok=True)
+              (reports_dir / "delta_summary.json").write_bytes((json.dumps(summary, indent=2, sort_keys=True) + "\n").encode("utf-8"))
+              (reports_dir / "delta_report.md").write_bytes(f"# SDK/ABI Delta Check Report (Phase 5B-3)\n\n- **Verdict**: `ERROR` (`2`)\n- **Disposition**: `{code}`\n- **Detail**: {msg}\n".encode("utf-8"))
+              print(f"[ERROR] {code}: {msg}", file=sys.stderr)
+              sys.exit(2)
+
+          def git(*args):
+              return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, encoding="utf-8", errors="replace")
+
+          fmt = git("rev-parse", "--show-object-format").stdout.strip().lower()
+          exp_len = 64 if fmt == "sha256" else 40
+          sha_re = re.compile("^[0-9a-f]{" + str(exp_len) + "}$")
+          head = git("rev-parse", "--verify", "HEAD").stdout.strip().lower()
+          if not sha_re.match(head) or git("cat-file", "-t", head).stdout.strip() != "commit":
+              fail("missing_head_commit", "Unable to resolve checkout HEAD commit.")
+          if github_sha and head != github_sha:
+              fail("checkout_sha_mismatch", f"Checkout HEAD {head} != GITHUB_SHA {github_sha}.")
+          ev = {}
+          if event_path and Path(event_path).is_file():
+              ev = json.loads(Path(event_path).read_text(encoding="utf-8"))
+          if event_name == "pull_request":
+              base_sha = str(((ev.get("pull_request") or {}).get("base") or {}).get("sha") or "").strip().lower()
+          elif event_name == "push":
+              base_sha = str(ev.get("before") or "").strip().lower()
+          elif event_name == "workflow_dispatch":
+              base_sha = in_base or str(((ev.get("inputs") or {}).get("base_sha")) or "").strip().lower()
+          else:
+              fail("unsupported_event", f"Unsupported event {event_name!r}.")
+          if not sha_re.match(base_sha) or set(base_sha) == {"0"}:
+              fail("invalid_commit_sha", f"Invalid or zero trusted base SHA for {event_name}: {base_sha!r}.")
+          if git("cat-file", "-e", base_sha + "^{commit}").returncode != 0:
+              git("fetch", "--no-tags", "--depth=1", "origin", base_sha)
+          if git("cat-file", "-e", base_sha + "^{commit}").returncode != 0:
+              fail("missing_base_commit", f"Trusted base commit {base_sha} unavailable.")
+          blob = subprocess.run(["git", "-C", str(repo), "show", f"{base_sha}:.github/Scripts/check_sdk_delta.py"], capture_output=True)
+          if blob.returncode != 0 or not blob.stdout:
+              fail("trusted_base_orchestrator_missing", f"Trusted base {base_sha} lacks .github/Scripts/check_sdk_delta.py; refusing candidate fallback.")
+          out_script.parent.mkdir(parents=True, exist_ok=True)
+          out_script.write_bytes(blob.stdout)
+          print(f"[PASS] Extracted trusted-base orchestrator from {base_sha}")
+          PY
+          BOOTSTRAP_RC=$?
+
+          RESOLVE_RC=0
+          BASE_CFG_RC=0
+          DELTA_RC=0
+          REPORT_AUDIT_RC=0
+          DELTA_STAGE2_TEST_RC=0
+
+          if [[ "${BOOTSTRAP_RC}" -eq 0 ]]; then
+            RESOLVE_ARGS=(
+              -I -B "${TRUSTED_ORCH_SCRIPT}"
+              --resolve-event
+              --event-name "${GITHUB_EVENT_NAME}"
+              --event-path "${GITHUB_EVENT_PATH}"
+              --expected-checkout-sha "${GITHUB_SHA}"
+              --repo-root "$PWD"
+              --base-worktree-out "${BASE_ROOT}"
+              --out-dir "${DELTA_REPORTS_DIR}"
+              --fetch-missing
+            )
+            if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+              RESOLVE_ARGS+=(--base-sha "${INPUT_BASE_SHA}" --candidate-sha "${INPUT_CANDIDATE_SHA}")
+            fi
+            python3 "${RESOLVE_ARGS[@]}"
+            RESOLVE_RC=$?
+          fi
+
+          if [[ "${BOOTSTRAP_RC}" -eq 0 && "${RESOLVE_RC}" -eq 0 ]]; then
+            BASE_SHA="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["base_sha"])' "${DELTA_REPORTS_DIR}/resolved_event.json")"
+            CAND_SHA="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["candidate_sha"])' "${DELTA_REPORTS_DIR}/resolved_event.json")"
+            HEAD_SHA="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["head_sha"])' "${DELTA_REPORTS_DIR}/resolved_event.json")"
+
+            cmake -S "${BASE_ROOT}" -B "${BASE_DB_DIR}" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+            BASE_CFG_RC=$?
+
+            if [[ "${BASE_CFG_RC}" -eq 0 ]]; then
+              TRUSTED_BASE_DELTA="${BASE_ROOT}/.github/Scripts/check_sdk_delta.py"
+              if [[ ! -f "${TRUSTED_BASE_DELTA}" ]]; then
+                echo "[ERROR] Extracted trusted base tree is missing .github/Scripts/check_sdk_delta.py" >&2
+                DELTA_RC=2
+              else
+                python3 -I -B "${TRUSTED_BASE_DELTA}" \
+                  --base-root "${BASE_ROOT}" \
+                  --candidate-root "$PWD" \
+                  --platform macos-arm64 \
+                  --base-sha "${BASE_SHA}" \
+                  --candidate-sha "${CAND_SHA}" \
+                  --head-sha "${HEAD_SHA}" \
+                  --event-name "${GITHUB_EVENT_NAME}" \
+                  --base-db "${BASE_DB_DIR}/compile_commands.json" \
+                  --candidate-db "${CAND_DB}" \
+                  --clang-extractor "${EXTRACTOR_EXE}" \
+                  --cache-dir "${DELTA_CACHE_DIR}" \
+                  --require-uses \
+                  --out-dir "${DELTA_REPORTS_DIR}"
+                DELTA_RC=$?
+              fi
+            fi
+          fi
+
+          python3 -I -B - "${DELTA_REPORTS_DIR}" "${BOOTSTRAP_RC}" "${RESOLVE_RC}" "${BASE_CFG_RC}" "${DELTA_RC}" <<'PY'
+          import json, sys
+          from pathlib import Path
+
+          rdir = Path(sys.argv[1])
+          bootstrap_rc = int(sys.argv[2])
+          resolve_rc = int(sys.argv[3])
+          base_cfg_rc = int(sys.argv[4])
+          expected_rc = int(sys.argv[5])
+          ran_delta = (bootstrap_rc == 0 and resolve_rc == 0 and base_cfg_rc == 0)
+          if bootstrap_rc == 0 and resolve_rc == 0 and base_cfg_rc != 0:
+              req = ["resolved_event.json"]
+          else:
+              req = ["delta_summary.json", "delta_report.md"]
+          if ran_delta:
+              req.extend([
+                  "stage1_offset_policy/policy_delta.json",
+                  "stage1_abi_diff/abi_diff.json",
+                  "stage2_uses/uses_delta.json",
+                  "stage2_uses/unresolved.csv",
+                  "stage2_uses/exceptions_delta.json",
+              ])
+          missing = [rel for rel in req if not (rdir / rel).is_file() or (rdir / rel).stat().st_size == 0]
+          if missing:
+              print(f"[ERROR] Missing or empty required Phase 5B-3 report file(s): {missing}", file=sys.stderr)
+              sys.exit(2)
+          if "delta_summary.json" in req:
+              doc = json.loads((rdir / "delta_summary.json").read_text(encoding="utf-8"))
+              if ran_delta and doc.get("return_code") != expected_rc:
+                  print(f"[ERROR] delta_summary.json return_code={doc.get('return_code')} != exit_code={expected_rc}", file=sys.stderr)
+                  sys.exit(2)
+              print(f"[PASS] Verified {len(req)} Phase 5B-3 report artifact(s) (return_code={doc.get('return_code')})")
+          else:
+              print(f"[PASS] Verified {len(req)} Phase 5B-3 pre-configure report artifact(s)")
+          PY
+          REPORT_AUDIT_RC=$?
+
+          python3 -B .github/Scripts/test_sdk_delta.py --stage2-only --clang-extractor "${EXTRACTOR_EXE}"
+          DELTA_STAGE2_TEST_RC=$?
+          set -e
+
+          if [[ -n "${GITHUB_STEP_SUMMARY:-}" && -f "${DELTA_REPORTS_DIR}/delta_report.md" ]]; then
+            cat "${DELTA_REPORTS_DIR}/delta_report.md" >> "${GITHUB_STEP_SUMMARY}"
+            echo "" >> "${GITHUB_STEP_SUMMARY}"
+          fi
+
+          if [[ "${BOOTSTRAP_RC}" -ne 0 ]]; then
+            echo "[FAIL] Trusted-base orchestrator bootstrap failed (rc=${BOOTSTRAP_RC})" >&2
+            exit "${BOOTSTRAP_RC}"
+          fi
+          if [[ "${RESOLVE_RC}" -ne 0 ]]; then
+            echo "[FAIL] check_sdk_delta.py --resolve-event failed (rc=${RESOLVE_RC})" >&2
+            exit "${RESOLVE_RC}"
+          fi
+          if [[ "${BASE_CFG_RC}" -ne 0 ]]; then
+            echo "[FAIL] Base Release CMake configure for compile_commands.json failed (rc=${BASE_CFG_RC})" >&2
+            exit "${BASE_CFG_RC}"
+          fi
+          if [[ "${DELTA_RC}" -ne 0 ]]; then
+            echo "[FAIL] check_sdk_delta.py (macos-arm64) failed (rc=${DELTA_RC})" >&2
+            exit "${DELTA_RC}"
+          fi
+          if [[ "${REPORT_AUDIT_RC}" -ne 0 ]]; then
+            echo "[FAIL] Phase 5B-3 report completeness audit failed (rc=${REPORT_AUDIT_RC})" >&2
+            exit "${REPORT_AUDIT_RC}"
+          fi
+          if [[ "${DELTA_STAGE2_TEST_RC}" -ne 0 ]]; then
+            echo "[FAIL] test_sdk_delta.py --stage2-only failed (rc=${DELTA_STAGE2_TEST_RC})" >&2
+            exit "${DELTA_STAGE2_TEST_RC}"
+          fi
+
+      - name: Upload Phase 5B-3 SDK/ABI delta reports (macOS arm64)
+        if: ${{ !cancelled() && steps.phase5b3_macos.outcome != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: stellaris-sdk-phase5-delta-reports-macos-arm64
+          path: ${{ runner.temp }}/sdk_delta_reports_macos
+          if-no-files-found: error
           retention-days: 30
 
       - name: Upload macOS arm64 release candidate artifact (v4.6.2 / 9281 ONLY)
