@@ -1,6 +1,7 @@
 #include "hook.h"
 #include "mt_module.h"
 #include "opt_micro.h"
+#include "trace_contract_diag.h"
 
 #include <chrono>
 #include <cmath>
@@ -743,14 +744,49 @@ void test_phase2a_ship_array_header_migration() {
                   "Micro M1: r12_count <= 0 (0, -1, -500) records exact trace.size()==0 under PAGE_GUARD and survives PAGE_NOACCESS");
         }
 
-        // Case 2b: data == nullptr (with positive size=4) -> unconditional [R:+0x08, R:+0x14] (size==2, never +0x10), 0 ships run
+        // Case 2b: data == nullptr (with positive size=4) -> must read data(+0x08), may read or elide
+        // unused non-volatile size(+0x14) in either order (zero writes, zero +0x00/+0x10 touch), 0 ships run
         {
             write_raw_ship_hdr(nullptr, -777, 4);
             run_traced_m1(4, 1u);
-            check(g_micro_hdr_trace.size() == 2u &&
-                  g_micro_hdr_trace == exp_data_then_size &&
-                  g_micro_serial_order.empty(),
-                  "Micro M1: null data pointer traces exact [R:+0x08, R:+0x14] (size==2, zero +0x10 touch) and runs 0 ships");
+            const bool func_ok = g_micro_serial_order.empty();
+            if (!func_ok) {
+                const std::string act_s = mts::test_trace::format_rw_trace(g_micro_hdr_trace);
+                std::printf("  [FUNC-FAIL] Micro M1 Case 2b | input={r12_count=4, data=nullptr, cap=-777, size=4} | "
+                            "actual_trace=%s | reason=expected 0 ships run, got %zu\n",
+                            act_s.c_str(), g_micro_serial_order.size());
+            }
+            check(func_ok, "Micro M1: null data pointer (r12_count=4, size=4) runs 0 ships");
+
+            const auto trace_verdict = mts::test_trace::eval_two_field_nonvolatile_read_phase(
+                g_micro_hdr_trace,
+                0x08u, "data(+0x08)", true,
+                0x14u, "size(+0x14)", false);
+            mts::test_trace::report_trace_contract_observation(
+                "Micro M1 Case 2b",
+                "r12_count=4, data=nullptr, cap=-777, size=4",
+                g_micro_hdr_trace,
+                exp_data_then_size,
+                trace_verdict);
+            check(trace_verdict.ok,
+                  "Micro M1: null data pointer reads required +0x08 (optional non-volatile +0x14, zero +0x00/+0x10/writes)");
+
+            auto eval_m1_null_case = [](const std::vector<MicroHdrAccessEvent>& tr) {
+                return mts::test_trace::eval_two_field_nonvolatile_read_phase(
+                    tr, 0x08u, "data(+0x08)", true, 0x14u, "size(+0x14)", false).ok;
+            };
+            const bool contract_selftest_ok =
+                eval_m1_null_case({ { 'R', 0x08u } }) &&
+                eval_m1_null_case({ { 'R', 0x08u }, { 'R', 0x14u } }) &&
+                eval_m1_null_case({ { 'R', 0x14u }, { 'R', 0x08u } }) &&
+                !eval_m1_null_case({}) &&
+                !eval_m1_null_case({ { 'R', 0x14u } }) &&
+                !eval_m1_null_case({ { 'R', 0x08u }, { 'R', 0x10u } }) &&
+                !eval_m1_null_case({ { 'R', 0x00u }, { 'R', 0x08u } }) &&
+                !eval_m1_null_case({ { 'W', 0x08u } }) &&
+                !eval_m1_null_case({ { 'R', 0x08u }, { 'R', 0x08u } });
+            check(contract_selftest_ok,
+                  "Micro M1 Case 2b trace contract self-test accepts valid elision/reorder and rejects empty/write/+0x10/missing-+0x08");
         }
 
         // Case 2c: size == 0 and size < 0 (-5, INT32_MIN) with valid data -> exact [R:+0x08, R:+0x14] (size==2), returns 0 ships

@@ -4,6 +4,7 @@
 
 #include "hook.h"
 #include "opt_s7m_colony.h"
+#include "trace_contract_diag.h"
 #include "mts_sdk/colony_view.h"
 #include "mts_sdk/pop_group_view.h"
 #include "mts_sdk/ref_database_view.h"
@@ -2255,7 +2256,8 @@ void test_phase3a_colony_pop_groups_view() {
     // 3B. compute_colony_occ_fingerprint + stage1_worker_fn boundaries with null data pointer
     {
         const uint32_t date_ticks = 240000u;
-        bool reject_ok = true;
+        bool reject_func_ok  = true;
+        bool reject_trace_ok = true;
         for (int32_t bad_cnt : { std::numeric_limits<int32_t>::min(), -1, 11, 12, 63, 64, 65 }) {
             ScopedColonyPhase2cReset reset_guard;
             set_col_pg(nullptr, bad_cnt);
@@ -2268,15 +2270,45 @@ void test_phase3a_colony_pop_groups_view() {
                 test_invoke_colony_mgr_monthly(w.colony_mgr.data(), &date_ticks, w.rand_arr_1000);
             });
             const auto st = get_s7m_colony_stats();
-            if (g_p3a_col_trace != exp_cnt_then_data_once ||
-                st.stage2_occ_valid_colonies != 0u ||
-                st.stage1_ethic_prewarmed != 0u ||
-                !g_p3a_prewarm_order.empty()) {
-                reject_ok = false;
+            char input_desc[80];
+            std::snprintf(input_desc, sizeof(input_desc), "data=nullptr, cnt=%d", bad_cnt);
+
+            const bool cur_func_ok =
+                (st.stage2_occ_valid_colonies == 0u) &&
+                (st.stage1_ethic_prewarmed == 0u) &&
+                g_p3a_prewarm_order.empty();
+            if (!cur_func_ok) {
+                if (g_check_sink.emit_to_stdout) {
+                    const std::string act_s = mts::test_trace::format_rw_trace(g_p3a_col_trace);
+                    std::printf("  [FUNC-FAIL] Phase 3A null-data reject | input={%s} | actual_trace=%s | "
+                                "reason=occ_valid=%llu, prewarmed=%llu, order_sz=%zu\n",
+                                input_desc, act_s.c_str(),
+                                static_cast<unsigned long long>(st.stage2_occ_valid_colonies),
+                                static_cast<unsigned long long>(st.stage1_ethic_prewarmed),
+                                g_p3a_prewarm_order.size());
+                }
+                reject_func_ok = false;
+            }
+
+            // In `compute_colony_occ_fingerprint`: `if (pg_cnt < 0 || (pg_cnt > 0 && !pg_handles)) return false;`.
+            // +0x2c (`pg_cnt`) is always required (since cnt==0 returns true whereas cnt<0 and cnt>0 with
+            // null data return false). +0x20 (`pg_handles`) is required when bad_cnt > 0, and unused/elidable
+            // when bad_cnt < 0. Subsequent phases must not touch +0x20/+0x2c once fp_valid == false.
+            const auto verdict = mts::test_trace::eval_two_field_nonvolatile_read_phase(
+                g_p3a_col_trace,
+                0x20u, "pop_groups_data(+0x20)",  bad_cnt > 0,
+                0x2cu, "pop_groups_count(+0x2c)", true);
+            mts::test_trace::report_trace_contract_observation(
+                "Phase 3A null-data reject", input_desc,
+                g_p3a_col_trace, exp_cnt_then_data_once, verdict, g_check_sink.emit_to_stdout);
+            if (!verdict.ok) {
+                reject_trace_ok = false;
             }
         }
-        check(reject_ok,
-              "Phase 3A: negative counts (INT32_MIN/-1) and positive counts (11/12/63/64/65) with null data trace [R:+0x2c, R:+0x20] and fail/skip safely");
+        check(reject_func_ok,
+              "Phase 3A: negative counts (INT32_MIN/-1) and positive counts (11/12/63/64/65) with null data fail fingerprint and skip prewarm safely");
+        check(reject_trace_ok,
+              "Phase 3A: negative/positive counts with null data read required +0x2c (and +0x20 when cnt>0) once with zero +0x28/writes");
 
         // Zero count with null data pointer: allowed by compute_colony_occ_fingerprint, skipped by stage1_worker_fn
         {
@@ -2291,11 +2323,64 @@ void test_phase3a_colony_pop_groups_view() {
                 test_invoke_colony_mgr_monthly(w.colony_mgr.data(), &date_ticks, w.rand_arr_1000);
             });
             const auto st = get_s7m_colony_stats();
-            check(g_p3a_col_trace == exp_cnt_then_data_x3 &&
-                  st.stage2_occ_valid_colonies == 1u &&
-                  st.stage1_ethic_prewarmed == 0u &&
-                  g_p3a_prewarm_order.empty(),
-                  "Phase 3A: count==0 with null data passes fingerprint, skips stage1 prewarm, and traces [R:+0x2c, R:+0x20]x3 (zero +0x28)");
+            const bool zero_func_ok =
+                (st.stage2_occ_valid_colonies == 1u) &&
+                (st.stage1_ethic_prewarmed == 0u) &&
+                g_p3a_prewarm_order.empty();
+            if (!zero_func_ok && g_check_sink.emit_to_stdout) {
+                const std::string act_s = mts::test_trace::format_rw_trace(g_p3a_col_trace);
+                std::printf("  [FUNC-FAIL] Phase 3A zero-count null-data | input={data=nullptr, cnt=0} | actual_trace=%s | "
+                            "reason=occ_valid=%llu (exp 1), prewarmed=%llu (exp 0), order_sz=%zu\n",
+                            act_s.c_str(),
+                            static_cast<unsigned long long>(st.stage2_occ_valid_colonies),
+                            static_cast<unsigned long long>(st.stage1_ethic_prewarmed),
+                            g_p3a_prewarm_order.size());
+            }
+            check(zero_func_ok,
+                  "Phase 3A: count==0 with null data passes Stage-1/Stage-2 OCC fingerprint and skips stage1 prewarm");
+
+            const auto zero_verdict = mts::test_trace::eval_colony_zero_count_null_data_three_phase_trace(
+                g_p3a_col_trace,
+                0x20u, "pop_groups_data(+0x20)",
+                0x2cu, "pop_groups_count(+0x2c)");
+            mts::test_trace::report_trace_contract_observation(
+                "Phase 3A zero-count null-data", "data=nullptr, cnt=0",
+                g_p3a_col_trace, exp_cnt_then_data_x3, zero_verdict, g_check_sink.emit_to_stdout);
+            check(zero_verdict.ok,
+                  "Phase 3A: count==0 with null data traces valid Stage-1/Stage-2 +0x2c reads (optional unused +0x20, zero +0x28/writes)");
+        }
+
+        // Counterfactual contract self-test for 3B validators (verifying accept & reject rules)
+        {
+            auto eval_reject = [](const std::vector<P3aColonyAccessEvent>& tr, int32_t bad_cnt) {
+                return mts::test_trace::eval_two_field_nonvolatile_read_phase(
+                    tr, 0x20u, "pop_groups_data(+0x20)", bad_cnt > 0,
+                    0x2cu, "pop_groups_count(+0x2c)", true).ok;
+            };
+            auto eval_zero3 = [](const std::vector<P3aColonyAccessEvent>& tr) {
+                return mts::test_trace::eval_colony_zero_count_null_data_three_phase_trace(
+                    tr, 0x20u, "pop_groups_data(+0x20)", 0x2cu, "pop_groups_count(+0x2c)").ok;
+            };
+            const bool selftest_ok =
+                eval_reject({ { 'R', 0x2cu } }, -1) &&
+                eval_reject({ { 'R', 0x2cu }, { 'R', 0x20u } }, -1) &&
+                eval_reject({ { 'R', 0x20u }, { 'R', 0x2cu } }, 11) &&
+                !eval_reject({}, -1) &&
+                !eval_reject({ { 'R', 0x20u } }, -1) &&
+                !eval_reject({ { 'R', 0x2cu } }, 11) &&
+                !eval_reject({ { 'R', 0x2cu }, { 'R', 0x28u } }, -1) &&
+                !eval_reject({ { 'W', 0x2cu } }, -1) &&
+                eval_zero3({ { 'R', 0x2cu }, { 'R', 0x2cu }, { 'R', 0x2cu } }) &&
+                eval_zero3(exp_cnt_then_data_x3) &&
+                eval_zero3({ { 'R', 0x2cu }, { 'R', 0x2cu } }) &&
+                !eval_zero3({}) &&
+                !eval_zero3({ { 'R', 0x2cu } }) &&
+                !eval_zero3({ { 'R', 0x2cu }, { 'R', 0x20u } }) &&
+                !eval_zero3({ { 'R', 0x20u }, { 'R', 0x20u }, { 'R', 0x2cu }, { 'R', 0x2cu } }) &&
+                !eval_zero3({ { 'R', 0x2cu }, { 'R', 0x28u }, { 'R', 0x2cu } }) &&
+                !eval_zero3({ { 'R', 0x2cu }, { 'W', 0x2cu }, { 'R', 0x2cu } });
+            check(selftest_ok,
+                  "Phase 3A: 3B trace contract self-test accepts valid non-volatile elision/reorder and rejects empty/write/+0x28/missing-phase");
         }
     }
 

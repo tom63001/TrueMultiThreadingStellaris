@@ -4,6 +4,7 @@
 
 #include "hook.h"
 #include "opt_s7m_species_ethic.h"
+#include "trace_contract_diag.h"
 
 #include <algorithm>
 #include <atomic>
@@ -1569,10 +1570,11 @@ void test_phase3b_colony_const_view_contract() {
         VirtualProtect(reinterpret_cast<void*>(g_p3b_page), 0x1000u, PAGE_READWRITE, &old_p);
     };
 
-    // S7M1 emits [R:+0x20, R:+0x2c] across all cases. In S7M2a, because the guard checks
-    // `pg_count <= 0 || pg_handles == nullptr` and ColonyConstView reads are non-volatile,
-    // MSVC /O2 legally sinks the +0x20 load past `pg_count <= 0`: [R:+0x2c, R:+0x20] for
-    // cnt > 0 and [R:+0x2c] for cnt <= 0 (always zero +0x28 access and zero writes).
+    // Both S7M1 and S7M2a evaluate `pg_cnt <= 0 || pg_data == nullptr` over independent
+    // non-volatile ColonyConstView fields (+0x20 data, +0x2c count). Depending on compiler
+    // version (e.g. MSVC 14.33 vs 14.52 /O2), the optimizer may hoist both loads or sink/elide
+    // the unused load after the first short-circuit branch, while strictly preserving required
+    // data reads, zero +0x28 capacity touches, and zero writes.
     const std::vector<P3bColonyAccess> exp_data_cnt = { { 'R', 0x20u }, { 'R', 0x2cu } };
     const std::vector<P3bColonyAccess> exp_cnt_data = { { 'R', 0x2cu }, { 'R', 0x20u } };
     const std::vector<P3bColonyAccess> exp_cnt_only = { { 'R', 0x2cu } };
@@ -1581,11 +1583,31 @@ void test_phase3b_colony_const_view_contract() {
         { pg_arr, 1, true }, { nullptr, 1, false }, { pg_arr, 0, false },
         { nullptr, 0, false }, { pg_arr, -1, false }, { nullptr, -1, false },
     };
-    bool s7m1_ok = true, s7m2a_ok = true;
+    bool s7m1_func_ok = true, s7m1_trace_ok = true, s7m2a_ok = true;
     for (const Case& tc : cases) {
+        char input_desc[96];
+        std::snprintf(input_desc, sizeof(input_desc), "data=%s, cnt=%d, exp_hit=%d",
+                      tc.data ? "pg_arr" : "nullptr", tc.cnt, tc.hit ? 1 : 0);
+
         void* out_sp[2] = {}; int32_t ucnt = -1;
         run_traced(tc.data, tc.cnt, [&] { ucnt = mts::s7m::test_invoke_get_unique_base_species(country.raw, 2, out_sp); });
-        s7m1_ok &= (ucnt == (tc.hit ? 1 : 0)) && (!tc.hit || out_sp[0] == sp.raw) && (g_p3b_trace == exp_data_cnt);
+        const bool cur_s7m1_func = (ucnt == (tc.hit ? 1 : 0)) && (!tc.hit || out_sp[0] == sp.raw);
+        if (!cur_s7m1_func) {
+            const std::string act_s = mts::test_trace::format_rw_trace(g_p3b_trace);
+            std::printf("  [FUNC-FAIL] Phase 3B S7M1 | input={%s} | actual_trace=%s | "
+                        "reason=ucnt=%d (exp %d), out_sp[0]=%p (exp %p)\n",
+                        input_desc, act_s.c_str(), ucnt, tc.hit ? 1 : 0,
+                        out_sp[0], tc.hit ? static_cast<void*>(sp.raw) : nullptr);
+        }
+        s7m1_func_ok &= cur_s7m1_func;
+
+        const auto s7m1_verdict = mts::test_trace::eval_two_field_nonvolatile_read_phase(
+            g_p3b_trace,
+            0x20u, "pop_groups_data(+0x20)",  tc.cnt > 0,
+            0x2cu, "pop_groups_count(+0x2c)", tc.data != nullptr);
+        mts::test_trace::report_trace_contract_observation(
+            "Phase 3B S7M1", input_desc, g_p3b_trace, exp_data_cnt, s7m1_verdict);
+        s7m1_trace_ok &= s7m1_verdict.ok;
 
         void* found = nullptr;
         run_traced(tc.data, tc.cnt, [&] { found = mts::s7m::test_invoke_colony_find_pop_group(col_buf, req.raw); });
@@ -1593,8 +1615,30 @@ void test_phase3b_colony_const_view_contract() {
         s7m2a_ok &= (found == (tc.hit ? static_cast<void*>(pg.raw) : static_cast<void*>(world.null_pg.raw))) &&
                     (g_p3b_trace == exp2);
     }
-    check(s7m1_ok,  "Phase 3B: S7M1 reads +0x20 before +0x2c (zero +0x28/writes) and guards null/<=0");
-    check(s7m2a_ok, "Phase 3B: S7M2a reads only +0x20/+0x2c (zero +0x28/writes) and guards null/<=0");
+    check(s7m1_func_ok,  "Phase 3B: S7M1 returns exact unique base species results and guards null/<=0");
+    check(s7m1_trace_ok, "Phase 3B: S7M1 reads required +0x20/+0x2c fields (zero +0x28/writes, non-empty portable trace)");
+    check(s7m2a_ok,      "Phase 3B: S7M2a reads only +0x20/+0x2c (zero +0x28/writes) and guards null/<=0");
+
+    auto eval_s7m1_case = [](const std::vector<P3bColonyAccess>& tr, bool non_null_data, int32_t cnt) {
+        return mts::test_trace::eval_two_field_nonvolatile_read_phase(
+            tr, 0x20u, "pop_groups_data(+0x20)", cnt > 0,
+            0x2cu, "pop_groups_count(+0x2c)", non_null_data).ok;
+    };
+    const bool s7m1_contract_selftest =
+        eval_s7m1_case({ { 'R', 0x20u }, { 'R', 0x2cu } }, true,  1) &&
+        eval_s7m1_case({ { 'R', 0x2cu }, { 'R', 0x20u } }, true,  1) &&
+        eval_s7m1_case({ { 'R', 0x2cu } },                 true,  0) &&
+        eval_s7m1_case({ { 'R', 0x20u } },                 false, 1) &&
+        eval_s7m1_case({ { 'R', 0x2cu } },                 false, -1) &&
+        !eval_s7m1_case({},                                false, 0) &&
+        !eval_s7m1_case({ { 'R', 0x2cu } },                true,  1) &&
+        !eval_s7m1_case({ { 'R', 0x20u } },                true,  1) &&
+        !eval_s7m1_case({ { 'R', 0x2cu } },                false, 1) &&
+        !eval_s7m1_case({ { 'R', 0x20u } },                true,  0) &&
+        !eval_s7m1_case({ { 'R', 0x2cu }, { 'R', 0x28u } }, false, 0) &&
+        !eval_s7m1_case({ { 'W', 0x2cu } },                false, 0);
+    check(s7m1_contract_selftest,
+          "Phase 3B: S7M1 trace contract self-test accepts valid non-volatile reorder/elision and rejects empty/write/+0x28/missing-read");
 
     mts::s7m::configure_s7m_test_env(nullptr);
     RemoveVectoredExceptionHandler(veh);
