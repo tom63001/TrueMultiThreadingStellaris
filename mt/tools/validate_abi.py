@@ -11,6 +11,7 @@ import bisect
 import collections
 import copy
 import dataclasses
+import functools
 import json
 import os
 from pathlib import Path
@@ -719,7 +720,10 @@ def _consumer_module_exists(src_dir: Path, platform: str, target_id: str, mod_na
     return False
 
 
-def _strip_cpp_comments_and_strings(text: str) -> Tuple[str, List[Tuple[int, str]]]:
+# Contract checks revisit the same source in multiple isolated trees. Cache only
+# immutable lexical output by full text, never path, mtime or validation verdict.
+@functools.lru_cache(maxsize=256)
+def _strip_cpp_comments_and_strings(text: str) -> Tuple[str, Tuple[Tuple[int, str], ...]]:
     """
     Strip C/C++ line comments, block comments, string literals (including C++11 raw strings),
     and character literals (preserving C++14 digit separators like 1'000'000), replacing
@@ -922,7 +926,7 @@ def _strip_cpp_comments_and_strings(text: str) -> Tuple[str, List[Tuple[int, str
         out.append(ch)
         i += 1
 
-    return "".join(out), includes
+    return "".join(out), tuple(includes)
 
 
 def _classify_source_lane_and_module(
@@ -970,7 +974,7 @@ class _ExtractedSymbolDef:
     name: str
     def_span: Tuple[int, int]
     rhs: str
-    rhs_tokens: Set[str]
+    rhs_tokens: frozenset[str]
 
 
 def _is_trackable_symbol_ident(ident: str) -> bool:
@@ -1733,10 +1737,11 @@ def _walk_namespace_scope(
         pos = min(semi + 1, end)
 
 
+@functools.lru_cache(maxsize=256)
 def _extract_file_symbol_defs(
     file_rel: str,
     code_only: str,
-) -> Tuple[List[_ExtractedSymbolDef], List[Tuple[str, Tuple[int, int], str]]]:
+) -> Tuple[Tuple[_ExtractedSymbolDef, ...], Tuple[Tuple[str, Tuple[int, int], str], ...]]:
     clean_cpp, macros = _extract_macros_and_blank_pp(code_only)
     raw_defs: List[Tuple[str, Tuple[int, int], str]] = list(macros)
     ns_aliases: List[Tuple[str, Tuple[int, int], str]] = []
@@ -1749,10 +1754,10 @@ def _extract_file_symbol_defs(
                 name=sym_name,
                 def_span=def_span,
                 rhs=rhs,
-                rhs_tokens=set(IDENT_TOKEN_RE.findall(rhs)),
+                rhs_tokens=frozenset(IDENT_TOKEN_RE.findall(rhs)),
             )
         )
-    return extracted, ns_aliases
+    return tuple(extracted), tuple(ns_aliases)
 
 
 def reconcile_source_consumers(
@@ -1807,7 +1812,7 @@ def reconcile_source_consumers(
             continue
 
         code_only, includes = _strip_cpp_comments_and_strings(raw_text)
-        nl_offsets = tuple(idx for idx, ch in enumerate(code_only) if ch == "\n")
+        nl_offsets = tuple(m.start() for m in re.finditer("\n", code_only))
 
         def _offset_to_line(char_off: int, nls: Sequence[int] = nl_offsets) -> int:
             return bisect.bisect_left(nls, char_off) + 1
@@ -3191,6 +3196,18 @@ def run_selftest() -> int:
             passed += 1
             return
         raise AssertionError(f"[SELFTEST FAIL] {label}: unexpectedly PASSED validation!")
+
+    # A same-length edit in a reused fixture must change both code and include facts.
+    for token in ("a", "b", "a"):
+        src = f'#include "{token}.h"\nint {token}; // note\n'
+        code, includes = _strip_cpp_comments_and_strings(src)
+        if includes != ((1, f"{token}.h"),) or code.strip() != f"int {token};":
+            raise AssertionError("stale source facts after edit or restore")
+        expr = f"constexpr auto value = symbol_{token};"
+        defs, _ = _extract_file_symbol_defs("test.cpp", expr)
+        if len(defs) != 1 or defs[0].rhs_tokens != {"constexpr", "auto", f"symbol_{token}"}:
+            raise AssertionError("stale symbol definition after edit or restore")
+    passed += 1
 
     # 1. Positive baseline + allowed census_baseline.json sibling + documented overlap_group + candidate record
     with tempfile.TemporaryDirectory(prefix="mts_abi_val_pos_") as tmp:
