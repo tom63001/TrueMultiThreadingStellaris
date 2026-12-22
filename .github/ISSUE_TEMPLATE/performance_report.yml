@@ -1,0 +1,41 @@
+name: "⚡ 卡顿 / 性能反馈 (Lag / Performance)"
+description: "反馈卡顿、模拟变慢或性能回退，必传 .log / Report stutters, slow simulation or performance regressions. A .log is required."
+title: "[Perf] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **请在重启游戏前保存卡顿当次的日志。** 公开附件前请在副本中遮盖用户名、个人路径、IP 地址等隐私信息。
+        **Save the log from the affected session before restarting.** Attachments are public. Redact usernames, personal paths and IP addresses in a copy.
+
+  - type: upload
+    id: mt_log
+    attributes:
+      label: "性能日志（必传） / Required log file"
+      description: |
+        上传本次运行的 `stellaris_mt.log`（Windows 默认在 `stellaris.exe` 旁，或查看 `MTS_MT_LOG` 指定的路径）。
+        若插件未生成日志，请上传同次运行的 `game.log` 或 `error.log`，并在下方注明。单个文件上限 25 MB。
+        Upload `stellaris_mt.log` from this session. On Windows, check next to `stellaris.exe` or use the path set by `MTS_MT_LOG`.
+        If the plugin produced no log, attach the same session's `game.log` or `error.log` and explain below. Limit 25 MB per file.
+    validations:
+      required: true
+      accept: ".log"
+
+  - type: input
+    id: environment
+    attributes:
+      label: "游戏与插件版本、CPU 和系统 / Game and plugin versions, CPU and OS"
+      placeholder: "Stellaris v4.6.2 (9281) / v1.2.0 / Ryzen 7 9800X3D / Windows 11"
+    validations:
+      required: true
+
+  - type: textarea
+    id: details
+    attributes:
+      label: "卡顿场景与复现步骤 / When it slows down and how to reproduce it"
+      description: |
+        请说明游戏日期、星系数、主要 Mod 和卡顿时机（如月初、战斗或打开某个界面）。如已对比，请给出同一存档启用和停用插件时的耗时。
+        Include the in-game date, galaxy size, major mods and when the slowdown occurs (monthly tick, combat, a specific screen). If measured, share timings with and without the plugin on the same save.
+    validations:
+      required: true
