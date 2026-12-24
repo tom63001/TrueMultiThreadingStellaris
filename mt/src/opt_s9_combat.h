@@ -39,7 +39,7 @@ namespace mts {
 //   MTS_OPT_S9B_WEAPON_TARGET=1  (Stage 9B switch, default 1 when S9 enabled)
 //   MTS_OPT_S9C_SHIP_DMGMATH=1   (Stage 9C switch, default 1 when S9 enabled)
 //   MTS_OPT_S9D_SYS3D_RENDER=1   (Stage 9D switch, default 1 when S9 enabled)
-//   MTS_OPT_S9D_SUBTICK_DEDUP=1  (Stage 9D MidTickRender subtick dedup)
+//   MTS_OPT_S9D_SUBTICK_DEDUP=0  (set to 1 to suppress repeat MidTickRender passes)
 //   MTS_S9_COMBAT_VERIFY=0|1|N   (live shadow-verifier against vanilla; default 0)
 // ============================================================================
 

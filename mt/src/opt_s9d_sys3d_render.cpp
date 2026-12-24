@@ -1468,7 +1468,7 @@ bool s9d_eval_subtick_dedup_pure(
         }
     }
 
-    // Safety ceiling (default 250 ms = 4 Hz) so multi-second modded daily scripts still refresh UI
+    // Only a new checkpoint can retry rendering after the suppression limit (default 250 ms).
     if (in.max_dedup_qpc > 0 &&
         st.last_render_qpc > 0 &&
         (in.now_qpc - st.last_render_qpc) >= in.max_dedup_qpc) {
@@ -1904,7 +1904,7 @@ OptModuleResult init_s9d_sys3d_render(const MtContext& ctx) {
     g_s9d.exe_base             = ctx.exe_base;
     g_s9d.log_fn               = ctx.log_fn;
     g_s9d.enabled              = true;
-    g_s9d.enable_subtick_dedup = mts_env_bool(L"MTS_OPT_S9D_SUBTICK_DEDUP", true);
+    g_s9d.enable_subtick_dedup = mts_env_bool(L"MTS_OPT_S9D_SUBTICK_DEDUP", false);
     g_s9d.enable_mgr_update    = mts_env_bool(L"MTS_OPT_S9D_MGR_UPDATE",    true);
     g_s9d.enable_ship_gfx      = mts_env_bool(L"MTS_OPT_S9D_SHIP_GFX",      true);
 

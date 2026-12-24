@@ -417,15 +417,26 @@ void test_live_midtick_api_and_lifecycle() {
     check(std::string(jbuf, jpos) == "{\"enabled\": false}",
           "Disabled S9D JSON emits {\"enabled\": false}");
 
-    // Test 2: Enabled with 0ms input grace so steady-state sub-tick dedup engages immediately
+    // With the graphics hooks disabled, exercise both ways to leave Part A off.
     SetEnvironmentVariableW(L"MTS_OPT_S9D_SYS3D_RENDER", L"1");
-    SetEnvironmentVariableW(L"MTS_OPT_S9D_SUBTICK_DEDUP", L"1");
     SetEnvironmentVariableW(L"MTS_OPT_S9D_MGR_UPDATE", L"0");
     SetEnvironmentVariableW(L"MTS_OPT_S9D_SHIP_GFX", L"0");
+    ctx.exe_base = reinterpret_cast<uintptr_t>(arena);
+    const wchar_t* const off_values[] = { nullptr, L"0" };
+    for (const wchar_t* value : off_values) {
+        SetEnvironmentVariableW(L"MTS_OPT_S9D_SUBTICK_DEDUP", value);
+        const auto result = init_s9d_sys3d_render(ctx);
+        check(result.enabled && !get_s9d_sys3d_render_stats().subtick_dedup_enabled &&
+              s9d_should_allow_midtick_render() && get_s9d_sys3d_render_stats().midtick_polls == 0u,
+              value ? "Explicit zero bypasses subtick dedup" : "Subtick dedup defaults to off");
+        shutdown_s9d_sys3d_render(false);
+    }
+
+    // Explicit opt-in with 0ms input grace so steady-state sub-tick dedup engages immediately.
+    SetEnvironmentVariableW(L"MTS_OPT_S9D_SUBTICK_DEDUP", L"1");
     SetEnvironmentVariableW(L"MTS_S9D_INPUT_GRACE_MS", L"0");
     SetEnvironmentVariableW(L"MTS_S9D_MAX_DEDUP_MS", L"250");
 
-    ctx.exe_base = reinterpret_cast<uintptr_t>(arena);
     OptModuleResult r_on = init_s9d_sys3d_render(ctx);
     check(r_on.enabled && r_on.installed && r_on.hooks_failed == 0u,
           "S9D initializes Part A cleanly against synthetic arena");
@@ -1717,9 +1728,9 @@ void test_phase3h_galobj_handle_views() {
     FlushInstructionCache(GetCurrentProcess(), img, kImageSpan);
 
     SetEnvironmentVariableW(L"MTS_OPT_S9D_SYS3D_RENDER", L"1");
-    SetEnvironmentVariableW(L"MTS_OPT_S9D_SUBTICK_DEDUP", L"0");
-    SetEnvironmentVariableW(L"MTS_OPT_S9D_MGR_UPDATE", L"1");
-    SetEnvironmentVariableW(L"MTS_OPT_S9D_SHIP_GFX", L"1");
+    SetEnvironmentVariableW(L"MTS_OPT_S9D_SUBTICK_DEDUP", nullptr);
+    SetEnvironmentVariableW(L"MTS_OPT_S9D_MGR_UPDATE", nullptr);
+    SetEnvironmentVariableW(L"MTS_OPT_S9D_SHIP_GFX", nullptr);
 
     MtContext ctx{};
     ctx.exe_base           = reinterpret_cast<uintptr_t>(img);
@@ -1727,6 +1738,8 @@ void test_phase3h_galobj_handle_views() {
     ctx.logical_processors = 16u;
     const OptModuleResult init_res = init_s9d_sys3d_render(ctx);
     check(init_res.installed && init_res.hooks_ok == 4u, "Phase 3H: installed 4/4 S9D detours");
+    check(!get_s9d_sys3d_render_stats().subtick_dedup_enabled,
+          "Phase 3H: default S9D keeps all graphics hooks without subtick dedup");
 
     auto** vt_hi_true  = reinterpret_cast<void**>(hi_vt_page + 0x100u);
     auto** vt_hi_false = reinterpret_cast<void**>(hi_vt_page + 0x200u);

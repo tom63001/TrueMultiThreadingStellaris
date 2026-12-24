@@ -73,7 +73,7 @@ MTS_OPT_S7_POPMOD   = 1    # Stage 7D CPopGroup Modifiers: AVX2+prefetch 256B CM
 MTS_OPT_S8_DAILY    = 1    # Stage 8 DailyUpdate Overhaul: demand-driven lazy CPopGroup tooltip m_Children + leaf skips, CFleet::DailyUpdateSerial & CAutoFleetOrder fast-gates, CPopGroup::DailyUpdateSerial & PrePass2 fast-paths, CCosmicStormManager & Visibility Pass 6
 
 [simulation_stage9]
-MTS_OPT_S9_COMBAT   = 1    # Stage 9 Massive Fleet Combat & 3D Battle Overhaul: Phase-4 target-cache dedup + parallel primary scoring, L2-resident 64B weapon target hot-table, _mul128 fixed-point damage & AVX2 modifier kernels, frozen-subtick 3D MidTickRender dedup + O(N) trail/shield-hit compaction
+MTS_OPT_S9_COMBAT   = 1    # Stage 9 Massive Fleet Combat & 3D Battle Overhaul: Phase-4 target-cache dedup + parallel primary scoring, L2-resident 64B weapon target hot-table, _mul128 fixed-point damage & AVX2 modifier kernels, O(N) trail/shield-hit compaction
 
 [v314_circinus]
 # Automatically active ONLY on Stellaris v3.14.1592653 (b9c5); safely ignored on v4.6.2 (9281):
@@ -273,4 +273,4 @@ MTS_MT_LOG         = stellaris_mt.log
 # MTS_OPT_S9B_WEAPON_TARGET    = 1
 # MTS_OPT_S9C_SHIP_DMGMATH     = 1
 # MTS_OPT_S9D_SYS3D_RENDER     = 1
-# MTS_OPT_S9D_SUBTICK_DEDUP    = 1
+# MTS_OPT_S9D_SUBTICK_DEDUP    = 0  # Set to 1 to suppress repeat 3D renders within a sub-tick. May increase stutter during monthly updates.

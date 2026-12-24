@@ -202,7 +202,7 @@ Stellaris/
 | **Stage 6 & 6.5 — 2D GUI 与交互流畅度** | `opt_s6_render` | `S6R1v4` 自适应父容器巨型列表镜像（8 线程并行可见性预扫描，命中率 99.6–99.99%，免疫 HUD 抖动）；零分配 `CullIcons`；`S6R3` 8 线程并行 17.6 万控件 `HandleInput` 预过滤（完整保留快进与日内悬停 Tooltip / 聚焦状态）；`S6R6` `O(N)` 切入星系图标压缩（`~80 ms -> ~15 µs`）+ 67% 屏外视口剔除；`S6R4` 缓存 `GetDoubleClickTime`；`S6R7` 平滑缩放/平移/进星系 `16 ms` 帧预算；`S6R5` 智能 30Hz 银河极速推演节流 + 零系统调用最小化渲染跳过。 |
 | **Stage 7 — 月结算、内政 AI 与人口修正** | `opt_s7_monthly`（+4 子模块）、`opt_s7_interior`、`opt_s7_popmod` | 单次调用内的物种去重、按数组顺序查找首个匹配的 `CPopGroup`、128 位思潮驻留、防御部队快速跳过 + 1024 位位集、两阶段 OCC 并行殖民地预计算、多源 CSR 边境距离表；O(N+E) 民用船可达性 BFS + 免 Tooltip 建筑预检；AVX2 256B `CModifier` 克隆与子节点快速释放。 |
 | **Stage 8 — 惰性人口修正树与日结算门控** | `opt_s8_daily`（+4 子模块） | 按需惰性构建 `CPopGroup` Tooltip `m_Children` 子节点与叶节点跳过；`CFleet::DailyUpdateSerial` / `CAutoFleetOrder` 快速门控；`CPopGroup::DailyUpdateSerial` & `PrePass2` 快速路径；`CCosmicStormManager` 与视野 Pass 6 加速。 |
-| **Stage 9 — 大规模舰队决战与 3D 海战渲染** | `opt_s9_combat`（`S9A`–`S9D`） | Phase-4 同阵营 `SCombatTargetCache` 原型去重（`93.75%` 命中）+ `98.78%` 射程记忆化 + `8T` 并行主目标评分；`<512 KB` L2 驻留 64B `ShipTargetHotEntry` 热表 + `99.96%` 武器画像缓存；`_mul128` 128 位定点伤害核 + 单遍 AVX2 8 路多 ID 修正扫描；同 sub-tick 冻结坐标重复 `MidTickRender` 去重 + `O(N)` 尾迹与护盾受击特效紧缩（6,302 船决战 **银河视角提速 `4.51×` / 星系内 3D 视角提速 `2.24×`**）。 |
+| **Stage 9 — 大规模舰队决战与 3D 海战渲染** | `opt_s9_combat`（`S9A`–`S9D`） | Phase-4 同阵营 `SCombatTargetCache` 原型去重（`93.75%` 命中）+ `98.78%` 射程记忆化 + `8T` 并行主目标评分；`<512 KB` L2 驻留 64B `ShipTargetHotEntry` 热表 + `99.96%` 武器画像缓存；`_mul128` 128 位定点伤害核 + 单遍 AVX2 8 路多 ID 修正扫描；可选的同 sub-tick `MidTickRender` 去重 + `O(N)` 尾迹与护盾受击特效紧缩（6,302 船决战 **银河视角提速 `4.51×` / 星系内 3D 视角提速 `2.24×`**）。 |
 
 ### Stellaris v3.14.1592653 "Circinus"（`b9c5`）— 9 个优化模块 · 102 个已验证位点（`mt/src/v314/`，Windows x64）
 
@@ -232,7 +232,8 @@ Stellaris/
    - `stellaris_mt` 用无锁任务板 / Vyukov MPMC 队列与 Zen 调优 TTAS `PAUSE` 退避替换热点锁，按 **最长处理时间优先（LPT）** 将国家、舰队与殖民地分发到硬件拓扑感知线程池（自动适配 AMD 3D V-Cache 单/双 CCD、对称双 CCD、Intel 大小核 `CpuSets` 与 Apple Silicon P/E QoS），并将高频查询转为只读纪元快照表（如 `<512 KB` 64B 对齐的 `ShipTargetHotEntry` 海战索敌表、按需惰性构建的 `CPopGroup` Tooltip 子树、迭代式 `CTrigger` 语法树），实现**跨核零共享写争用**。
 3. **同 sub-tick 冻结坐标重复渲染与 $O(N^2)$ UI/特效数组搬移 $\rightarrow$ 日内帧去重与 $O(N)$ 单遍紧缩**：
    - Clausewitz 引擎按 `1 天 = 10 个 sub-tick` 推进模拟；在 `ticks_per_turn=1` 下，同个 sub-tick 内舰船三维坐标尚未步进时仍会重复触发 `MidTickRender` 与 17.6 万控件的 `CGui::HandleInput` 遍历，且 6,300 船混战的尾迹、护盾受击特效与进星系图标采用 $O(N^2)$ 的 `RemoveAt(0)` 头部移位删除。
-   - `stellaris_mt` 自动消除同 sub-tick 冻结坐标下的冗余 `MidTickRender`（一旦检测到任何鼠标移动、滚轮缩放、按键或镜头变化，瞬间零延迟恢复 60–240 FPS 原生满帧），以 8 线程并行镜像巨型 2D UI 容器（命中率 `99.6%+`），并用单遍双指针 $O(N)$ 紧缩替换所有 $O(N^2)$ 特效与图标移位。
+   - 为减少月更时的卡顿，Windows 版 Stellaris 4.6.2 的同 sub-tick `MidTickRender` 去重**默认关闭**。在 `stellaris_mt.ini` 中设置 `MTS_OPT_S9D_SUBTICK_DEDUP = 1` 可重新开启。其他 S9D 设置不变。
+   - `stellaris_mt` 以 8 线程并行镜像巨型 2D UI 容器（命中率 `99.6%+`），并用单遍双指针 $O(N)$ 紧缩替换 $O(N^2)$ 特效与图标移位。
 
 ### 3. 正确性与位级确定性保障（Correctness —— 零规则阉割与四层验证门禁）
 

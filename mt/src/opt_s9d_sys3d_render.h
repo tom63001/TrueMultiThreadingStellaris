@@ -19,22 +19,22 @@ namespace mts::s9 {
 // and ZERO off-Main-Thread D3D11 / CPdxEntity scene mutations:
 //
 //   [Part A] Sub-Tick Frozen-Coordinate Duplicate MidTickRender Suppressor
-//     (`s9d_should_allow_midtick_render()`, MTS_OPT_S9D_SUBTICK_DEDUP=1):
+//     Opt in with MTS_OPT_S9D_SUBTICK_DEDUP=1. Part B stays enabled independently.
 //     - In a 6,302-ship + 6,398-missile 1920x1080 3D solar-system battle
 //       (`viewed_sys >= 0`), rendering a single 3D frame takes ~110 ms (> 16.6 ms),
 //       causing every `ShouldRenderMidTick` checkpoint inside the SAME `MicroUpdate`
 //       sub-tick (`[CGameState + 0x08]`) to fire another 110 ms `MidTickRender`
 //       (`30.71%` of total Main-Thread wall time!) even though ship/missile
 //       coordinates only advance once per `MicroUpdate` sub-tick.
-//     - Allows 100% unthrottled native FPS whenever paused, in Galaxy View
+//     - Leaves rendering to the other gates whenever paused, in Galaxy View
 //       (`viewed_sys < 0`), exiting, or during any live user mouse/keyboard/scroll/
 //       camera-VP/system-switch interaction (with a 250 ms grace window).
 //     - Otherwise limits 3D Solar-System View to at most 1 actual `MidTickRender`
 //       per unique simulation `subtick` (verified via `[gfx_master_ctx + 0xd8]`
 //       frame-timestamp confirmation so early <16.6ms pre-render polls never
-//       consume the sub-tick's frame allowance), backed by a 250 ms (`>= 4 Hz`)
-//       QPC safety ceiling for long modded event scripts and a 0.5 ms `__rdtsc()`
-//       negative-decision fast path.
+//       consume the sub-tick's frame allowance). After 250 ms the next checkpoint
+//       may render again. A long update with no checkpoints can still stall the UI,
+//       which is why this gate defaults to off.
 //
 //   [Part B] 3D Solar-System Ship & Effect Frame Assembly Accelerators
 //     (4 exclusive .pdata detours, 0 RVA overlaps across all Stages 3A-9):
@@ -192,7 +192,7 @@ size_t get_s9d_sys3d_render_verify_table(const S9DSys3dRenderVerifyEntry** out_e
 struct S9DSubtickDedupInput {
     int64_t  now_qpc           = 0;
     int64_t  grace_qpc         = 0;     // e.g. 250 ms in QPC ticks
-    int64_t  max_dedup_qpc     = 0;     // e.g. 250 ms (4 Hz safety floor) in QPC ticks
+    int64_t  max_dedup_qpc     = 0;     // e.g. 250 ms suppression limit in QPC ticks
     bool     enabled           = true;
     bool     window_active     = true;
     bool     has_game_state    = true;
