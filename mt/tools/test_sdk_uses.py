@@ -339,6 +339,41 @@ class SdkUsesTestSuite(unittest.TestCase):
         rc, uses_doc, _, _, stderr = self._run_checker(base_root, cand_root, base_db, cand_db)
         self.assertEqual(rc, 0, f"revert to clean failed: rc={rc}, stderr={stderr}, diags={uses_doc.get('blocking_diagnostics')}")
 
+    def test_review_requires_exact_base_evidence(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base, cand = Path(td) / "base", Path(td) / "cand"
+            for root in (base, cand):
+                for rel in ("mt/tools", "mt/src", "mt/abi", "mt/sdk"):
+                    (root / rel).mkdir(parents=True)
+                for rel in ("mt/verify_all.py", "mt/build.bat", "mt/CMakeLists.txt", "CMakeLists.txt"):
+                    (root / rel).touch()
+            facts = {
+                "layout": [],
+                "buffer": [dict(status="verified", access="read", base_expr="storage", line=3)],
+                "hook": [dict(status="verified", kind="detour", target_id="win64_v462_9281",
+                              rva=1234, expected_sig_len=12, passed_len=12, expected_sig_hex="ab"*12)],
+            }
+            doc = dict(inputs=check_sdk_uses._review_inputs(cand), facts=facts,
+                       evidence=dict(buffer={"storage": "local copy"}, hook="verified in test PE",
+                                     pe_sha256={"win64_v462_9281": "a"*64}))
+            review = check_sdk_uses._REVIEW
+            abi = dict(exit_code=0, blocking_diagnostics_count=0)
+            check = check_sdk_uses._review_additions
+            (cand / review).write_text(json.dumps(doc))
+            self.assertFalse(check(base, cand, abi, facts))
+            shutil.copyfile(cand / review, base / review)
+            self.assertTrue(check(base, cand, abi, facts))
+            self.assertFalse(check(base, cand, None, facts))
+            for key, field, new in (("hook", "rva", 1235), ("hook", "expected_sig_hex", "bc"*12),
+                                    ("buffer", "base_expr", "other"), ("buffer", "access", "escape")):
+                changed = json.loads(json.dumps(facts))
+                changed[key][0][field] = new
+                self.assertFalse(check(base, cand, abi, changed))
+            self.assertFalse(check(base, cand, abi, dict(facts, buffer=facts["buffer"] * 2)))
+            (cand / "mt/src/caller.cpp").touch()
+            self.assertFalse(check(base, cand, abi, facts))
+            self._record("review_requires_exact_base_evidence", 0, 0, {})
+
     def test_pos_01_clean_and_separate_historical_unresolved(self) -> None:
         b, c, bdb, cdb = self._make_pair()
         rc, uses_doc, csv_rows, exc_doc, stderr = self._run_checker(b, c, bdb, cdb)

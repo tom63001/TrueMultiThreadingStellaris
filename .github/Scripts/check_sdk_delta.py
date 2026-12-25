@@ -93,6 +93,7 @@ GOVERNED_FILES: Tuple[str, ...] = (
     "mt/tools/diff_sdk_contracts.py",
     "mt/tools/check_offset_policy.py",
     "mt/tools/check_sdk_uses.py",
+    "mt/tools/sdk_use_reviews.json",
     "mt/tools/verify_sdk_interfaces.py",
     "mt/tools/sdk_interface_headers.py",
     "mt/tools/reconcile_verifiers.py",
@@ -140,6 +141,7 @@ ABI_CONTRACT_GOV_FILES: Set[str] = {
     "mt/tools/test_diff_sdk_contracts.py",
 }
 SDK_USES_GOV_FILES: Set[str] = {
+    "mt/tools/sdk_use_reviews.json",
     "mt/tools/check_sdk_uses.py",
     "mt/tools/test_sdk_uses.py",
 }

@@ -3277,6 +3277,103 @@ def _classify_interface_fact_delta(
     return diags
 
 
+# Phase 5B-4. A review is trusted only after it lands separately on the base.
+# It authorizes a multiset of complete AST facts, never a pattern or a path.
+_REVIEW = "mt/tools/sdk_use_reviews.json"
+
+
+def _review_inputs(root: Path) -> Dict[str, str]:
+    result = {}
+    for rel in ("mt/src", "mt/abi", "mt/sdk", "mt/verify_all.py", "mt/build.bat",
+                "mt/CMakeLists.txt", "CMakeLists.txt"):
+        path = root / rel
+        files = sorted(p for p in path.rglob("*") if p.is_file()) if path.is_dir() else [path]
+        rows = [(p.relative_to(root).as_posix(), _sha256_bytes(p.read_bytes().replace(b"\r\n", b"\n")))
+                for p in files]
+        result[rel] = _sha256_text(_canonical_json(rows))
+    return result
+
+
+def _layout_contract(root: Path, fact: Dict[str, Any]) -> bool:
+    # The extractor synthesizes "clausewitz." even for stellaris.* records.
+    # Resolve by unique target + cpp_name and normalized field instead.
+    target = fact["target_id"]
+    cpp = fact["layout_cpp_name"]
+    member = fact["member_name"]
+    if (not re.fullmatch(r"win64_v[0-9]+_[a-z0-9]+", target)
+            or target != fact["layout_target_id"] or fact["layout_struct"] != cpp + "Layout"
+            or fact["semantic_id"] != "clausewitz." + cpp
+            or not re.fullmatch(r"k[A-Z]\w*Offset", member)
+            or member[1:-6].lower() != fact["field_name"]
+            or fact["via"] not in ("direct_ref", "sdk_view_call")):
+        return False
+    matches = []
+    for path in (root / "mt/abi/win64" / target[6:] / "layouts").glob("*.json"):
+        doc = _read_strict_json(path, "layout")
+        if doc["target_id"] != target:
+            return False
+        matches.extend(r for r in doc["records"] if r["cpp_name"] == cpp)
+    if len(matches) != 1:
+        return False
+    record = matches[0]
+    fields = [f for f in record["fields"] if f["name"].replace("_", "").lower() == fact["field_name"]]
+    if (record["status"] != "verified" or not record.get("evidence")
+            or fact["module"] not in record["consumers"] or len(fields) != 1
+            or fields[0]["access"] != "read" or type(fact["int_value"]) is not int
+            or fields[0]["offset"] != fact["int_value"]):
+        return False
+    header = (root / "mt/sdk/generated" / target / "layouts.g.h").read_text(encoding="utf-8")
+    structs = re.findall(r"^struct " + re.escape(cpp) + r"Layout \{(.*?)^\};", header, re.M | re.S)
+    return len(structs) == 1 and (
+        f"static constexpr ::mts::sdk::ByteOffset {member}{{{fact['int_value']}u}};" in structs[0]
+        and re.search(r"\b" + member[:-6] + r"CanRead\s*= true;", structs[0]) is not None
+    )
+
+
+def _review_additions(base: Path, cand: Path, abi: Optional[Dict[str, Any]],
+                      facts: Dict[str, List[Dict[str, Any]]]) -> str:
+    """Fail closed without changing any diagnostics on missing or stale evidence."""
+    if not abi or abi.get("exit_code") != 0 or abi.get("blocking_diagnostics_count") != 0:
+        return ""
+    try:
+        for item in facts["layout"]:
+            if not _layout_contract(cand, item):
+                return ""
+        for item in facts["hook"]:
+            if (item["status"] != "verified" or item["kind"] != "detour"
+                    or item["passed_len"] != 12 or item["expected_sig_len"] != 12
+                    or not re.fullmatch("[0-9a-f]{24}", item["expected_sig_hex"])):
+                return ""
+        for item in facts["buffer"]:
+            if item["status"] != "verified" or item["access"] not in ("read", "write"):
+                return ""
+        inputs = _review_inputs(cand)
+        if (facts["layout"] and not facts["hook"] and not facts["buffer"]
+                and all(f["via"] == "sdk_view_call" for f in facts["layout"])):
+            old = _review_inputs(base)
+            if all(old[k] == inputs[k] for k in ("mt/abi", "mt/sdk")):
+                return "unchanged_sdk_view_contract"
+        path = base / _REVIEW
+        if path.read_bytes() != (cand / _REVIEW).read_bytes():
+            return ""
+        review = _read_strict_json(path, "trusted use review")
+        evidence = review["evidence"]
+        if (review["inputs"] != inputs
+                or (facts["layout"] and not evidence["layout"])
+                or any(not evidence["buffer"][f["base_expr"]] for f in facts["buffer"])
+                or any(not evidence["hook"] or not re.fullmatch(
+                    "[0-9a-f]{64}", evidence["pe_sha256"][f["target_id"]]) for f in facts["hook"])):
+            return ""
+        # Retain duplicates and all extractor fields (including access, CFG
+        # provenance, target, signature, binding mode, line and column).
+        if all(sorted(map(_canonical_json, rows)) == sorted(map(_canonical_json, review["facts"][key]))
+               for key, rows in facts.items()):
+            return "trusted_review_sha256:" + _sha256_bytes(path.read_bytes())
+    except (FatalInputError, OSError, UnicodeError, KeyError, TypeError, ValueError):
+        pass
+    return ""
+
+
 def run_analysis(args: argparse.Namespace) -> int:
     base_root: Path = args.base_root
     cand_root: Path = args.candidate_root
@@ -3889,9 +3986,29 @@ def run_analysis(args: argparse.Namespace) -> int:
     amb_hist = sum(1 for r in amb_csv if r["delta_status"] == "historical_unchanged")
     amb_new = sum(1 for r in amb_csv if r["delta_status"] == "new_or_changed")
 
+    facts = {}
+    reviewed = []
+    review_basis = ""
+    # Only pure additions are eligible. Any other finding (including an escape,
+    # changed access, removal, or multiplicity change) keeps the entire batch blocked.
+    eligible = {"raw_offset_added", "sdk_layout_usage_added", "hook_patch_site_added_or_changed"}
+    if (blocking_diags and not target_filter and not module_filter
+            and all(d["category"] in eligible for d in blocking_diags)):
+        facts = {key: [a["item"] for a in diff["added"]]
+                 for key, diff in (("layout", layout_diff), ("buffer", raw_diff), ("hook", site_diff))}
+        if sum(map(len, facts.values())) == len(blocking_diags):
+            review_basis = _review_additions(base_root, cand_root, abi_diff_summary, facts)
+            if review_basis:
+                for diag in blocking_diags:
+                    diag["blocking"] = False
+                reviewed, blocking_diags = blocking_diags, []
+
     exit_code = 1 if blocking_diags else 0
 
     uses_delta = {
+        "addition_facts": facts,
+        "review_basis": review_basis,
+        "reviewed_additions": reviewed,
         "schema_version": SCHEMA_VERSION,
         "tool": TOOL_ID,
         "exit_code": exit_code,

@@ -45,7 +45,6 @@ EXPECTED_SELF_ACTUAL = 6003
 EXPECTED_SELF_SURPLUS = 547
 EXPECTED_ENFORCED_SCOPES = 211
 EXPECTED_DEFERRED_OFFSETS = 3
-EXPECTED_UNION_FILES = 113
 
 EXPECTED_EB66428_ALLOW = 6562
 EXPECTED_EB66428_SURPLUS = 559
@@ -398,7 +397,18 @@ def run_all_tests(skip_history: bool = False) -> Dict[str, Any]:
         require(json_b1 == json_b2, "policy_delta.json is not byte-deterministic across twin runs")
         require(csv_b1 == csv_b2, "remaining.csv is not byte-deterministic across twin runs")
         t1 = doc1["totals"]
-        require(t1["union_files"] == EXPECTED_UNION_FILES, f"Expected {EXPECTED_UNION_FILES} union files, got {t1['union_files']}")
+        # Independent inventory, including zero-offset files absent from the census.
+        sources = {
+            path.relative_to(REPO_ROOT).as_posix()
+            for path in (REPO_ROOT / "mt/src").rglob("*")
+            if path.is_file() and path.suffix in {".cpp", ".h", ".hpp"}
+            and "third_party" not in path.relative_to(REPO_ROOT).parts
+        }
+        census = read_json_lf(REPO_ROOT / "mt/abi/census_baseline.json")["files"]
+        for key in ("base_scanned_files", "cand_scanned_files"):
+            require(t1[key] == len(sources), f"{key}: expected {len(sources)}, got {t1[key]}")
+        expected_union = len(sources.union(census))
+        require(t1["union_files"] == expected_union, f"Expected {expected_union} union files, got {t1['union_files']}")
         require(t1["new_allow"]["total"] == EXPECTED_SELF_ALLOW, f"Expected allow {EXPECTED_SELF_ALLOW}, got {t1['new_allow']['total']}")
         require(t1["cand_actual"]["total"] == EXPECTED_SELF_ACTUAL, f"Expected actual {EXPECTED_SELF_ACTUAL}, got {t1['cand_actual']['total']}")
         require(t1["new_surplus"] == EXPECTED_SELF_SURPLUS, f"Expected surplus {EXPECTED_SELF_SURPLUS}, got {t1['new_surplus']}")
