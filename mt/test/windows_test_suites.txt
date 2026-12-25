@@ -1,4 +1,4 @@
-# Canonical Windows x64 Standalone Unit Test Manifest (35 suites)
+# Canonical Windows x64 Standalone Unit Test Manifest (37 suites)
 # Consumed by .github/Scripts/run_windows_test_matrix.ps1, verify_static.ps1, and GitHub Actions.
 # Every mt/test/test_*.cpp file MUST appear here exactly once.
 
@@ -7,7 +7,7 @@ test_hook
 test_mem_diag
 test_target_detect
 
-# Stellaris v4.6.2 "Corona Borealis" (9281) Optimization Suites (26)
+# Stellaris v4.6.2 "Corona Borealis" (9281) & Dual-Target Optimization Suites (28)
 test_distmatrix
 test_allocator
 test_scheduler
@@ -34,6 +34,8 @@ test_s9b_weapon_target
 test_s9c_ship_dmgmath
 test_s9d_sys3d_render
 test_s9_umbrella
+test_e11_short_string
+test_mesh_dyn_cb
 
 # Stellaris v3.14.1592653 "Circinus" (b9c5) Optimization Suites (6)
 test_v314_alloc_math

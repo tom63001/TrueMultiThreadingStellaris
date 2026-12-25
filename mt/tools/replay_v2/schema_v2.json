@@ -1,0 +1,159 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "schema_name": "mts.replay.v2",
+  "schema_version": "2.0",
+  "created_for": "TrueMultiThreadingStellaris standalone offline script evaluation and interval replay verifier",
+  "anonymization_policy": {
+    "rule": "STRICTLY anonymized integer IDs, monotonic versions, write barriers, discrete integer results (e.g. dereferenced *(uint16_t*)a1), allocation counts/bytes, and QPC timestamps/durations ONLY. NEVER copy game assets, script text, object memory, raw pointers, entity names, or save data.",
+    "forbidden_keys": [
+      "script",
+      "script_text",
+      "source",
+      "source_text",
+      "trigger_name",
+      "event_name",
+      "effect_name",
+      "species_name",
+      "country_name",
+      "planet_name",
+      "flag_name",
+      "object_memory",
+      "raw_mem",
+      "memory",
+      "raw_bytes",
+      "ptr",
+      "pointer",
+      "address",
+      "save_data",
+      "gamestate",
+      "asset"
+    ],
+    "allowed_data_record_types": [
+      "eval",
+      "barrier",
+      "stream_gap",
+      "interval"
+    ]
+  },
+  "scoring_and_gap_invariants": {
+    "valid_eval_denominator_law": "All classification percentages, hit rates, conflict rates, allocation hit rates, and naive-scan coverage percentages MUST use valid_eval_records (count of record_type=='eval') as sole denominator. Barrier and stream_gap records are never counted in evaluation denominators.",
+    "stream_gap_severance_law": "Every stream_gap record (dropped_records > 0) or eval record carrying FLAG_SAMPLED_DROP_BEFORE (bit 3 = 8) MUST act as an uncrossable global invalidation boundary that severs all prior comparable intervals across all keys. Unannounced drops (total_observed_evals > valid_eval_records + sum(dropped_records), or seq jump without stream_gap/DROP_BEFORE) MUST fail loudly with [UNSEVERED_STREAM_GAP].",
+    "address_reuse_guard_law": "Output-slot address tokens (out_slot_token for RCX=a1) are diagnostic-only and MUST NEVER be treated as evaluation identity. Narrow keys omitting scope_id or target_gen (RDX=a2) or including out_slot_token are rejected with [ADDRESS_REUSE_IDENTITY_COLLISION]."
+  },
+  "algorithmic_boundary": {
+    "what_replay_proves": [
+      "Structural integrity of the recorded stream (monotonic seq, explicit stream_gap accounting, SHA-256 record digest integrity, schema v2 conformance, strict anonymization compliance).",
+      "100% deterministic equivalence between backward O(N^2) naive sequential scan and O(N) indexed lookup (full scan up to naive_full_limit, or deterministic seedless stratified audit across prefix/suffix/conflicts/post-gap/peaks/stride).",
+      "Exact valid-eval-denominated counts of cold misses, barrier/version/stream_gap invalidations, excluded impure evaluations, comparable matches, result conflicts, slot-address reuse illusions, and thread-local E11 heap allocation closure.",
+      "For interval streams: exact equivalence between Sort-and-Merge and independent Endpoint Event Sweep."
+    ],
+    "what_replay_cannot_prove": [
+      "CANNOT prove script semantic equivalence or trigger purity from finite samples alone if unobserved writes or hidden dependencies exist.",
+      "CANNOT extrapolate duplicate QPC duration upper bounds directly into live FPS/TPS speedup without subtracting key construction, lookup, and invalidation overhead."
+    ]
+  },
+  "streams": {
+    "mts.replay.eval_stream.v2": {
+      "container": "NDJSON (UTF-8: Line 1 = header, Lines 2..N+1 = eval/barrier/stream_gap records, Line N+2 = footer)",
+      "header_required": {
+        "record_type": "literal 'header'",
+        "schema_version": "literal '2.0'",
+        "stream_type": "literal 'mts.replay.eval_stream.v2'",
+        "qpc_frequency_hz": "int > 0",
+        "expected_records": "int >= 0 (total data lines = eval + barrier + stream_gap)",
+        "key_fields": "list of strings, default ['expr_id', 'scope_id', 'target_gen', 'params_hash']",
+        "anonymized": "literal true",
+        "source_run_id": "non-empty string",
+        "source_hashes": "object mapping artifact label -> 64-hex sha256"
+      },
+      "header_optional": {
+        "allow_seq_gaps": "bool (default false; if true, any seq gap > 1 MUST still be accompanied by stream_gap or FLAG_SAMPLED_DROP_BEFORE)",
+        "total_observed_evals": "int >= valid_eval_records (if provided, must equal valid_eval_records + sum(stream_gap.dropped_records))"
+      },
+      "eval_record_required": {
+        "record_type": "literal 'eval'",
+        "seq": "int >= 0, strictly increasing",
+        "expr_id": "int >= 0 (anonymized AST/extractor site ID, e.g. a3)",
+        "scope_id": "int >= 0 (anonymized resolved target or scope tuple ID, e.g. from a2)",
+        "target_gen": "int >= 0 (entity handle generation + validity bits)",
+        "params_hash": "int >= 0 (anonymized parameter/prefix hash, e.g. a4)",
+        "state_version": "int >= 0 (monotonic state/dictionary intern epoch)",
+        "write_barrier": "int >= 0 (monotonic write-barrier epoch)",
+        "result": "int (dereferenced discrete evaluation outcome, e.g. *(uint16_t*)a1 in 0..65535)",
+        "duration_qpc": "int >= 0 (pure elapsed QPC ticks)"
+      },
+      "eval_record_optional": {
+        "caller_id": "int >= 0",
+        "caller_scope_id": "int >= 0 (anonymized full caller CEventScope chain hash)",
+        "out_slot_token": "int >= 0 (anonymized output-slot address token for RCX=a1; diagnostic only, forbidden as cache key)",
+        "base_len": "int >= 0 (base flag prefix byte length)",
+        "suffix_len": "int >= 0 (formatted decimal target ID byte length)",
+        "formatted_len": "int >= 0 (total formatted string byte length; 0 if target invalid)",
+        "heap_allocs": "int >= 0 (thread-local heap allocation count delta during call)",
+        "heap_reallocs": "int >= 0 (thread-local heap realloc count delta during call)",
+        "heap_frees": "int >= 0 (thread-local heap free count delta during call)",
+        "heap_bytes": "int >= 0 (thread-local bytes allocated during call)",
+        "qpc_start": "int >= 0",
+        "qpc_end": "int >= qpc_start",
+        "month_idx": "int >= 0",
+        "flags": "int bitmask (1=RNG_CONSUMED, 2=SHORT_CIRCUITED, 4=POSSIBLE_SIDE_EFFECT, 8=SAMPLED_DROP_BEFORE)"
+      },
+      "barrier_record_required": {
+        "record_type": "literal 'barrier'",
+        "seq": "int >= 0, strictly increasing",
+        "state_version": "int >= previous state_version",
+        "write_barrier": "int > previous write_barrier",
+        "barrier_kind": "int enum (1=effect_or_flag_write, 2=rng_advance, 3=phase_boundary, 4=scope_destroy, 5=unknown_write)",
+        "affected_scope_id": "int >= 0 or null (null = global invalidation)"
+      },
+      "stream_gap_record_required": {
+        "record_type": "literal 'stream_gap'",
+        "seq": "int >= 0, strictly increasing",
+        "dropped_records": "int > 0 (exact count of dropped evaluations in this gap)",
+        "state_version": "int >= previous state_version",
+        "write_barrier": "int >= previous write_barrier",
+        "gap_kind": "int enum (1=ring_buffer_overflow, 2=window_filter_exit, 3=sampling_stride)"
+      },
+      "footer_required": {
+        "record_type": "literal 'footer'",
+        "record_count": "int == header.expected_records == total data lines",
+        "valid_eval_count": "int >= 0 (exact count of record_type=='eval')",
+        "barrier_count": "int >= 0 (exact count of record_type=='barrier')",
+        "stream_gap_count": "int >= 0 (exact count of record_type=='stream_gap')",
+        "dropped_eval_count": "int >= 0 (exact sum of stream_gap.dropped_records)",
+        "first_seq": "int or null",
+        "last_seq": "int or null",
+        "records_sha256": "64-hex sha256 over canonical UTF-8 lines 2..N+1 joined by '\\n'"
+      }
+    },
+    "mts.replay.interval_stream.v2": {
+      "container": "NDJSON (UTF-8: Line 1 = header, Lines 2..N+1 = interval records, Line N+2 = footer)",
+      "header_required": {
+        "record_type": "literal 'header'",
+        "schema_version": "literal '2.0'",
+        "stream_type": "literal 'mts.replay.interval_stream.v2'",
+        "qpc_frequency_hz": "int > 0",
+        "expected_records": "int >= 0",
+        "tag_map": "object mapping stringified integer tag_id -> canonical phase label",
+        "anonymized": "literal true",
+        "source_run_id": "non-empty string",
+        "source_hashes": "object mapping artifact label -> 64-hex sha256"
+      },
+      "interval_record_required": {
+        "record_type": "literal 'interval'",
+        "seq": "int >= 0, strictly increasing",
+        "start_qpc": "int >= 0",
+        "end_qpc": "int >= start_qpc",
+        "tag_id": "int, str(tag_id) in header.tag_map",
+        "thread_slot": "int >= 0"
+      },
+      "footer_required": {
+        "record_type": "literal 'footer'",
+        "record_count": "int == header.expected_records",
+        "first_seq": "int or null",
+        "last_seq": "int or null",
+        "records_sha256": "64-hex sha256 over canonical UTF-8 lines 2..N+1 joined by '\\n'"
+      }
+    }
+  }
+}

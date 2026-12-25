@@ -33,6 +33,9 @@
 #  ifndef MTS_ENABLE_V314_S6_RENDER
 #    define MTS_ENABLE_V314_S6_RENDER 1
 #  endif
+#  ifndef MTS_ENABLE_V314_E11_DYNFLAG_SHORTSTR
+#    define MTS_ENABLE_V314_E11_DYNFLAG_SHORTSTR 1
+#  endif
 #endif
 
 #if defined(MTS_ENABLE_V314_RENDER) && !defined(MTS_ENABLE_V314_S6_RENDER)
@@ -80,6 +83,10 @@ void            append_opt_pops_trade_json(char* buf, size_t buf_cap, size_t* po
 OptModuleResult init_opt_s6_render(const MtContext& ctx);
 void            shutdown_opt_s6_render(bool process_terminating);
 void            append_opt_s6_render_json(char* buf, size_t buf_cap, size_t* pos);
+
+OptModuleResult init_opt_v314_e11_dynflag_shortstr(const MtContext& ctx) noexcept;
+void            shutdown_opt_v314_e11_dynflag_shortstr(bool process_terminating) noexcept;
+void            append_opt_v314_e11_dynflag_shortstr_json(char* buf, size_t buf_cap, size_t* pos) noexcept;
 
 // ============================================================================
 // Runtime Dispatch & Probe Table Accessors

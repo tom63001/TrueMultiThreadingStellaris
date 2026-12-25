@@ -1276,6 +1276,65 @@
         }
       },
       "candidate_consumers": []
+    },
+    {
+      "semantic_id": "clausewitz.CPdxString",
+      "cpp_name": "CPdxString",
+      "status": "verified",
+      "min_readable_size": 48,
+      "known_exact_size": 48,
+      "alignment": 8,
+      "fields": [
+        {
+          "name": "alloc_mode",
+          "semantic_id": "clausewitz.CPdxString.alloc_mode",
+          "offset": 0,
+          "type": "uint32",
+          "access": "read"
+        },
+        {
+          "name": "bx_ptr",
+          "semantic_id": "clausewitz.CPdxString.bx_ptr",
+          "offset": 16,
+          "type": "pointer64",
+          "access": "read"
+        },
+        {
+          "name": "size",
+          "semantic_id": "clausewitz.CPdxString.size",
+          "offset": 32,
+          "type": "uint64",
+          "access": "read"
+        },
+        {
+          "name": "capacity",
+          "semantic_id": "clausewitz.CPdxString.capacity",
+          "offset": 40,
+          "type": "uint64",
+          "access": "read"
+        }
+      ],
+      "provenance": {
+        "method": "static_disassembly_and_unit_parity",
+        "verified_against_target": "win64_v462_9281",
+        "summary": "Verified 48-byte Clausewitz CPdxString layout in Stellaris v4.6.2 (9281) FormatDynamicFlagStr (0x00b06840) and ResolveDynamicFlagId_RO (0x00b06b00): uint32 alloc_mode at +0x00, pointer64 pool_ptr at +0x08, 16-byte SSO / pointer64 bx_ptr at +0x10, uint64 size at +0x20, uint64 capacity at +0x28 (15-byte SSO init 0xf, heap threshold >= 0x10), and 48-byte array stride in CScopeTypeRegistry (lea rdx,[rbp*2]; add rdx,rbp; shl rdx,4 at 0x00b06bf9)."
+      },
+      "evidence": [
+        {
+          "rva": "0x00b0686e",
+          "symbol": "FormatDynamicFlagStr CPdxString init & SSO/heap read",
+          "detail": "0x00b0686e mov [rcx],eax (+0x00 alloc_mode); 0x00b06870 mov [rcx+8],rax (+0x08 pool_ptr); 0x00b06874 mov [rcx+0x10],rax (+0x10 bx_ptr); 0x00b06878 mov [rcx+0x20],rax (+0x20 size); 0x00b0687c mov qword ptr [rcx+0x28],0xf (+0x28 capacity); 0x00b068c0..0x00b068ce lea rdx,[rbp+0x10]; cmp qword ptr [rdx+0x18],0x10; jb +3; mov rdx,[rdx]; mov r8,[rbp+0x20]"
+        },
+        {
+          "rva": "0x00b06bf9",
+          "symbol": "ResolveDynamicFlagId_RO CScopeTypeRegistry CPdxString[index] lookup",
+          "detail": "0x00b06bf9..0x00b06c04 lea rdx,[rbp*2]; add rdx,rbp; shl rdx,4 (exact 48-byte sizeof(CPdxString)); 0x00b06c5d cmp dword ptr [rsp+0x40],1 (alloc_mode check before free)"
+        }
+      ],
+      "consumers": [
+        "opt_e11_dynflag_shortstr"
+      ],
+      "candidate_consumers": []
     }
   ]
 }

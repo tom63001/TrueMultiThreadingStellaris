@@ -69,7 +69,7 @@ if exist "%ROOT%third_party\mimalloc\src\static.c" (
     echo [3/7] WARNING: third_party\mimalloc\src\static.c not found yet
 )
 
-echo [4/7] Compiling stellaris_mt C++20 universal core, v4.6.2 (16 top-level / 25 optimization submodules) and v3.14 (9 modules) (/O2 /MT /W4 /std:c++20)...
+echo [4/7] Compiling stellaris_mt C++20 universal core, v4.6.2 (18 top-level / 27 optimization submodules) and v3.14 (10 modules) (/O2 /MT /W4 /std:c++20)...
 cl /nologo /c /O2 /Oi /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
     /DMI_STATIC_LIB /DMI_BUILD_RELEASE /DMI_DEBUG=0 ^
     /DMTS_ENABLE_OPT_AI /DMTS_ENABLE_OPT_DAILY /DMTS_ENABLE_OPT_MICRO ^
@@ -77,6 +77,7 @@ cl /nologo /c /O2 /Oi /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /D
     /DMTS_ENABLE_OPT_S5_DAILY /DMTS_ENABLE_OPT_S6_RENDER ^
     /DMTS_ENABLE_OPT_S7_MONTHLY /DMTS_ENABLE_OPT_S7_INTERIOR /DMTS_ENABLE_OPT_S7_POPMOD ^
     /DMTS_ENABLE_OPT_S8_DAILY /DMTS_ENABLE_OPT_S9_COMBAT ^
+    /DMTS_ENABLE_OPT_E11_DYNFLAG_SHORTSTR /DMTS_ENABLE_OPT_MESH_DYN_CB ^
     /DMTS_ENABLE_V314_MODULES ^
     /I"%ROOT%src" !SDK_INC! !MIMALLOC_INC! /Fo"%OBJ%\\" ^
     "%ROOT%src\config.cpp" ^
@@ -113,6 +114,8 @@ cl /nologo /c /O2 /Oi /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /D
     "%ROOT%src\opt_s9c_ship_dmgmath.cpp" ^
     "%ROOT%src\opt_s9d_sys3d_render.cpp" ^
     "%ROOT%src\opt_s9_combat.cpp" ^
+    "%ROOT%src\opt_e11_dynflag_shortstr.cpp" ^
+    "%ROOT%src\opt_mesh_dyn_cb.cpp" ^
     "%ROOT%src\v314\v314_dispatch.cpp" ^
     "%ROOT%src\v314\opt_v314_allocator.cpp" ^
     "%ROOT%src\v314\opt_v314_fastmath.cpp" ^
@@ -123,6 +126,7 @@ cl /nologo /c /O2 /Oi /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /D
     "%ROOT%src\v314\opt_v314_micro.cpp" ^
     "%ROOT%src\v314\opt_v314_pops_trade.cpp" ^
     "%ROOT%src\v314\opt_v314_render.cpp" ^
+    "%ROOT%src\v314\opt_v314_e11_dynflag_shortstr.cpp" ^
     "%ROOT%src\dllmain.cpp"
 if errorlevel 1 exit /b 1
 
@@ -166,6 +170,8 @@ link /nologo /DLL /OPT:REF /OPT:ICF /PDBALTPATH:%%_PDB%% ^
     "%OBJ%\opt_s9c_ship_dmgmath.obj" ^
     "%OBJ%\opt_s9d_sys3d_render.obj" ^
     "%OBJ%\opt_s9_combat.obj" ^
+    "%OBJ%\opt_e11_dynflag_shortstr.obj" ^
+    "%OBJ%\opt_mesh_dyn_cb.obj" ^
     "%OBJ%\v314_dispatch.obj" ^
     "%OBJ%\opt_v314_allocator.obj" ^
     "%OBJ%\opt_v314_fastmath.obj" ^
@@ -176,6 +182,7 @@ link /nologo /DLL /OPT:REF /OPT:ICF /PDBALTPATH:%%_PDB%% ^
     "%OBJ%\opt_v314_micro.obj" ^
     "%OBJ%\opt_v314_pops_trade.obj" ^
     "%OBJ%\opt_v314_render.obj" ^
+    "%OBJ%\opt_v314_e11_dynflag_shortstr.obj" ^
     "%OBJ%\dllmain.obj" ^
     !MIMALLOC_OBJ! ^
     "%OBJ%\sys_version_stub.lib" ^
@@ -185,7 +192,7 @@ if errorlevel 1 exit /b 1
 copy /Y "%BUILD%\stellaris_mt.dll" "%BUILD%\version.dll" >nul
 if exist "%BUILD%\stellaris_mt.ini" del /Q "%BUILD%\stellaris_mt.ini" >nul 2>&1
 
-echo [6/7] Building standalone self-test executables (35 suites)...
+echo [6/7] Building standalone self-test executables (37 suites)...
 cl /nologo /O2 /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
     /I"%ROOT%src" !SDK_INC! /Fo"%OBJ%\\" /Fe"%BUILD%\test_hook.exe" ^
     "%ROOT%test\test_hook.cpp" ^
@@ -232,6 +239,7 @@ if exist "%ROOT%test\test_target_detect.cpp" (
         "%OBJ%\opt_v314_micro.obj" ^
         "%OBJ%\opt_v314_pops_trade.obj" ^
         "%OBJ%\opt_v314_render.obj" ^
+        "%OBJ%\opt_v314_e11_dynflag_shortstr.obj" ^
         !MIMALLOC_OBJ! ^
         /link kernel32.lib user32.lib advapi32.lib bcrypt.lib
     if errorlevel 1 exit /b 1
@@ -519,6 +527,28 @@ if exist "%ROOT%test\test_s9_umbrella.cpp" (
     if errorlevel 1 exit /b 1
 )
 
+if exist "%ROOT%test\test_e11_short_string.cpp" (
+    cl /nologo /O2 /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
+        /I"%ROOT%src" !SDK_INC! /Fo"%OBJ%\\" /Fe"%BUILD%\test_e11_short_string.exe" ^
+        "%ROOT%test\test_e11_short_string.cpp" ^
+        "%OBJ%\config.obj" ^
+        "%OBJ%\hook.obj" ^
+        "%OBJ%\opt_e11_dynflag_shortstr.obj" ^
+        "%OBJ%\opt_v314_e11_dynflag_shortstr.obj" ^
+        /link kernel32.lib user32.lib advapi32.lib
+    if errorlevel 1 exit /b 1
+)
+
+if exist "%ROOT%test\test_mesh_dyn_cb.cpp" (
+    cl /nologo /O2 /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
+        /I"%ROOT%src" !SDK_INC! /Fo"%OBJ%\\" /Fe"%BUILD%\test_mesh_dyn_cb.exe" ^
+        "%ROOT%test\test_mesh_dyn_cb.cpp" ^
+        "%OBJ%\hook.obj" ^
+        "%OBJ%\opt_mesh_dyn_cb.obj" ^
+        /link kernel32.lib user32.lib
+    if errorlevel 1 exit /b 1
+)
+
 if exist "%ROOT%test\test_v314_alloc_math.cpp" (
     cl /nologo /O2 /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
         /DMI_STATIC_LIB /DMI_BUILD_RELEASE /DMI_DEBUG=0 ^
@@ -598,6 +628,6 @@ echo.
 echo [OK] Universal (v4.6.2 + v3.14.1592653) Build Succeeded:
 echo   DLL  : %BUILD%\version.dll (and %BUILD%\stellaris_mt.dll)
 echo   TOOL : %BUILD%\rip_profiler.exe
-echo   TESTS: 35 suites (test_hook, test_mem_diag, test_target_detect, 26 v4.6.2 suites, 6 v3.14 suites)
+echo   TESTS: 37 suites (test_hook, test_mem_diag, test_target_detect, 28 v4.6.2/dual suites, 6 v3.14 suites)
 endlocal
 exit /b 0
