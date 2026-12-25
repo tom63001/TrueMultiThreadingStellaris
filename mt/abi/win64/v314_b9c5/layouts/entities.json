@@ -319,6 +319,135 @@
         }
       },
       "candidate_consumers": []
+    },
+    {
+      "semantic_id": "stellaris.CEventScope",
+      "cpp_name": "CEventScope",
+      "status": "verified",
+      "min_readable_size": 24,
+      "alignment": 8,
+      "fields": [
+        {
+          "name": "type_mask",
+          "semantic_id": "stellaris.CEventScope.type_mask",
+          "offset": 8,
+          "type": "uint64",
+          "access": "read"
+        },
+        {
+          "name": "target_id",
+          "semantic_id": "stellaris.CEventScope.target_id",
+          "offset": 16,
+          "type": "uint32",
+          "access": "read"
+        }
+      ],
+      "provenance": {
+        "method": "static_disassembly_and_unit_parity",
+        "verified_against_target": "win64_v314_b9c5",
+        "summary": "Independently verified CEventScope prefix fields in Stellaris v3.14.1592653 (b9c5) CEventScope::IsValid (0x0022efa0), FormatDynamicFlagStr (0x007c5f80), and ResolveDynamicFlagId_RO (0x007c6220): uint64 type_mask at +0x08 and uint32 target_id at +0x10."
+      },
+      "evidence": [
+        {
+          "rva": "0x0022efa0",
+          "symbol": "CEventScope::IsValid & ResolveDynamicFlagId_RO error scope lookup",
+          "detail": "0x0022efa4 mov rax,[rcx+0x08] (uint64 type_mask); 0x007c62e0 mov rcx,[rsi+0x08]; call 0x0022c310 (GetScopeTypeIndex)"
+        },
+        {
+          "rva": "0x007c5fd7",
+          "symbol": "FormatDynamicFlagStr resolved CEventScope target_id extraction",
+          "detail": "0x007c5fd7 lea rdx,[rsp+0x50]; call 0x0023d6d0 (ResolveEventTarget); 0x007c5ff3 mov ebx,dword ptr [rsp+0x60] (+0x10 uint32 target_id)"
+        }
+      ],
+      "consumers": [
+        "opt_v314_e11_dynflag_shortstr"
+      ],
+      "candidate_consumers": []
+    },
+    {
+      "semantic_id": "stellaris.CEventTargetExtractor",
+      "cpp_name": "CEventTargetExtractor",
+      "status": "verified",
+      "min_readable_size": 64,
+      "alignment": 8,
+      "fields": [
+        {
+          "name": "target_name_bx_ptr",
+          "semantic_id": "stellaris.CEventTargetExtractor.target_name_bx_ptr",
+          "offset": 32,
+          "type": "pointer64",
+          "access": "read"
+        },
+        {
+          "name": "target_name_capacity",
+          "semantic_id": "stellaris.CEventTargetExtractor.target_name_capacity",
+          "offset": 56,
+          "type": "uint64",
+          "access": "read"
+        }
+      ],
+      "provenance": {
+        "method": "static_disassembly_and_unit_parity",
+        "verified_against_target": "win64_v314_b9c5",
+        "summary": "Independently verified embedded 32-byte target-name std::string inside CEventTargetExtractor in Stellaris v3.14.1592653 (b9c5) ResolveDynamicFlagId_RO error-logging branch (0x007c6316..0x007c6321): _Bx buffer/pointer at +0x20 (32) and uint64 capacity at +0x38 (56)."
+      },
+      "evidence": [
+        {
+          "rva": "0x007c6316",
+          "symbol": "ResolveDynamicFlagId_RO missing-target error formatter",
+          "detail": "0x007c6316 lea r9,[r15+0x20] (+0x20 target_name_bx_ptr); 0x007c631a cmp qword ptr [r9+0x18],0x10 (+0x38 target_name_capacity); 0x007c631f jb +3; 0x007c6321 mov r9,[r9]"
+        }
+      ],
+      "consumers": [
+        "opt_v314_e11_dynflag_shortstr"
+      ],
+      "candidate_consumers": []
+    },
+    {
+      "semantic_id": "stellaris.CScopeTypeRegistry",
+      "cpp_name": "CScopeTypeRegistry",
+      "status": "verified",
+      "min_readable_size": 128,
+      "alignment": 8,
+      "fields": [
+        {
+          "name": "entries_ptr",
+          "semantic_id": "stellaris.CScopeTypeRegistry.entries_ptr",
+          "offset": 104,
+          "type": "pointer64",
+          "access": "read"
+        },
+        {
+          "name": "init_count",
+          "semantic_id": "stellaris.CScopeTypeRegistry.init_count",
+          "offset": 116,
+          "type": "int32",
+          "access": "read"
+        },
+        {
+          "name": "total_count",
+          "semantic_id": "stellaris.CScopeTypeRegistry.total_count",
+          "offset": 120,
+          "type": "int32",
+          "access": "read"
+        }
+      ],
+      "provenance": {
+        "method": "static_disassembly_and_unit_parity",
+        "verified_against_target": "win64_v314_b9c5",
+        "summary": "Independently verified TLS scope-type name registry returned by GetScopeTypeRegistry (0x017e65d0) in Stellaris v3.14.1592653 (b9c5) ResolveDynamicFlagId_RO (0x007c62ec..0x007c6313): pointer64 entries_ptr (32-byte std::string array) at +0x68 (104), int32 init_count at +0x74 (116), and int32 total_count at +0x78 (120)."
+      },
+      "evidence": [
+        {
+          "rva": "0x007c62ec",
+          "symbol": "ResolveDynamicFlagId_RO scope-type name lookup",
+          "detail": "0x007c62ec call 0x017e65d0; 0x007c62f4 mov ecx,[rax+0x78] (int32 total_count); 0x007c62f7 cmp [rax+0x74],ecx (int32 init_count); 0x007c62fa je 0x007c6301; 0x007c62fc call 0x017e6640; 0x007c6308 add rcx,qword ptr [rsi+0x68] (pointer64 entries_ptr)"
+        }
+      ],
+      "consumers": [
+        "opt_v314_e11_dynflag_shortstr"
+      ],
+      "candidate_consumers": []
     }
   ]
 }

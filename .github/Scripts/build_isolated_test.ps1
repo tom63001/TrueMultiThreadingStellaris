@@ -112,7 +112,7 @@ $suiteTable = @{
             "src\v314\v314_dispatch.cpp", "src\v314\opt_v314_allocator.cpp", "src\v314\opt_v314_fastmath.cpp",
             "src\v314\opt_v314_distmatrix.cpp", "src\v314\opt_v314_scheduler.cpp", "src\v314\opt_v314_ai.cpp",
             "src\v314\opt_v314_daily.cpp", "src\v314\opt_v314_micro.cpp", "src\v314\opt_v314_pops_trade.cpp",
-            "src\v314\opt_v314_render.cpp"
+            "src\v314\opt_v314_render.cpp", "src\v314\opt_v314_e11_dynflag_shortstr.cpp"
         )
         Defines  = @("/DMTS_ENABLE_V314_MODULES")
         Libs     = @("kernel32.lib", "user32.lib", "advapi32.lib", "bcrypt.lib")
@@ -324,6 +324,14 @@ $suiteTable = @{
         Sources  = @("src\config.cpp", "src\hook.cpp", "src\opt_s9_combat.cpp")
         Defines  = @()
         Libs     = @("kernel32.lib", "user32.lib")
+    }
+    "test_e11_short_string" = @{
+        TestSrc  = "test\test_e11_short_string.cpp"
+        Asm      = $false
+        Mimalloc = $false
+        Sources  = @("src\config.cpp", "src\hook.cpp", "src\opt_e11_dynflag_shortstr.cpp", "src\v314\opt_v314_e11_dynflag_shortstr.cpp")
+        Defines  = @()
+        Libs     = @("kernel32.lib", "user32.lib", "advapi32.lib")
     }
     "test_v314_alloc_math" = @{
         TestSrc  = "test\test_v314_alloc_math.cpp"

@@ -78,7 +78,7 @@ if(WIN32)
         OBJS mts_obj_trampoline mts_obj_config mts_obj_hook mts_obj_mem_diag mts_obj_topology mts_obj_target_detect mts_obj_probe
              mts_obj_v314_dispatch mts_obj_opt_v314_allocator mts_obj_opt_v314_fastmath mts_obj_opt_v314_distmatrix
              mts_obj_opt_v314_scheduler mts_obj_opt_v314_ai mts_obj_opt_v314_daily mts_obj_opt_v314_micro
-             mts_obj_opt_v314_pops_trade mts_obj_opt_v314_render mts_mimalloc
+             mts_obj_opt_v314_pops_trade mts_obj_opt_v314_render mts_obj_opt_v314_e11_dynflag_shortstr mts_mimalloc
         DEFS MTS_ENABLE_V314_MODULES
         LIBS kernel32 user32 advapi32 bcrypt
     )
@@ -110,6 +110,7 @@ if(WIN32)
     mts_map_win_suite(test_s9c_ship_dmgmath  OBJS mts_obj_config mts_obj_hook mts_obj_opt_s9c_ship_dmgmath)
     mts_map_win_suite(test_s9d_sys3d_render  OBJS mts_obj_config mts_obj_hook mts_obj_opt_s9d_sys3d_render)
     mts_map_win_suite(test_s9_umbrella       OBJS mts_obj_config mts_obj_hook mts_obj_opt_s9_combat)
+    mts_map_win_suite(test_e11_short_string  OBJS mts_obj_config mts_obj_hook mts_obj_opt_e11_dynflag_shortstr mts_obj_opt_v314_e11_dynflag_shortstr LIBS kernel32 user32 advapi32)
 
     # Stellaris v3.14.1592653 "Circinus" (b9c5) Optimization Suites (6)
     mts_map_win_suite(test_v314_alloc_math   OBJS mts_obj_hook mts_obj_opt_v314_allocator mts_obj_opt_v314_fastmath mts_mimalloc LIBS kernel32 user32 advapi32 bcrypt)

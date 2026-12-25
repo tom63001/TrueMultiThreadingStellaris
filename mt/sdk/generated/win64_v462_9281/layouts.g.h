@@ -110,6 +110,59 @@ static_assert(sizeof(CPdxRefDatabaseSlotLayout::ObjectValueType) == CPdxRefDatab
 static_assert((CPdxRefDatabaseSlotLayout::kObjectSize <= CPdxRefDatabaseSlotLayout::kMinReadableSize) && (CPdxRefDatabaseSlotLayout::kObjectOffset.bytes() <= CPdxRefDatabaseSlotLayout::kMinReadableSize - CPdxRefDatabaseSlotLayout::kObjectSize), "CPdxRefDatabaseSlotLayout.object exceeds min_readable_size");
 static_assert((CPdxRefDatabaseSlotLayout::kObjectOffset.bytes() % CPdxRefDatabaseSlotLayout::kObjectSize) == 0u, "CPdxRefDatabaseSlotLayout.object natural alignment violation");
 
+struct CPdxStringLayout {
+    static constexpr std::size_t kMinReadableSize   = 48u;
+    static constexpr std::size_t kKnownExactSize    = 48u;
+    static constexpr bool        kHasKnownExactSize = true;
+    static constexpr std::size_t kAlignment         = 8u;
+
+    static constexpr ::mts::sdk::ByteOffset kAllocModeOffset{0u};
+    using AllocModeValueType = std::uint32_t;
+    static constexpr std::size_t kAllocModeSize = 4u;
+    static constexpr bool kAllocModeCanRead  = true;
+    static constexpr bool kAllocModeCanWrite = false;
+
+    static constexpr ::mts::sdk::ByteOffset kBxPtrOffset{16u};
+    using BxPtrValueType = std::uintptr_t;
+    static constexpr std::size_t kBxPtrSize = 8u;
+    static constexpr bool kBxPtrCanRead  = true;
+    static constexpr bool kBxPtrCanWrite = false;
+
+    static constexpr ::mts::sdk::ByteOffset kSizeOffset{32u};
+    using SizeValueType = std::uint64_t;
+    static constexpr std::size_t kSizeSize = 8u;
+    static constexpr bool kSizeCanRead  = true;
+    static constexpr bool kSizeCanWrite = false;
+
+    static constexpr ::mts::sdk::ByteOffset kCapacityOffset{40u};
+    using CapacityValueType = std::uint64_t;
+    static constexpr std::size_t kCapacitySize = 8u;
+    static constexpr bool kCapacityCanRead  = true;
+    static constexpr bool kCapacityCanWrite = false;
+};
+
+static_assert(CPdxStringLayout::kMinReadableSize > 0u, "CPdxStringLayout min_readable_size must be positive");
+static_assert((CPdxStringLayout::kAlignment != 0u) && ((CPdxStringLayout::kAlignment & (CPdxStringLayout::kAlignment - 1u)) == 0u), "CPdxStringLayout alignment must be power of two");
+static_assert(CPdxStringLayout::kMinReadableSize <= CPdxStringLayout::kKnownExactSize, "CPdxStringLayout min_readable_size exceeds known_exact_size");
+static_assert(sizeof(CPdxStringLayout::AllocModeValueType) == CPdxStringLayout::kAllocModeSize, "CPdxStringLayout.alloc_mode width mismatch");
+static_assert((CPdxStringLayout::kAllocModeSize <= CPdxStringLayout::kMinReadableSize) && (CPdxStringLayout::kAllocModeOffset.bytes() <= CPdxStringLayout::kMinReadableSize - CPdxStringLayout::kAllocModeSize), "CPdxStringLayout.alloc_mode exceeds min_readable_size");
+static_assert((CPdxStringLayout::kAllocModeOffset.bytes() % CPdxStringLayout::kAllocModeSize) == 0u, "CPdxStringLayout.alloc_mode natural alignment violation");
+static_assert(sizeof(CPdxStringLayout::BxPtrValueType) == CPdxStringLayout::kBxPtrSize, "CPdxStringLayout.bx_ptr width mismatch");
+static_assert((CPdxStringLayout::kBxPtrSize <= CPdxStringLayout::kMinReadableSize) && (CPdxStringLayout::kBxPtrOffset.bytes() <= CPdxStringLayout::kMinReadableSize - CPdxStringLayout::kBxPtrSize), "CPdxStringLayout.bx_ptr exceeds min_readable_size");
+static_assert((CPdxStringLayout::kBxPtrOffset.bytes() % CPdxStringLayout::kBxPtrSize) == 0u, "CPdxStringLayout.bx_ptr natural alignment violation");
+static_assert(sizeof(CPdxStringLayout::SizeValueType) == CPdxStringLayout::kSizeSize, "CPdxStringLayout.size width mismatch");
+static_assert((CPdxStringLayout::kSizeSize <= CPdxStringLayout::kMinReadableSize) && (CPdxStringLayout::kSizeOffset.bytes() <= CPdxStringLayout::kMinReadableSize - CPdxStringLayout::kSizeSize), "CPdxStringLayout.size exceeds min_readable_size");
+static_assert((CPdxStringLayout::kSizeOffset.bytes() % CPdxStringLayout::kSizeSize) == 0u, "CPdxStringLayout.size natural alignment violation");
+static_assert(sizeof(CPdxStringLayout::CapacityValueType) == CPdxStringLayout::kCapacitySize, "CPdxStringLayout.capacity width mismatch");
+static_assert((CPdxStringLayout::kCapacitySize <= CPdxStringLayout::kMinReadableSize) && (CPdxStringLayout::kCapacityOffset.bytes() <= CPdxStringLayout::kMinReadableSize - CPdxStringLayout::kCapacitySize), "CPdxStringLayout.capacity exceeds min_readable_size");
+static_assert((CPdxStringLayout::kCapacityOffset.bytes() % CPdxStringLayout::kCapacitySize) == 0u, "CPdxStringLayout.capacity natural alignment violation");
+static_assert((CPdxStringLayout::kAllocModeOffset.bytes() + CPdxStringLayout::kAllocModeSize <= CPdxStringLayout::kBxPtrOffset.bytes()) || (CPdxStringLayout::kBxPtrOffset.bytes() + CPdxStringLayout::kBxPtrSize <= CPdxStringLayout::kAllocModeOffset.bytes()), "CPdxStringLayout.alloc_mode overlaps CPdxStringLayout.bx_ptr");
+static_assert((CPdxStringLayout::kAllocModeOffset.bytes() + CPdxStringLayout::kAllocModeSize <= CPdxStringLayout::kSizeOffset.bytes()) || (CPdxStringLayout::kSizeOffset.bytes() + CPdxStringLayout::kSizeSize <= CPdxStringLayout::kAllocModeOffset.bytes()), "CPdxStringLayout.alloc_mode overlaps CPdxStringLayout.size");
+static_assert((CPdxStringLayout::kAllocModeOffset.bytes() + CPdxStringLayout::kAllocModeSize <= CPdxStringLayout::kCapacityOffset.bytes()) || (CPdxStringLayout::kCapacityOffset.bytes() + CPdxStringLayout::kCapacitySize <= CPdxStringLayout::kAllocModeOffset.bytes()), "CPdxStringLayout.alloc_mode overlaps CPdxStringLayout.capacity");
+static_assert((CPdxStringLayout::kBxPtrOffset.bytes() + CPdxStringLayout::kBxPtrSize <= CPdxStringLayout::kSizeOffset.bytes()) || (CPdxStringLayout::kSizeOffset.bytes() + CPdxStringLayout::kSizeSize <= CPdxStringLayout::kBxPtrOffset.bytes()), "CPdxStringLayout.bx_ptr overlaps CPdxStringLayout.size");
+static_assert((CPdxStringLayout::kBxPtrOffset.bytes() + CPdxStringLayout::kBxPtrSize <= CPdxStringLayout::kCapacityOffset.bytes()) || (CPdxStringLayout::kCapacityOffset.bytes() + CPdxStringLayout::kCapacitySize <= CPdxStringLayout::kBxPtrOffset.bytes()), "CPdxStringLayout.bx_ptr overlaps CPdxStringLayout.capacity");
+static_assert((CPdxStringLayout::kSizeOffset.bytes() + CPdxStringLayout::kSizeSize <= CPdxStringLayout::kCapacityOffset.bytes()) || (CPdxStringLayout::kCapacityOffset.bytes() + CPdxStringLayout::kCapacitySize <= CPdxStringLayout::kSizeOffset.bytes()), "CPdxStringLayout.size overlaps CPdxStringLayout.capacity");
+
 struct CArmyLayout {
     static constexpr std::size_t kMinReadableSize   = 20u;
     static constexpr bool        kHasKnownExactSize = false;
@@ -257,6 +310,62 @@ static_assert(sizeof(CDistrictLayout::HandleValueType) == CDistrictLayout::kHand
 static_assert((CDistrictLayout::kHandleSize <= CDistrictLayout::kMinReadableSize) && (CDistrictLayout::kHandleOffset.bytes() <= CDistrictLayout::kMinReadableSize - CDistrictLayout::kHandleSize), "CDistrictLayout.handle exceeds min_readable_size");
 static_assert((CDistrictLayout::kHandleOffset.bytes() % CDistrictLayout::kHandleSize) == 0u, "CDistrictLayout.handle natural alignment violation");
 
+struct CEventScopeLayout {
+    static constexpr std::size_t kMinReadableSize   = 24u;
+    static constexpr bool        kHasKnownExactSize = false;
+    static constexpr std::size_t kAlignment         = 8u;
+
+    static constexpr ::mts::sdk::ByteOffset kTypeMaskOffset{8u};
+    using TypeMaskValueType = std::uint64_t;
+    static constexpr std::size_t kTypeMaskSize = 8u;
+    static constexpr bool kTypeMaskCanRead  = true;
+    static constexpr bool kTypeMaskCanWrite = false;
+
+    static constexpr ::mts::sdk::ByteOffset kTargetIdOffset{16u};
+    using TargetIdValueType = std::uint32_t;
+    static constexpr std::size_t kTargetIdSize = 4u;
+    static constexpr bool kTargetIdCanRead  = true;
+    static constexpr bool kTargetIdCanWrite = false;
+};
+
+static_assert(CEventScopeLayout::kMinReadableSize > 0u, "CEventScopeLayout min_readable_size must be positive");
+static_assert((CEventScopeLayout::kAlignment != 0u) && ((CEventScopeLayout::kAlignment & (CEventScopeLayout::kAlignment - 1u)) == 0u), "CEventScopeLayout alignment must be power of two");
+static_assert(sizeof(CEventScopeLayout::TypeMaskValueType) == CEventScopeLayout::kTypeMaskSize, "CEventScopeLayout.type_mask width mismatch");
+static_assert((CEventScopeLayout::kTypeMaskSize <= CEventScopeLayout::kMinReadableSize) && (CEventScopeLayout::kTypeMaskOffset.bytes() <= CEventScopeLayout::kMinReadableSize - CEventScopeLayout::kTypeMaskSize), "CEventScopeLayout.type_mask exceeds min_readable_size");
+static_assert((CEventScopeLayout::kTypeMaskOffset.bytes() % CEventScopeLayout::kTypeMaskSize) == 0u, "CEventScopeLayout.type_mask natural alignment violation");
+static_assert(sizeof(CEventScopeLayout::TargetIdValueType) == CEventScopeLayout::kTargetIdSize, "CEventScopeLayout.target_id width mismatch");
+static_assert((CEventScopeLayout::kTargetIdSize <= CEventScopeLayout::kMinReadableSize) && (CEventScopeLayout::kTargetIdOffset.bytes() <= CEventScopeLayout::kMinReadableSize - CEventScopeLayout::kTargetIdSize), "CEventScopeLayout.target_id exceeds min_readable_size");
+static_assert((CEventScopeLayout::kTargetIdOffset.bytes() % CEventScopeLayout::kTargetIdSize) == 0u, "CEventScopeLayout.target_id natural alignment violation");
+static_assert((CEventScopeLayout::kTypeMaskOffset.bytes() + CEventScopeLayout::kTypeMaskSize <= CEventScopeLayout::kTargetIdOffset.bytes()) || (CEventScopeLayout::kTargetIdOffset.bytes() + CEventScopeLayout::kTargetIdSize <= CEventScopeLayout::kTypeMaskOffset.bytes()), "CEventScopeLayout.type_mask overlaps CEventScopeLayout.target_id");
+
+struct CEventTargetExtractorLayout {
+    static constexpr std::size_t kMinReadableSize   = 96u;
+    static constexpr bool        kHasKnownExactSize = false;
+    static constexpr std::size_t kAlignment         = 8u;
+
+    static constexpr ::mts::sdk::ByteOffset kTargetNameBxPtrOffset{64u};
+    using TargetNameBxPtrValueType = std::uintptr_t;
+    static constexpr std::size_t kTargetNameBxPtrSize = 8u;
+    static constexpr bool kTargetNameBxPtrCanRead  = true;
+    static constexpr bool kTargetNameBxPtrCanWrite = false;
+
+    static constexpr ::mts::sdk::ByteOffset kTargetNameCapacityOffset{88u};
+    using TargetNameCapacityValueType = std::uint64_t;
+    static constexpr std::size_t kTargetNameCapacitySize = 8u;
+    static constexpr bool kTargetNameCapacityCanRead  = true;
+    static constexpr bool kTargetNameCapacityCanWrite = false;
+};
+
+static_assert(CEventTargetExtractorLayout::kMinReadableSize > 0u, "CEventTargetExtractorLayout min_readable_size must be positive");
+static_assert((CEventTargetExtractorLayout::kAlignment != 0u) && ((CEventTargetExtractorLayout::kAlignment & (CEventTargetExtractorLayout::kAlignment - 1u)) == 0u), "CEventTargetExtractorLayout alignment must be power of two");
+static_assert(sizeof(CEventTargetExtractorLayout::TargetNameBxPtrValueType) == CEventTargetExtractorLayout::kTargetNameBxPtrSize, "CEventTargetExtractorLayout.target_name_bx_ptr width mismatch");
+static_assert((CEventTargetExtractorLayout::kTargetNameBxPtrSize <= CEventTargetExtractorLayout::kMinReadableSize) && (CEventTargetExtractorLayout::kTargetNameBxPtrOffset.bytes() <= CEventTargetExtractorLayout::kMinReadableSize - CEventTargetExtractorLayout::kTargetNameBxPtrSize), "CEventTargetExtractorLayout.target_name_bx_ptr exceeds min_readable_size");
+static_assert((CEventTargetExtractorLayout::kTargetNameBxPtrOffset.bytes() % CEventTargetExtractorLayout::kTargetNameBxPtrSize) == 0u, "CEventTargetExtractorLayout.target_name_bx_ptr natural alignment violation");
+static_assert(sizeof(CEventTargetExtractorLayout::TargetNameCapacityValueType) == CEventTargetExtractorLayout::kTargetNameCapacitySize, "CEventTargetExtractorLayout.target_name_capacity width mismatch");
+static_assert((CEventTargetExtractorLayout::kTargetNameCapacitySize <= CEventTargetExtractorLayout::kMinReadableSize) && (CEventTargetExtractorLayout::kTargetNameCapacityOffset.bytes() <= CEventTargetExtractorLayout::kMinReadableSize - CEventTargetExtractorLayout::kTargetNameCapacitySize), "CEventTargetExtractorLayout.target_name_capacity exceeds min_readable_size");
+static_assert((CEventTargetExtractorLayout::kTargetNameCapacityOffset.bytes() % CEventTargetExtractorLayout::kTargetNameCapacitySize) == 0u, "CEventTargetExtractorLayout.target_name_capacity natural alignment violation");
+static_assert((CEventTargetExtractorLayout::kTargetNameBxPtrOffset.bytes() + CEventTargetExtractorLayout::kTargetNameBxPtrSize <= CEventTargetExtractorLayout::kTargetNameCapacityOffset.bytes()) || (CEventTargetExtractorLayout::kTargetNameCapacityOffset.bytes() + CEventTargetExtractorLayout::kTargetNameCapacitySize <= CEventTargetExtractorLayout::kTargetNameBxPtrOffset.bytes()), "CEventTargetExtractorLayout.target_name_bx_ptr overlaps CEventTargetExtractorLayout.target_name_capacity");
+
 struct CFleetLayout {
     static constexpr std::size_t kMinReadableSize   = 52u;
     static constexpr bool        kHasKnownExactSize = false;
@@ -374,6 +483,45 @@ static_assert(sizeof(CPopGroupLayout::ColonyHandleValueType) == CPopGroupLayout:
 static_assert((CPopGroupLayout::kColonyHandleSize <= CPopGroupLayout::kMinReadableSize) && (CPopGroupLayout::kColonyHandleOffset.bytes() <= CPopGroupLayout::kMinReadableSize - CPopGroupLayout::kColonyHandleSize), "CPopGroupLayout.colony_handle exceeds min_readable_size");
 static_assert((CPopGroupLayout::kColonyHandleOffset.bytes() % CPopGroupLayout::kColonyHandleSize) == 0u, "CPopGroupLayout.colony_handle natural alignment violation");
 static_assert((CPopGroupLayout::kHandleOffset.bytes() + CPopGroupLayout::kHandleSize <= CPopGroupLayout::kColonyHandleOffset.bytes()) || (CPopGroupLayout::kColonyHandleOffset.bytes() + CPopGroupLayout::kColonyHandleSize <= CPopGroupLayout::kHandleOffset.bytes()), "CPopGroupLayout.handle overlaps CPopGroupLayout.colony_handle");
+
+struct CScopeTypeRegistryLayout {
+    static constexpr std::size_t kMinReadableSize   = 136u;
+    static constexpr bool        kHasKnownExactSize = false;
+    static constexpr std::size_t kAlignment         = 8u;
+
+    static constexpr ::mts::sdk::ByteOffset kEntriesPtrOffset{112u};
+    using EntriesPtrValueType = std::uintptr_t;
+    static constexpr std::size_t kEntriesPtrSize = 8u;
+    static constexpr bool kEntriesPtrCanRead  = true;
+    static constexpr bool kEntriesPtrCanWrite = false;
+
+    static constexpr ::mts::sdk::ByteOffset kCountOffset{124u};
+    using CountValueType = std::int32_t;
+    static constexpr std::size_t kCountSize = 4u;
+    static constexpr bool kCountCanRead  = true;
+    static constexpr bool kCountCanWrite = false;
+
+    static constexpr ::mts::sdk::ByteOffset kCapacityOffset{128u};
+    using CapacityValueType = std::int32_t;
+    static constexpr std::size_t kCapacitySize = 4u;
+    static constexpr bool kCapacityCanRead  = true;
+    static constexpr bool kCapacityCanWrite = false;
+};
+
+static_assert(CScopeTypeRegistryLayout::kMinReadableSize > 0u, "CScopeTypeRegistryLayout min_readable_size must be positive");
+static_assert((CScopeTypeRegistryLayout::kAlignment != 0u) && ((CScopeTypeRegistryLayout::kAlignment & (CScopeTypeRegistryLayout::kAlignment - 1u)) == 0u), "CScopeTypeRegistryLayout alignment must be power of two");
+static_assert(sizeof(CScopeTypeRegistryLayout::EntriesPtrValueType) == CScopeTypeRegistryLayout::kEntriesPtrSize, "CScopeTypeRegistryLayout.entries_ptr width mismatch");
+static_assert((CScopeTypeRegistryLayout::kEntriesPtrSize <= CScopeTypeRegistryLayout::kMinReadableSize) && (CScopeTypeRegistryLayout::kEntriesPtrOffset.bytes() <= CScopeTypeRegistryLayout::kMinReadableSize - CScopeTypeRegistryLayout::kEntriesPtrSize), "CScopeTypeRegistryLayout.entries_ptr exceeds min_readable_size");
+static_assert((CScopeTypeRegistryLayout::kEntriesPtrOffset.bytes() % CScopeTypeRegistryLayout::kEntriesPtrSize) == 0u, "CScopeTypeRegistryLayout.entries_ptr natural alignment violation");
+static_assert(sizeof(CScopeTypeRegistryLayout::CountValueType) == CScopeTypeRegistryLayout::kCountSize, "CScopeTypeRegistryLayout.count width mismatch");
+static_assert((CScopeTypeRegistryLayout::kCountSize <= CScopeTypeRegistryLayout::kMinReadableSize) && (CScopeTypeRegistryLayout::kCountOffset.bytes() <= CScopeTypeRegistryLayout::kMinReadableSize - CScopeTypeRegistryLayout::kCountSize), "CScopeTypeRegistryLayout.count exceeds min_readable_size");
+static_assert((CScopeTypeRegistryLayout::kCountOffset.bytes() % CScopeTypeRegistryLayout::kCountSize) == 0u, "CScopeTypeRegistryLayout.count natural alignment violation");
+static_assert(sizeof(CScopeTypeRegistryLayout::CapacityValueType) == CScopeTypeRegistryLayout::kCapacitySize, "CScopeTypeRegistryLayout.capacity width mismatch");
+static_assert((CScopeTypeRegistryLayout::kCapacitySize <= CScopeTypeRegistryLayout::kMinReadableSize) && (CScopeTypeRegistryLayout::kCapacityOffset.bytes() <= CScopeTypeRegistryLayout::kMinReadableSize - CScopeTypeRegistryLayout::kCapacitySize), "CScopeTypeRegistryLayout.capacity exceeds min_readable_size");
+static_assert((CScopeTypeRegistryLayout::kCapacityOffset.bytes() % CScopeTypeRegistryLayout::kCapacitySize) == 0u, "CScopeTypeRegistryLayout.capacity natural alignment violation");
+static_assert((CScopeTypeRegistryLayout::kEntriesPtrOffset.bytes() + CScopeTypeRegistryLayout::kEntriesPtrSize <= CScopeTypeRegistryLayout::kCountOffset.bytes()) || (CScopeTypeRegistryLayout::kCountOffset.bytes() + CScopeTypeRegistryLayout::kCountSize <= CScopeTypeRegistryLayout::kEntriesPtrOffset.bytes()), "CScopeTypeRegistryLayout.entries_ptr overlaps CScopeTypeRegistryLayout.count");
+static_assert((CScopeTypeRegistryLayout::kEntriesPtrOffset.bytes() + CScopeTypeRegistryLayout::kEntriesPtrSize <= CScopeTypeRegistryLayout::kCapacityOffset.bytes()) || (CScopeTypeRegistryLayout::kCapacityOffset.bytes() + CScopeTypeRegistryLayout::kCapacitySize <= CScopeTypeRegistryLayout::kEntriesPtrOffset.bytes()), "CScopeTypeRegistryLayout.entries_ptr overlaps CScopeTypeRegistryLayout.capacity");
+static_assert((CScopeTypeRegistryLayout::kCountOffset.bytes() + CScopeTypeRegistryLayout::kCountSize <= CScopeTypeRegistryLayout::kCapacityOffset.bytes()) || (CScopeTypeRegistryLayout::kCapacityOffset.bytes() + CScopeTypeRegistryLayout::kCapacitySize <= CScopeTypeRegistryLayout::kCountOffset.bytes()), "CScopeTypeRegistryLayout.count overlaps CScopeTypeRegistryLayout.capacity");
 
 struct CShipLayout {
     static constexpr std::size_t kMinReadableSize   = 28u;

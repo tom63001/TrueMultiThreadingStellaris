@@ -199,6 +199,58 @@
         "opt_v314_fastmath",
         "opt_v314_pops_trade"
       ]
+    },
+    {
+      "semantic_id": "clausewitz.MsvcStdString",
+      "cpp_name": "MsvcStdString",
+      "status": "verified",
+      "min_readable_size": 32,
+      "known_exact_size": 32,
+      "alignment": 8,
+      "fields": [
+        {
+          "name": "bx_ptr",
+          "semantic_id": "clausewitz.MsvcStdString.bx_ptr",
+          "offset": 0,
+          "type": "pointer64",
+          "access": "read"
+        },
+        {
+          "name": "size",
+          "semantic_id": "clausewitz.MsvcStdString.size",
+          "offset": 16,
+          "type": "uint64",
+          "access": "read"
+        },
+        {
+          "name": "capacity",
+          "semantic_id": "clausewitz.MsvcStdString.capacity",
+          "offset": 24,
+          "type": "uint64",
+          "access": "read"
+        }
+      ],
+      "provenance": {
+        "method": "static_disassembly_and_unit_parity",
+        "verified_against_target": "win64_v314_b9c5",
+        "summary": "Verified 32-byte MSVC Release std::string layout in Stellaris v3.14.1592653 (b9c5) FormatDynamicFlagStr (0x007c5f80) and ResolveDynamicFlagId_RO (0x007c6220): 16-byte SSO / pointer64 bx_ptr at +0x00, uint64 size at +0x10, uint64 capacity at +0x18 (15-byte SSO init 0xf, heap threshold >= 0x10), and 32-byte array stride in CScopeTypeRegistry (shl rcx,5 at 0x007c6304)."
+      },
+      "evidence": [
+        {
+          "rva": "0x007c5faf",
+          "symbol": "FormatDynamicFlagStr std::string init & SSO/heap read",
+          "detail": "0x007c5faf mov [rcx+0x10],rbp (+0x10 size); 0x007c5fb3 mov qword ptr [rcx+0x18],0xf (+0x18 capacity); 0x007c5fbb mov [rcx],bpl (+0x00 SSO buf); 0x007c5ff7..0x007c6002 mov r8,[rsi+0x10]; cmp qword ptr [rsi+0x18],0x10; jb +3; mov rsi,[rsi]"
+        },
+        {
+          "rva": "0x007c6304",
+          "symbol": "ResolveDynamicFlagId_RO CScopeTypeRegistry std::string[index] lookup",
+          "detail": "0x007c6304 shl rcx,5 (exact 32-byte sizeof(std::string)); 0x007c630c..0x007c6313 cmp qword ptr [rcx+0x18],0x10; jb +3; mov rcx,[rcx]"
+        }
+      ],
+      "consumers": [
+        "opt_v314_e11_dynflag_shortstr"
+      ],
+      "candidate_consumers": []
     }
   ]
 }

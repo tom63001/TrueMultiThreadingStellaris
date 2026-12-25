@@ -96,6 +96,7 @@ if(WIN32)
     mts_add_win_obj(mts_obj_opt_s9c_ship_dmgmath  "opt_s9c_ship_dmgmath.cpp")
     mts_add_win_obj(mts_obj_opt_s9d_sys3d_render  "opt_s9d_sys3d_render.cpp")
     mts_add_win_obj(mts_obj_opt_s9_combat         "opt_s9_combat.cpp")
+    mts_add_win_obj(mts_obj_opt_e11_dynflag_shortstr "opt_e11_dynflag_shortstr.cpp")
 
     # Stellaris v3.14.1592653 "Circinus" (b9c5) modules (10 translation units)
     mts_add_win_obj(mts_obj_v314_dispatch       "v314/v314_dispatch.cpp"       LINK mts_mimalloc_headers DEFS MTS_ENABLE_V314_MODULES)
@@ -108,6 +109,7 @@ if(WIN32)
     mts_add_win_obj(mts_obj_opt_v314_micro      "v314/opt_v314_micro.cpp"      DEFS MTS_ENABLE_V314_MODULES)
     mts_add_win_obj(mts_obj_opt_v314_pops_trade "v314/opt_v314_pops_trade.cpp" DEFS MTS_ENABLE_V314_MODULES)
     mts_add_win_obj(mts_obj_opt_v314_render     "v314/opt_v314_render.cpp"     DEFS MTS_ENABLE_V314_MODULES)
+    mts_add_win_obj(mts_obj_opt_v314_e11_dynflag_shortstr "v314/opt_v314_e11_dynflag_shortstr.cpp" DEFS MTS_ENABLE_V314_MODULES)
 
     set(_mts_dllmain_cpp "${CMAKE_CURRENT_SOURCE_DIR}/dllmain.cpp")
     list(APPEND _mts_registered_win_srcs "${_mts_dllmain_cpp}")
@@ -141,6 +143,7 @@ if(WIN32)
         MTS_ENABLE_OPT_S7_POPMOD
         MTS_ENABLE_OPT_S8_DAILY
         MTS_ENABLE_OPT_S9_COMBAT
+        MTS_ENABLE_OPT_E11_DYNFLAG_SHORTSTR
         MTS_ENABLE_V314_MODULES
     )
     target_link_libraries(stellaris_mt PRIVATE

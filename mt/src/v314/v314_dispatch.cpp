@@ -47,7 +47,7 @@ constexpr HookSpec kStellarisHooksV314[] = {
     defined(MTS_ENABLE_V314_DISTMATRIX) || defined(MTS_ENABLE_V314_SCHEDULER) || \
     defined(MTS_ENABLE_V314_AI)         || defined(MTS_ENABLE_V314_DAILY)     || \
     defined(MTS_ENABLE_V314_MICRO)      || defined(MTS_ENABLE_V314_POPS_TRADE)|| \
-    defined(MTS_ENABLE_V314_S6_RENDER)
+    defined(MTS_ENABLE_V314_S6_RENDER)  || defined(MTS_ENABLE_V314_E11_DYNFLAG_SHORTSTR)
 static void log_opt_result_v314(const OptModuleResult& r) {
     mts::probe_logf("OPT MODULE %-12s enabled=%d installed=%d hooks_ok=%u hooks_failed=%u | %s",
                     r.name ? r.name : "unnamed",
@@ -121,9 +121,14 @@ static void emit_v314_opt_modules_json(char* buf, size_t buf_cap, size_t* pos) {
     append_module_entry(buf, buf_cap, pos, "pops_trade", nullptr,                                true);
 #endif
 #ifdef MTS_ENABLE_V314_S6_RENDER
-    append_module_entry(buf, buf_cap, pos, "s6_render",  &mts::v314::append_opt_s6_render_json,  false);
+    append_module_entry(buf, buf_cap, pos, "s6_render",  &mts::v314::append_opt_s6_render_json,  true);
 #else
-    append_module_entry(buf, buf_cap, pos, "s6_render",  nullptr,                                false);
+    append_module_entry(buf, buf_cap, pos, "s6_render",  nullptr,                                true);
+#endif
+#ifdef MTS_ENABLE_V314_E11_DYNFLAG_SHORTSTR
+    append_module_entry(buf, buf_cap, pos, "e11_dynflag_shortstr", &mts::v314::append_opt_v314_e11_dynflag_shortstr_json, false);
+#else
+    append_module_entry(buf, buf_cap, pos, "e11_dynflag_shortstr", nullptr,                      false);
 #endif
     mts::mts_json_appendf(buf, buf_cap, pos, "\n  }");
 }
@@ -187,6 +192,9 @@ void init_all(const MtContext& ctx, const ProbeConfig& cfg) {
 #ifdef MTS_ENABLE_V314_S6_RENDER
     log_opt_result_v314(mts::v314::init_opt_s6_render(ctx));
 #endif
+#ifdef MTS_ENABLE_V314_E11_DYNFLAG_SHORTSTR
+    log_opt_result_v314(mts::v314::init_opt_v314_e11_dynflag_shortstr(ctx));
+#endif
 
     // 2. Install v3.14 probe timing hooks (after opt modules so double-hook protection is automatic)
     mts::probe_set_opt_modules_json_cb(&emit_v314_opt_modules_json);
@@ -232,6 +240,9 @@ void shutdown_all(bool process_terminating) {
     // Flush final probe JSON BEFORE tearing down opt modules so JSON captures final opt stats
     mts::probe_core_shutdown(process_terminating);
 
+#ifdef MTS_ENABLE_V314_E11_DYNFLAG_SHORTSTR
+    mts::v314::shutdown_opt_v314_e11_dynflag_shortstr(process_terminating);
+#endif
 #ifdef MTS_ENABLE_V314_S6_RENDER
     mts::v314::shutdown_opt_s6_render(process_terminating);
 #endif

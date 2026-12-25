@@ -13,7 +13,7 @@
 
 > [!IMPORTANT]
 > **平台与游戏版本适配范围（`v1.2.0`）**：
-> - **Windows x64（`stellaris_mt_universal_win64.zip` -> `version.dll` + `stellaris_mt.ini`）**：单文件通用支持 **Stellaris v4.6.2（`9281`）**（**16 个顶层模块**，含 3 个聚合模块下辖子模块共 **25 个优化子模块**、**205 个经过签名验证的位点**）与 **Stellaris v3.14.1592653（`b9c5`）**（**9 个模块**、**102 个验证位点**）。
+> - **Windows x64（`stellaris_mt_universal_win64.zip` -> `version.dll` + `stellaris_mt.ini`）**：单文件通用支持 **Stellaris v4.6.2（`9281`）**（**17 个顶层模块**，含 3 个聚合模块下辖子模块共 **26 个优化子模块**、**206 个经过签名验证的位点**）与 **Stellaris v3.14.1592653（`b9c5`）**（**10 个模块**、**103 个验证位点**）。
 > - **macOS Apple Silicon `arm64`（`stellaris_mt_v462_macos_arm64.zip` -> `libstellaris_mt.dylib`）**：**仅针对并支持 Stellaris v4.6.2（`9281`）**（校验 Mach-O `LC_UUID = 7187791D-5227-3B7C-A4D1-E39760ED1DA2`，**6 个模块**、**75 个验证位点**）。**macOS 端不支持 v3.14 及 Intel Mac**（遇到未适配二进制自动 0 Hook 安全直通）。
 
 > [!NOTE]
@@ -191,7 +191,7 @@ Stellaris/
 
 ## 架构总览
 
-### Stellaris v4.6.2 "Corona Borealis"（`9281`）— 16 个顶层模块（含 25 个优化子模块 · 205 个经过签名验证的位点，Windows x64）
+### Stellaris v4.6.2 "Corona Borealis"（`9281`）— 17 个顶层模块（含 26 个优化子模块 · 206 个经过签名验证的位点，Windows x64）
 
 | 优化阶段 | 包含模块 | 核心优化技术 |
 |---|---|---|
@@ -203,14 +203,15 @@ Stellaris/
 | **Stage 7 — 月结算、内政 AI 与人口修正** | `opt_s7_monthly`（+4 子模块）、`opt_s7_interior`、`opt_s7_popmod` | 单次调用内的物种去重、按数组顺序查找首个匹配的 `CPopGroup`、128 位思潮驻留、防御部队快速跳过 + 1024 位位集、两阶段 OCC 并行殖民地预计算、多源 CSR 边境距离表；O(N+E) 民用船可达性 BFS + 免 Tooltip 建筑预检；AVX2 256B `CModifier` 克隆与子节点快速释放。 |
 | **Stage 8 — 惰性人口修正树与日结算门控** | `opt_s8_daily`（+4 子模块） | 按需惰性构建 `CPopGroup` Tooltip `m_Children` 子节点与叶节点跳过；`CFleet::DailyUpdateSerial` / `CAutoFleetOrder` 快速门控；`CPopGroup::DailyUpdateSerial` & `PrePass2` 快速路径；`CCosmicStormManager` 与视野 Pass 6 加速。 |
 | **Stage 9 — 大规模舰队决战与 3D 海战渲染** | `opt_s9_combat`（`S9A`–`S9D`） | Phase-4 同阵营 `SCombatTargetCache` 原型去重（`93.75%` 命中）+ `98.78%` 射程记忆化 + `8T` 并行主目标评分；`<512 KB` L2 驻留 64B `ShipTargetHotEntry` 热表 + `99.96%` 武器画像缓存；`_mul128` 128 位定点伤害核 + 单遍 AVX2 8 路多 ID 修正扫描；可选的同 sub-tick `MidTickRender` 去重 + `O(N)` 尾迹与护盾受击特效紧缩（6,302 船决战 **银河视角提速 `4.51×` / 星系内 3D 视角提速 `2.24×`**）。 |
+| **Wave 1.5 — 动态标记栈短串快速路径** | `opt_e11_dynflag_shortstr` | `ResolveDynamicFlagId_RO` 栈内 `char[256]` 零堆分配动态标记格式化查询（前缀 $\le 245\text{B}$ + `uint32_t` 目标 ID + `CFlagDatabase::LookupRO`，零二次求值，缺键默认 `0`；`MTS_OPT_DYNFLAG_SHORTSTR`）。 |
 
-### Stellaris v3.14.1592653 "Circinus"（`b9c5`）— 9 个优化模块 · 102 个已验证位点（`mt/src/v314/`，Windows x64）
+### Stellaris v3.14.1592653 "Circinus"（`b9c5`）— 10 个优化模块 · 103 个已验证位点（`mt/src/v314/`，Windows x64）
 
 | 包含模块（`mt/src/v314/`） | 4.0 前引擎专属核心优化 |
 |---|---|
 | `opt_v314_allocator`、`opt_v314_distmatrix`、`opt_v314_scheduler`、`opt_v314_fastmath` | `mimalloc` v2.2.7 静态 UCRT 内存接管；与 4.6.2 共用距离矩阵严格模式选项；无锁 Vyukov MPMC `ShortTask` 队列替代 4.0 前双全局互斥锁池 + 无锁 `CTask` 回收池 + 7 处 TTAS 补丁 + 对称双 CCD 跨核调度；精确 `Sin`/`Cos` 查找表与 O(1) 计数器 PRNG。 |
 | `opt_v314_ai`、`opt_v314_daily`、`opt_v314_micro` | L2 稀疏 CSR + 双向/可续跑 Dijkstra（覆盖包括 `NoRelayHops` 在内的全部 4 个传送门距离查询）、`/GA` 槽位 0 PE `.tls` 外交缓存传播、990 虚表迭代式 `CTrigger` AST + UAF 清洗器；消除 `CModifierNode` 4 万次互斥锁争用（阻塞降 `26.5×`，`MergeParent` 100% 消除）、稀疏句柄安全 `SectorHopBFS`、并行 `CShip::RecalculateStats`、持久 8 线程 5 阶段 `FleetMove` / `Aura` / `CShipSection`。 |
-| `opt_v314_pops_trade`、`opt_v314_render` | **v3.14 独占优化**：加速 4.0 前独立 `CPop` / `CJobType` 岗位空位与权重去重 + AVX2 住房与政治权力计算，物理恒星基地 `CTradeRouteManager` 有界保护范围 BFS（80%+ 零范围快速跳过）与贸易路径寻路；Stage 6/6.5 巨型列表镜像、8 线程悬停不闪烁输入预过滤、`O(N)` `GalIcons` 与智能快进渲染节流全套移植。 |
+| `opt_v314_pops_trade`、`opt_v314_render`、`opt_v314_e11_dynflag_shortstr` | **v3.14 独占与共享脚本短串快路**：加速 4.0 前独立 `CPop` / `CJobType` 岗位空位与权重去重 + AVX2 住房与政治权力计算，物理恒星基地 `CTradeRouteManager` 有界保护范围 BFS（80%+ 零范围快速跳过）与贸易路径寻路；Stage 6/6.5 巨型列表镜像、8 线程悬停不闪烁输入预过滤、`O(N)` `GalIcons` 与智能快进渲染节流全套移植；栈内 `char[256]` 零分配动态标记查询（`MTS_OPT_DYNFLAG_SHORTSTR`，缺键默认 `0`）。 |
 
 ---
 
@@ -241,8 +242,8 @@ Stellaris/
 - **确定性并行归约**：多线程工作阶段仅读取不可变快照并写入线程私有或实体独立槽位，所有有状态副作用（随机数抽取、伤害结算、舰队排序、殖民地修正）均按规范实体 ID 顺序确定性提交，杜绝线程调度顺序改变游戏结果。
 - **联机验证范围**。以往 Windows x64 与 macOS arm64 的 `-deepsyncscan` 实测记录到零失步。该结果不覆盖默认宽松模式下的所有星图。
 - **四层硬核验证体系**：
-  1. **静态反汇编与二进制契约审计**：`mt/verify_all.py` 与 `mt/verify_macos.py` 基于 Capstone 对全部 **205 个** v4.6.2 x64 验证位点（16 个顶层模块 / 25 个优化子模块）、**102 个** v3.14 x64 验证位点（9 个模块）和 **75 个** macOS ARM64 验证位点（6 个模块）做指令级审计——强制 **`0` 地址重叠**、静态 PE `.tls` `< 5 KB`、Windows 导入表严格限定于 `KERNEL32 / USER32 / ADVAPI32` 且完整转发 `17/17` 个 `version.dll` 导出符号。
-  2. **35 套 Windows + 6 套 macOS C++20 自动化单元测试**：通过 CTest 与隔离测试矩阵逐模块覆盖 Win64/ARM64 寄存器保护、`.rdata` 虚表悬垂触发器自愈、内存精确归因诊断、数值溢出边界与随机差分模糊测试。
+  1. **静态反汇编与二进制契约审计**：`mt/verify_all.py` 与 `mt/verify_macos.py` 基于 Capstone 对全部 **206 个** v4.6.2 x64 验证位点（17 个顶层模块 / 26 个优化子模块）、**103 个** v3.14 x64 验证位点（10 个模块）和 **75 个** macOS ARM64 验证位点（6 个模块）做指令级审计——强制 **`0` 地址重叠**、静态 PE `.tls` `< 5 KB`、Windows 导入表严格限定于 `KERNEL32 / USER32 / ADVAPI32` 且完整转发 `17/17` 个 `version.dll` 导出符号。
+  2. **36 套 Windows + 6 套 macOS C++20 自动化单元测试**：通过 CTest 与隔离测试矩阵逐模块覆盖 Win64/ARM64 寄存器保护、`.rdata` 虚表悬垂触发器自愈、内存精确归因诊断、数值溢出边界与随机差分模糊测试。
   3. **1.5 亿+ 次实机运行时影子对拍（`MTS_*_VERIFY=1`）**：在真实游戏进程内同时执行优化快路径与原版函数并逐位比对返回值——在 10 个大型 Mod 同开的 100 年实机演化中累计通过 **`149,704,259` 次检查**，v4.6.2 实机与 6,302 舰大会战通过 **`3,846,550 + 15,011+` 次检查**，v3.14 全部 9 模块通过 **`4,812,611` 次检查**，全程 **`0` 偏差**。
   4. **30 天固定种子 `debug_dumpgamestate` 逐字节 SHA-256 一致性**：两大适配引擎在 `-rng_seed=42` 下的 30 天短窗未压缩全量游戏状态转储均与原版**逐字节 100% 一致**（**v4.6.2**：`9,529,518 字节`，`0` 差异；**v4.6.1**：`9,660,596 字节`，`674,562 / 674,562` 行，`0` 差异；**v3.14.1592653**：`11,859,109 字节`，`random_count` 差值 `0`，SHA-256 完全相同）。*（注：跨多年的超长周期或不同帧率节奏下，群星原版基于真实挂钟时间的 AI 预算计时器在两次连续纯原版运行间本身也会产生自然分叉。）*
 
@@ -263,7 +264,7 @@ ctest --preset windows-release --output-on-failure --no-tests=error
 cmake --install build/cmake/windows-release --prefix build/cmake/windows-release/stage
 ```
 
-安装目录 `build\cmake\windows-release\stage\` 下即生成可直接放入游戏根目录的 `version.dll` 与 `stellaris_mt.ini`（同时生成 `build\cmake\windows-release\tools\rip_profiler.exe` 与 35 套 `tests\test_*.exe`）。
+安装目录 `build\cmake\windows-release\stage\` 下即生成可直接放入游戏根目录的 `version.dll` 与 `stellaris_mt.ini`（同时生成 `build\cmake\windows-release\tools\rip_profiler.exe` 与 36 套 `tests\test_*.exe`）。
 
 ### 方式二：传统一键脚本 `build.bat`
 
@@ -271,9 +272,9 @@ cmake --install build/cmake/windows-release --prefix build/cmake/windows-release
 build.bat
 ```
 
-生成 `build\version.dll` 与 `build\stellaris_mt.ini`、`mt\build\stellaris_mt.dll`、`mt\build\rip_profiler.exe` 以及 `mt\build\test_*.exe`（35 组 C++20 单元测试套件）。
+生成 `build\version.dll` 与 `build\stellaris_mt.ini`、`mt\build\stellaris_mt.dll`、`mt\build\rip_profiler.exe` 以及 `mt\build\test_*.exe`（36 组 C++20 单元测试套件）。
 
-运行全部 35 套带超时保护的 Windows 单元测试矩阵与双版本静态二进制审计：
+运行全部 36 套带超时保护的 Windows 单元测试矩阵与双版本静态二进制审计：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .github\Scripts\run_windows_test_matrix.ps1 -VerifyRootBuildOutput

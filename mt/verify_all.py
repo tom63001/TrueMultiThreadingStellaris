@@ -192,6 +192,7 @@ EXPECTED_MIN_MODULE_SITES_V462: Dict[str, int] = {
     "opt_allocator.cpp": 7,
     "opt_daily.cpp": 10,
     "opt_distmatrix.cpp": 1,
+    "opt_e11_dynflag_shortstr.cpp": 1,
     "opt_micro.cpp": 9,
     "opt_s4_ai.cpp": 14,
     "opt_s4_daily.cpp": 12,
@@ -220,6 +221,7 @@ EXPECTED_MIN_MODULE_SITES_V314: Dict[str, int] = {
     "opt_v314_allocator.cpp": 7,
     "opt_v314_daily.cpp": 19,
     "opt_v314_distmatrix.cpp": 1,
+    "opt_v314_e11_dynflag_shortstr.cpp": 1,
     "opt_v314_fastmath.cpp": 4,
     "opt_v314_micro.cpp": 6,
     "opt_v314_pops_trade.cpp": 8,
@@ -228,8 +230,8 @@ EXPECTED_MIN_MODULE_SITES_V314: Dict[str, int] = {
 }
 
 EXPECTED_MIN_TOTAL_OPT_SITES: Dict[str, int] = {
-    "4.6.2": 205,
-    "3.14": 102,
+    "4.6.2": 206,
+    "3.14": 103,
 }
 
 
@@ -3948,10 +3950,10 @@ def run_hook_signature_negative_selftests(abi_dir: str = str(DEFAULT_ABI_DIR)) -
             )
             errors += 1
 
-        # Positive round-trip export of 205 v4.6.2 sites and 102 v3.14 sites against active `abi_dir`
+        # Positive round-trip export of v4.6.2 and v3.14 sites against active `abi_dir`
         for cli_t, exp_tid, exp_cnt in (
-            ("4.6.2", "win64_v462_9281", 205),
-            ("3.14", "win64_v314_b9c5", 102),
+            ("4.6.2", "win64_v462_9281", EXPECTED_MIN_TOTAL_OPT_SITES["4.6.2"]),
+            ("3.14", "win64_v314_b9c5", EXPECTED_MIN_TOTAL_OPT_SITES["3.14"]),
         ):
             ts_rt, ts_err = verify_abi_target_identity(cli_t, abi_dir=abi_dir, quiet=True)
             if ts_rt is None or ts_err != 0:
