@@ -3330,6 +3330,19 @@ def _layout_contract(root: Path, fact: Dict[str, Any]) -> bool:
     )
 
 
+def _review_draft(cand: Path, facts: Dict[str, List[Dict[str, Any]]]) -> Dict[str, Any]:
+    # Blank evidence cannot authorize any class of addition.
+    return {
+        "inputs": _review_inputs(cand),
+        "facts": facts,
+        "evidence": {
+            "layout": "", "hook": "",
+            "buffer": {f["base_expr"]: "" for f in facts["buffer"]},
+            "pe_sha256": {f["target_id"]: "" for f in facts["hook"]},
+        },
+    }
+
+
 def _review_additions(base: Path, cand: Path, abi: Optional[Dict[str, Any]],
                       facts: Dict[str, List[Dict[str, Any]]]) -> str:
     """Fail closed without changing any diagnostics on missing or stale evidence."""
@@ -3348,11 +3361,8 @@ def _review_additions(base: Path, cand: Path, abi: Optional[Dict[str, Any]],
             if item["status"] != "verified" or item["access"] not in ("read", "write"):
                 return ""
         inputs = _review_inputs(cand)
-        if (facts["layout"] and not facts["hook"] and not facts["buffer"]
-                and all(f["via"] == "sdk_view_call" for f in facts["layout"])):
-            old = _review_inputs(base)
-            if all(old[k] == inputs[k] for k in ("mt/abi", "mt/sdk")):
-                return "unchanged_sdk_view_contract"
+        # sdk_view_call does not establish which header supplied the callee.
+        # Even unchanged ABI data therefore requires a trusted source review.
         path = base / _REVIEW
         if path.read_bytes() != (cand / _REVIEW).read_bytes():
             return ""
@@ -3369,7 +3379,7 @@ def _review_additions(base: Path, cand: Path, abi: Optional[Dict[str, Any]],
         if all(sorted(map(_canonical_json, rows)) == sorted(map(_canonical_json, review["facts"][key]))
                for key, rows in facts.items()):
             return "trusted_review_sha256:" + _sha256_bytes(path.read_bytes())
-    except (FatalInputError, OSError, UnicodeError, KeyError, TypeError, ValueError):
+    except (FatalInputError, OSError, UnicodeError, KeyError, TypeError, ValueError, AttributeError):
         pass
     return ""
 
@@ -3986,7 +3996,7 @@ def run_analysis(args: argparse.Namespace) -> int:
     amb_hist = sum(1 for r in amb_csv if r["delta_status"] == "historical_unchanged")
     amb_new = sum(1 for r in amb_csv if r["delta_status"] == "new_or_changed")
 
-    facts = {}
+    draft = None
     reviewed = []
     review_basis = ""
     # Only pure additions are eligible. Any other finding (including an escape,
@@ -4002,11 +4012,16 @@ def run_analysis(args: argparse.Namespace) -> int:
                 for diag in blocking_diags:
                     diag["blocking"] = False
                 reviewed, blocking_diags = blocking_diags, []
+            elif abi_diff_summary and abi_diff_summary.get("exit_code") == 0:
+                try:
+                    draft = _review_draft(cand_root, facts)
+                except OSError:
+                    pass  # Partial fixture trees cannot produce a complete receipt.
 
     exit_code = 1 if blocking_diags else 0
 
     uses_delta = {
-        "addition_facts": facts,
+        "review_draft": draft,
         "review_basis": review_basis,
         "reviewed_additions": reviewed,
         "schema_version": SCHEMA_VERSION,

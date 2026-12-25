@@ -339,6 +339,33 @@ class SdkUsesTestSuite(unittest.TestCase):
         rc, uses_doc, _, _, stderr = self._run_checker(base_root, cand_root, base_db, cand_db)
         self.assertEqual(rc, 0, f"revert to clean failed: rc={rc}, stderr={stderr}, diags={uses_doc.get('blocking_diagnostics')}")
 
+    def test_review_layout_contract(self) -> None:
+        target = "win64_v462_9281"
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            layouts = root / "mt/abi/win64/v462_9281/layouts"
+            layouts.mkdir(parents=True)
+            record = dict(cpp_name="Thing", consumers=["worker"], status="verified",
+                          evidence=["disassembly"], fields=[dict(name="some_id", offset=8, access="read")])
+            (layouts / "entities.json").write_text(json.dumps(dict(target_id=target, records=[record])))
+            header = root / "mt/sdk/generated" / target / "layouts.g.h"
+            header.parent.mkdir(parents=True)
+            header.write_text("struct ThingLayout {\n"
+                              "static constexpr ::mts::sdk::ByteOffset kSomeIdOffset{8u};\n"
+                              "static constexpr bool kSomeIdCanRead = true;\n};\n")
+            fact = dict(target_id=target, layout_target_id=target, layout_cpp_name="Thing",
+                        layout_struct="ThingLayout", semantic_id="clausewitz.Thing",
+                        member_name="kSomeIdOffset", field_name="someid", via="sdk_view_call",
+                        module="worker", int_value=8)
+            check = check_sdk_uses._layout_contract
+            self.assertTrue(check(root, fact))
+            for change in (dict(module="other"), dict(int_value=16), dict(layout_target_id="other"),
+                           dict(field_name="other"), dict(member_name="kOtherOffset")):
+                self.assertFalse(check(root, dict(fact, **change)))
+            header.write_text(header.read_text().replace("true", "false"))
+            self.assertFalse(check(root, fact))
+            self._record("review_layout_contract", 0, 0, {})
+
     def test_review_requires_exact_base_evidence(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             base, cand = Path(td) / "base", Path(td) / "cand"
@@ -359,6 +386,10 @@ class SdkUsesTestSuite(unittest.TestCase):
             review = check_sdk_uses._REVIEW
             abi = dict(exit_code=0, blocking_diagnostics_count=0)
             check = check_sdk_uses._review_additions
+            draft = check_sdk_uses._review_draft(cand, facts)
+            (base / review).write_text(json.dumps(draft))
+            shutil.copyfile(base / review, cand / review)
+            self.assertFalse(check(base, cand, abi, facts))
             (cand / review).write_text(json.dumps(doc))
             self.assertFalse(check(base, cand, abi, facts))
             shutil.copyfile(cand / review, base / review)
