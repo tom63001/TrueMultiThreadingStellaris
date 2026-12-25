@@ -10,6 +10,7 @@
 #include "opt_s8_daily.h"
 #include "opt_s9_combat.h"
 #include "opt_e11_dynflag_shortstr.h"
+#include "opt_mesh_dyn_cb.h"
 #include "probe.h"
 #include "target_detect.h"
 #include "v314/v314_dispatch.h"
@@ -84,6 +85,7 @@ static mts::OptModuleResult g_res_s7_popmod{};
 static mts::OptModuleResult g_res_s8_daily{};
 static mts::OptModuleResult g_res_s9_combat{};
 static mts::OptModuleResult g_res_e11_dynflag_shortstr{};
+static mts::OptModuleResult g_res_mesh_dyn_cb{};
 
 static void append_module_entry(
     char* buf, size_t buf_cap, size_t* pos,
@@ -175,9 +177,14 @@ static void emit_all_opt_modules_json(char* buf, size_t buf_cap, size_t* pos) {
     append_module_entry(buf, buf_cap, pos, "s9_combat",   nullptr,                          true);
 #endif
 #ifdef MTS_ENABLE_OPT_E11_DYNFLAG_SHORTSTR
-    append_module_entry(buf, buf_cap, pos, "e11_dynflag_shortstr", &mts::e11::append_opt_e11_dynflag_shortstr_json, false);
+    append_module_entry(buf, buf_cap, pos, "e11_dynflag_shortstr", &mts::e11::append_opt_e11_dynflag_shortstr_json, true);
 #else
-    append_module_entry(buf, buf_cap, pos, "e11_dynflag_shortstr", nullptr,                 false);
+    append_module_entry(buf, buf_cap, pos, "e11_dynflag_shortstr", nullptr,                 true);
+#endif
+#ifdef MTS_ENABLE_OPT_MESH_DYN_CB
+    append_module_entry(buf, buf_cap, pos, "mesh_dyn_cb", &mts::mesh_cb::append_opt_mesh_dyn_cb_json, false);
+#else
+    append_module_entry(buf, buf_cap, pos, "mesh_dyn_cb", nullptr,                          false);
 #endif
     mts::mts_json_appendf(buf, buf_cap, pos, "\n  }");
 }
@@ -204,6 +211,7 @@ static bool any_opt_feature_requested() {
            mts::mts_env_bool(L"MTS_OPT_S8_DAILY", false) ||
            mts::mts_env_bool(L"MTS_OPT_S9_COMBAT", false) ||
            mts::mts_env_bool(L"MTS_OPT_DYNFLAG_SHORTSTR", false) ||
+           mts::mts_env_bool(L"MTS_OPT_MESH_DYN_CB", false) ||
            mts::mts_env_bool(L"MTS_OPT_V314_POPS", false) ||
            mts::mts_env_bool(L"MTS_OPT_V314_TRADE", false) ||
            mts::mts_env_bool(L"MTS_MEM_DIAG", false) ||
@@ -462,6 +470,11 @@ static void init_for_stellaris(HMODULE dll_mod) {
     log_opt_result(g_res_e11_dynflag_shortstr);
 #endif
 
+#ifdef MTS_ENABLE_OPT_MESH_DYN_CB
+    g_res_mesh_dyn_cb = mts::mesh_cb::init_opt_mesh_dyn_cb(ctx);
+    log_opt_result(g_res_mesh_dyn_cb);
+#endif
+
     // 3. Install probe timing hooks (after opt modules so double-hook protection is automatic)
     mts::probe_set_opt_modules_json_cb(&emit_all_opt_modules_json);
     if (g_res_allocator.installed) {
@@ -519,6 +532,11 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
                     mts::mem_diag_shutdown();
                     // Flush final probe JSON BEFORE tearing down opt modules so JSON captures final opt stats
                     mts::probe_core_shutdown(terminating);
+#ifdef MTS_ENABLE_OPT_MESH_DYN_CB
+                    if (g_res_mesh_dyn_cb.enabled) {
+                        mts::mesh_cb::shutdown_opt_mesh_dyn_cb(terminating);
+                    }
+#endif
 #ifdef MTS_ENABLE_OPT_E11_DYNFLAG_SHORTSTR
                     if (g_res_e11_dynflag_shortstr.enabled) {
                         mts::e11::shutdown_opt_e11_dynflag_shortstr(terminating);

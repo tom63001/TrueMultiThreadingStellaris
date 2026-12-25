@@ -193,6 +193,7 @@ EXPECTED_MIN_MODULE_SITES_V462: Dict[str, int] = {
     "opt_daily.cpp": 10,
     "opt_distmatrix.cpp": 1,
     "opt_e11_dynflag_shortstr.cpp": 1,
+    "opt_mesh_dyn_cb.cpp": 4,
     "opt_micro.cpp": 9,
     "opt_s4_ai.cpp": 14,
     "opt_s4_daily.cpp": 12,
@@ -230,7 +231,7 @@ EXPECTED_MIN_MODULE_SITES_V314: Dict[str, int] = {
 }
 
 EXPECTED_MIN_TOTAL_OPT_SITES: Dict[str, int] = {
-    "4.6.2": 206,
+    "4.6.2": 210,
     "3.14": 103,
 }
 

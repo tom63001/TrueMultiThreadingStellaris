@@ -13,7 +13,7 @@ Plug-and-play universal single-binary C++20 runtime performance & multi-threadin
 
 > [!IMPORTANT]
 > **Platform & Game-Version Support Matrix (`v1.2.0`)**:
-> - **Windows x64 (`stellaris_mt_universal_win64.zip` -> `version.dll` + `stellaris_mt.ini`)**: Universal single binary supporting **both Stellaris v4.6.2 (`9281`)** (**17 top-level modules** [26 optimization submodules, 206 verified sites]) **and Stellaris v3.14.1592653 (`b9c5`)** (**10 modules**, 103 verified sites).
+> - **Windows x64 (`stellaris_mt_universal_win64.zip` -> `version.dll` + `stellaris_mt.ini`)**: Universal single binary supporting **both Stellaris v4.6.2 (`9281`)** (**18 top-level modules** [27 optimization submodules, 210 verified sites]) **and Stellaris v3.14.1592653 (`b9c5`)** (**10 modules**, 103 verified sites).
 > - **macOS Apple Silicon `arm64` (`stellaris_mt_v462_macos_arm64.zip` -> `libstellaris_mt.dylib`)**: **Exclusively targets Stellaris v4.6.2 (`9281`)** (`LC_UUID = 7187791D-5227-3B7C-A4D1-E39760ED1DA2`, **6 modules**, 75 verified sites). **Stellaris v3.14 and Intel x86_64 Macs are NOT supported on macOS** (unrecognized binaries pass through cleanly with `0` hooks).
 
 > [!NOTE]
@@ -191,7 +191,7 @@ Close Stellaris and delete `version.dll`, `stellaris_mt.ini`, and `stellaris_mt.
 
 ## Architecture Overview
 
-### Stellaris v4.6.2 "Corona Borealis" (`9281`) — 17 Top-Level Modules (26 Optimization Submodules, 206 Verified Sites, Windows x64)
+### Stellaris v4.6.2 "Corona Borealis" (`9281`) — 18 Top-Level Modules (27 Optimization Submodules, 210 Verified Sites, Windows x64)
 
 | Stage | Modules | Key Optimizations |
 |---|---|---|
@@ -202,7 +202,7 @@ Close Stellaris and delete `version.dll`, `stellaris_mt.ini`, and `stellaris_mt.
 | **Stage 6 & 6.5 — 2D GUI & Interactive Smoothness** | `opt_s6_render` | `S6R1v4` Adaptive Per-Parent Giant-Container Mirror (8T parallel visibility pre-scan, 99.6–99.99% hit rate, immune to HUD churn); zero-alloc `CullIcons`; `S6R3` 8T parallel 176k-widget `HandleInput` pre-filter (preserving hover tooltips & focused widgets across paced/mid-tick frames); `S6R6` `O(N)` solar-system-entry icon compaction (`~80 ms -> ~15 µs`) + 67% off-screen viewport gating; `S6R4` cached `GetDoubleClickTime`; `S6R7` smooth camera zoom/pan/system-entry 16 ms frame budget; `S6R5` Smart 30Hz Galaxy FF pacing + zero-syscall minimized skip. |
 | **Stage 7 — Monthly, Interior AI & Pop Modifiers** | `opt_s7_monthly` (+4 submodules), `opt_s7_interior`, `opt_s7_popmod` | Per-call species deduplication, first-match `CPopGroup` lookup, 128-bit ethic interner, defense-army skip + 1024-bit ordinal bitset, 2-stage OCC parallel colony precompute, multi-source CSR border distance table; O(N+E) civilian-ship reachable BFS + tooltip-free AI building prechecks; AVX2 256B `CModifier` clone + fused devirt children release. |
 | **Stage 8 — Lazy Pop Trees & Daily Fast-Gates** | `opt_s8_daily` (+4 submodules) | Demand-driven lazy `CPopGroup` tooltip `m_Children` construction + leaf skips; `CFleet::DailyUpdateSerial` & `CAutoFleetOrder` fast-gates; `CPopGroup::DailyUpdateSerial` & `PrePass2` fast-paths; `CCosmicStormManager` & Visibility Pass 6 acceleration. |
-| **Stage 9 — Massive Fleet Combat & 3D Battle Render** | `opt_s9_combat` (`S9A`–`S9D`) | Phase-4 `SCombatTargetCache` prototype dedup (`93.75%` hit) + `98.78%` avg-range memo + 8T primary target scoring; `<512 KB` L2-resident 64B `ShipTargetHotEntry` table + `99.96%` weapon profile cache; `_mul128` 128-bit fixed-point damage math + single-pass AVX2 8-wide multi-ID modifier lookup; optional same-subtick `MidTickRender` suppression + `O(N)` `CTrailEffect` & `CShieldHitEffect` compaction (**`4.51×` Galaxy View / `2.24×` 3D System View** on 6,302-ship battles). |
+| **Stage 9 — Massive Fleet Combat & 3D Battle Render** | `opt_s9_combat` (`S9A`–`S9D`), `opt_mesh_dyn_cb` | Phase-4 `SCombatTargetCache` prototype dedup (`93.75%` hit) + `98.78%` avg-range memo + 8T primary target scoring; `<512 KB` L2-resident 64B `ShipTargetHotEntry` table + `99.96%` weapon profile cache; `_mul128` 128-bit fixed-point damage math + single-pass AVX2 8-wide multi-ID modifier lookup; optional same-subtick `MidTickRender` suppression + `O(N)` `CTrailEffect` & `CShieldHitEffect` compaction (**`4.51×` Galaxy View / `2.24×` 3D System View** on 6,302-ship battles); pure-COM 32 MiB D3D11.1 `VS/PSSetConstantBuffers1` ring for Mesh `b1` 224B$\rightarrow$256B slices (`MTS_OPT_MESH_DYN_CB`, missing-key default `0`). |
 | **Wave 1.5 — Script Dynamic Flag Short-String Fast Path** | `opt_e11_dynflag_shortstr` | Stack `char[256]` zero-allocation dynamic flag formatting (`ResolveDynamicFlagId_RO` $\le 245\text{B}$ prefix + `uint32_t` target ID + `CFlagDatabase::LookupRO`, zero double evaluation, missing-key default `0`; `MTS_OPT_DYNFLAG_SHORTSTR`). |
 
 ### Stellaris v3.14.1592653 "Circinus" (`b9c5`) — 10 Modules · 103 Verified Sites (`mt/src/v314/`, Windows x64)
@@ -211,7 +211,7 @@ Close Stellaris and delete `version.dll`, `stellaris_mt.ini`, and `stellaris_mt.
 |---|---|
 | `opt_v314_allocator`, `opt_v314_distmatrix`, `opt_v314_scheduler`, `opt_v314_fastmath` | `mimalloc` v2.2.7 static UCRT base hooks; parallel CSR distance matrix with the same strict mode as 4.6.2; lock-free Vyukov MPMC `ShortTask` queue replacing pre-4.0 dual-mutex `CPdxTaskPool` + lock-free `CTask` recycler + 7 TTAS patches + symmetric dual-CCD support; `Sin`/`Cos` LUTs & O(1) counter-PRNG. |
 | `opt_v314_ai`, `opt_v314_daily`, `opt_v314_micro` | L2 Sparse CSR + Bidir/Resumable Dijkstra across all 4 bypass queries (incl. `NoRelayHops`), `/GA` slot-0 PE `.tls` opinion-cache propagation, 990-vtable iterative `CTrigger` AST + UAF sanitizer; `CModifierNode` 40k-mutex-stall elimination (`-26.5×` stalls, `MergeParent` `100%` eliminated), sparse-handle-safe `SectorHopBFS`, parallel `CShip::RecalculateStats`, persistent 8T 5-stage `FleetMove` + `Aura` + `CShipSection`. |
-| `opt_v314_pops_trade`, `opt_v314_render`, `opt_v314_e11_dynflag_shortstr` | **v3.14-Exclusive & Shared Script Fast Path**: pre-4.0 individual `CPop` / `CJobType` slot & job-weight deduplication + AVX2 housing & political power, physical starbase `CTradeRouteManager` bounded BFS (`80%+` zero-range fast skip) & trade pathfinding; Stage 6/6.5 GUI mirror, 8T `HandleInput` hover-safe filter, `O(N)` `GalIcons`, and Smart FF pacing ported to v3.14; zero-allocation stack `char[256]` dynamic flag lookup (`MTS_OPT_DYNFLAG_SHORTSTR`, missing-key default `0`). |
+| `opt_v314_pops_trade`, `opt_v314_render`, `opt_v314_e11_dynflag_shortstr` | **v3.14-Exclusive & Shared Script Fast Path**: pre-4.0 individual `CPop` / `CJobType` slot & job-weight deduplication + AVX2 housing & political power, physical starbase `CTradeRouteManager` bounded BFS (`80%+` zero-range fast skip) & trade pathfinding; Stage 6/6.5 GUI mirror, 8T `HandleInput` hover-safe filter, `O(N)` `GalIcons`, and Smart FF pacing ported to v3.14; zero-allocation stack `char[256]` dynamic flag lookup (`MTS_OPT_DYNFLAG_SHORTSTR`, missing-key default `0`; `MTS_OPT_MESH_DYN_CB` executes 0-hook passthrough on v3.14). |
 
 ---
 
@@ -242,8 +242,8 @@ Close Stellaris and delete `version.dll`, `stellaris_mt.ini`, and `stellaris_mt.
 - **Deterministic Parallel Reduction**: Parallel worker passes read immutable snapshot state, accumulate into thread-local or per-entity slots, and commit stateful mutations (PRNG draws, damage application, fleet sorting, colony modifiers) in canonical deterministic entity-ID order.
 - **Multiplayer coverage**. Previous Windows x64 and macOS arm64 sessions with `-deepsyncscan` recorded zero desyncs. These runs do not establish sync for arbitrary graphs in relaxed mode.
 - **4-Layer Verification Gate**:
-  1. **Static Disassembly & Binary Contract Audit**: `mt/verify_all.py` and `mt/verify_macos.py` audit all **206** v4.6.2 x64 verified sites (17 top-level modules / 26 optimization submodules), **103** v3.14 x64 verified sites (10 modules), and **75** macOS ARM64 verified sites (6 modules) via Capstone disassembly — enforcing **`0` RVA/byte overlaps**, `<5 KB` static PE `.tls`, strict OS import allowlists (`KERNEL32 / USER32 / ADVAPI32` on Windows), and `17/17` `version.dll` proxy exports.
-  2. **36 Windows + 6 macOS Automated C++20 Test Suites**: Every module is covered by dedicated CTest / isolated matrix suites validating Win64/ARM64 register preservation, `.rdata` vtable UAF trigger sanitizers, memory attribution diagnostics, boundary overflows, and randomized differential fuzzing.
+  1. **Static Disassembly & Binary Contract Audit**: `mt/verify_all.py` and `mt/verify_macos.py` audit all **210** v4.6.2 x64 verified sites (18 top-level modules / 27 optimization submodules), **103** v3.14 x64 verified sites (10 modules), and **75** macOS ARM64 verified sites (6 modules) via Capstone disassembly — enforcing **`0` RVA/byte overlaps**, `<5 KB` static PE `.tls`, strict OS import allowlists (`KERNEL32 / USER32 / ADVAPI32` on Windows), and `17/17` `version.dll` proxy exports.
+  2. **37 Windows + 6 macOS Automated C++20 Test Suites**: Every module is covered by dedicated CTest / isolated matrix suites validating Win64/ARM64 register preservation, `.rdata` vtable UAF trigger sanitizers, memory attribution diagnostics, boundary overflows, and randomized differential fuzzing.
   3. **150M+ Live Runtime Shadow Checks (`MTS_*_VERIFY=1`)**: Runs the optimized path and the original vanilla function side-by-side inside live `stellaris.exe` sessions and asserts bit-identical outputs — **`149,704,259` checks** across a 100-year 10-mod v4.6 playthrough, **`3,846,550` checks** on v4.6.2 + **`15,011+` combat shadow checks** on 6,302-ship battles, and **`4,812,611` checks** across all 9 v3.14 modules, all with **`0` mismatches**.
   4. **Byte-for-Byte `debug_dumpgamestate` SHA-256 Parity**: 30-day fixed-seed (`-rng_seed=42`) live runs match Vanilla's uncompressed gamestate **byte-for-byte** across **both** supported engines (**v4.6.2**: `9,529,518 bytes`, `0` diffs; **v4.6.1**: `9,660,596 bytes`, `674,562 / 674,562` lines, `0` diffs; **v3.14.1592653**: `11,859,109 bytes`, `random_count` delta `0`, identical SHA-256). *(Over multi-year runs or different frame-rate cadences, Stellaris's stock wall-clock AI budget timer naturally diverges even between two consecutive Vanilla runs.)*
 
@@ -264,7 +264,7 @@ ctest --preset windows-release --output-on-failure --no-tests=error
 cmake --install build/cmake/windows-release --prefix build/cmake/windows-release/stage
 ```
 
-Staged install outputs in `build\cmake\windows-release\stage\`: `version.dll` + `stellaris_mt.ini` (ready to copy next to `stellaris.exe`), plus `build\cmake\windows-release\tools\rip_profiler.exe` and `build\cmake\windows-release\tests\test_*.exe` (36 suites).
+Staged install outputs in `build\cmake\windows-release\stage\`: `version.dll` + `stellaris_mt.ini` (ready to copy next to `stellaris.exe`), plus `build\cmake\windows-release\tools\rip_profiler.exe` and `build\cmake\windows-release\tests\test_*.exe` (37 suites).
 
 ### Option B: Classic One-Click `build.bat`
 
@@ -272,9 +272,9 @@ Staged install outputs in `build\cmake\windows-release\stage\`: `version.dll` + 
 build.bat
 ```
 
-Outputs `build\version.dll` & `build\stellaris_mt.ini`, `mt\build\stellaris_mt.dll`, `mt\build\rip_profiler.exe`, and `mt\build\test_*.exe` (36 C++20 unit test suites).
+Outputs `build\version.dll` & `build\stellaris_mt.ini`, `mt\build\stellaris_mt.dll`, `mt\build\rip_profiler.exe`, and `mt\build\test_*.exe` (37 C++20 unit test suites).
 
-To run the full 36-suite timeout-enforced matrix & dual-target static binary verification:
+To run the full 37-suite timeout-enforced matrix & dual-target static binary verification:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .github\Scripts\run_windows_test_matrix.ps1 -VerifyRootBuildOutput

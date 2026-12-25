@@ -111,6 +111,7 @@ if(WIN32)
     mts_map_win_suite(test_s9d_sys3d_render  OBJS mts_obj_config mts_obj_hook mts_obj_opt_s9d_sys3d_render)
     mts_map_win_suite(test_s9_umbrella       OBJS mts_obj_config mts_obj_hook mts_obj_opt_s9_combat)
     mts_map_win_suite(test_e11_short_string  OBJS mts_obj_config mts_obj_hook mts_obj_opt_e11_dynflag_shortstr mts_obj_opt_v314_e11_dynflag_shortstr LIBS kernel32 user32 advapi32)
+    mts_map_win_suite(test_mesh_dyn_cb       OBJS mts_obj_hook mts_obj_opt_mesh_dyn_cb)
 
     # Stellaris v3.14.1592653 "Circinus" (b9c5) Optimization Suites (6)
     mts_map_win_suite(test_v314_alloc_math   OBJS mts_obj_hook mts_obj_opt_v314_allocator mts_obj_opt_v314_fastmath mts_mimalloc LIBS kernel32 user32 advapi32 bcrypt)

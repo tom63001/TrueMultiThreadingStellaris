@@ -163,6 +163,86 @@ static_assert((CPdxStringLayout::kBxPtrOffset.bytes() + CPdxStringLayout::kBxPtr
 static_assert((CPdxStringLayout::kBxPtrOffset.bytes() + CPdxStringLayout::kBxPtrSize <= CPdxStringLayout::kCapacityOffset.bytes()) || (CPdxStringLayout::kCapacityOffset.bytes() + CPdxStringLayout::kCapacitySize <= CPdxStringLayout::kBxPtrOffset.bytes()), "CPdxStringLayout.bx_ptr overlaps CPdxStringLayout.capacity");
 static_assert((CPdxStringLayout::kSizeOffset.bytes() + CPdxStringLayout::kSizeSize <= CPdxStringLayout::kCapacityOffset.bytes()) || (CPdxStringLayout::kCapacityOffset.bytes() + CPdxStringLayout::kCapacitySize <= CPdxStringLayout::kSizeOffset.bytes()), "CPdxStringLayout.size overlaps CPdxStringLayout.capacity");
 
+struct SGfxConstantBufferLayout {
+    static constexpr std::size_t kMinReadableSize   = 104u;
+    static constexpr std::size_t kKnownExactSize    = 104u;
+    static constexpr bool        kHasKnownExactSize = true;
+    static constexpr std::size_t kAlignment         = 8u;
+
+    static constexpr ::mts::sdk::ByteOffset kCurrentBufOffset{72u};
+    using CurrentBufValueType = std::uintptr_t;
+    static constexpr std::size_t kCurrentBufSize = 8u;
+    static constexpr bool kCurrentBufCanRead  = true;
+    static constexpr bool kCurrentBufCanWrite = false;
+
+    static constexpr ::mts::sdk::ByteOffset kNumFloatsOffset{80u};
+    using NumFloatsValueType = std::int32_t;
+    static constexpr std::size_t kNumFloatsSize = 4u;
+    static constexpr bool kNumFloatsCanRead  = true;
+    static constexpr bool kNumFloatsCanWrite = false;
+};
+
+static_assert(SGfxConstantBufferLayout::kMinReadableSize > 0u, "SGfxConstantBufferLayout min_readable_size must be positive");
+static_assert((SGfxConstantBufferLayout::kAlignment != 0u) && ((SGfxConstantBufferLayout::kAlignment & (SGfxConstantBufferLayout::kAlignment - 1u)) == 0u), "SGfxConstantBufferLayout alignment must be power of two");
+static_assert(SGfxConstantBufferLayout::kMinReadableSize <= SGfxConstantBufferLayout::kKnownExactSize, "SGfxConstantBufferLayout min_readable_size exceeds known_exact_size");
+static_assert(sizeof(SGfxConstantBufferLayout::CurrentBufValueType) == SGfxConstantBufferLayout::kCurrentBufSize, "SGfxConstantBufferLayout.current_buf width mismatch");
+static_assert((SGfxConstantBufferLayout::kCurrentBufSize <= SGfxConstantBufferLayout::kMinReadableSize) && (SGfxConstantBufferLayout::kCurrentBufOffset.bytes() <= SGfxConstantBufferLayout::kMinReadableSize - SGfxConstantBufferLayout::kCurrentBufSize), "SGfxConstantBufferLayout.current_buf exceeds min_readable_size");
+static_assert((SGfxConstantBufferLayout::kCurrentBufOffset.bytes() % SGfxConstantBufferLayout::kCurrentBufSize) == 0u, "SGfxConstantBufferLayout.current_buf natural alignment violation");
+static_assert(sizeof(SGfxConstantBufferLayout::NumFloatsValueType) == SGfxConstantBufferLayout::kNumFloatsSize, "SGfxConstantBufferLayout.num_floats width mismatch");
+static_assert((SGfxConstantBufferLayout::kNumFloatsSize <= SGfxConstantBufferLayout::kMinReadableSize) && (SGfxConstantBufferLayout::kNumFloatsOffset.bytes() <= SGfxConstantBufferLayout::kMinReadableSize - SGfxConstantBufferLayout::kNumFloatsSize), "SGfxConstantBufferLayout.num_floats exceeds min_readable_size");
+static_assert((SGfxConstantBufferLayout::kNumFloatsOffset.bytes() % SGfxConstantBufferLayout::kNumFloatsSize) == 0u, "SGfxConstantBufferLayout.num_floats natural alignment violation");
+static_assert((SGfxConstantBufferLayout::kCurrentBufOffset.bytes() + SGfxConstantBufferLayout::kCurrentBufSize <= SGfxConstantBufferLayout::kNumFloatsOffset.bytes()) || (SGfxConstantBufferLayout::kNumFloatsOffset.bytes() + SGfxConstantBufferLayout::kNumFloatsSize <= SGfxConstantBufferLayout::kCurrentBufOffset.bytes()), "SGfxConstantBufferLayout.current_buf overlaps SGfxConstantBufferLayout.num_floats");
+
+struct SGfxContextLayout {
+    static constexpr std::size_t kMinReadableSize   = 680u;
+    static constexpr std::size_t kKnownExactSize    = 688u;
+    static constexpr bool        kHasKnownExactSize = true;
+    static constexpr std::size_t kAlignment         = 8u;
+
+    static constexpr ::mts::sdk::ByteOffset kD3dDeviceContextOffset{672u};
+    using D3dDeviceContextValueType = std::uintptr_t;
+    static constexpr std::size_t kD3dDeviceContextSize = 8u;
+    static constexpr bool kD3dDeviceContextCanRead  = true;
+    static constexpr bool kD3dDeviceContextCanWrite = false;
+};
+
+static_assert(SGfxContextLayout::kMinReadableSize > 0u, "SGfxContextLayout min_readable_size must be positive");
+static_assert((SGfxContextLayout::kAlignment != 0u) && ((SGfxContextLayout::kAlignment & (SGfxContextLayout::kAlignment - 1u)) == 0u), "SGfxContextLayout alignment must be power of two");
+static_assert(SGfxContextLayout::kMinReadableSize <= SGfxContextLayout::kKnownExactSize, "SGfxContextLayout min_readable_size exceeds known_exact_size");
+static_assert(sizeof(SGfxContextLayout::D3dDeviceContextValueType) == SGfxContextLayout::kD3dDeviceContextSize, "SGfxContextLayout.d3d_device_context width mismatch");
+static_assert((SGfxContextLayout::kD3dDeviceContextSize <= SGfxContextLayout::kMinReadableSize) && (SGfxContextLayout::kD3dDeviceContextOffset.bytes() <= SGfxContextLayout::kMinReadableSize - SGfxContextLayout::kD3dDeviceContextSize), "SGfxContextLayout.d3d_device_context exceeds min_readable_size");
+static_assert((SGfxContextLayout::kD3dDeviceContextOffset.bytes() % SGfxContextLayout::kD3dDeviceContextSize) == 0u, "SGfxContextLayout.d3d_device_context natural alignment violation");
+
+struct SGfxMasterDeviceLayout {
+    static constexpr std::size_t kMinReadableSize   = 120u;
+    static constexpr std::size_t kKnownExactSize    = 256u;
+    static constexpr bool        kHasKnownExactSize = true;
+    static constexpr std::size_t kAlignment         = 8u;
+
+    static constexpr ::mts::sdk::ByteOffset kImmD3dContextOffset{0u};
+    using ImmD3dContextValueType = std::uintptr_t;
+    static constexpr std::size_t kImmD3dContextSize = 8u;
+    static constexpr bool kImmD3dContextCanRead  = true;
+    static constexpr bool kImmD3dContextCanWrite = false;
+
+    static constexpr ::mts::sdk::ByteOffset kD3dDeviceOffset{112u};
+    using D3dDeviceValueType = std::uintptr_t;
+    static constexpr std::size_t kD3dDeviceSize = 8u;
+    static constexpr bool kD3dDeviceCanRead  = true;
+    static constexpr bool kD3dDeviceCanWrite = false;
+};
+
+static_assert(SGfxMasterDeviceLayout::kMinReadableSize > 0u, "SGfxMasterDeviceLayout min_readable_size must be positive");
+static_assert((SGfxMasterDeviceLayout::kAlignment != 0u) && ((SGfxMasterDeviceLayout::kAlignment & (SGfxMasterDeviceLayout::kAlignment - 1u)) == 0u), "SGfxMasterDeviceLayout alignment must be power of two");
+static_assert(SGfxMasterDeviceLayout::kMinReadableSize <= SGfxMasterDeviceLayout::kKnownExactSize, "SGfxMasterDeviceLayout min_readable_size exceeds known_exact_size");
+static_assert(sizeof(SGfxMasterDeviceLayout::ImmD3dContextValueType) == SGfxMasterDeviceLayout::kImmD3dContextSize, "SGfxMasterDeviceLayout.imm_d3d_context width mismatch");
+static_assert((SGfxMasterDeviceLayout::kImmD3dContextSize <= SGfxMasterDeviceLayout::kMinReadableSize) && (SGfxMasterDeviceLayout::kImmD3dContextOffset.bytes() <= SGfxMasterDeviceLayout::kMinReadableSize - SGfxMasterDeviceLayout::kImmD3dContextSize), "SGfxMasterDeviceLayout.imm_d3d_context exceeds min_readable_size");
+static_assert((SGfxMasterDeviceLayout::kImmD3dContextOffset.bytes() % SGfxMasterDeviceLayout::kImmD3dContextSize) == 0u, "SGfxMasterDeviceLayout.imm_d3d_context natural alignment violation");
+static_assert(sizeof(SGfxMasterDeviceLayout::D3dDeviceValueType) == SGfxMasterDeviceLayout::kD3dDeviceSize, "SGfxMasterDeviceLayout.d3d_device width mismatch");
+static_assert((SGfxMasterDeviceLayout::kD3dDeviceSize <= SGfxMasterDeviceLayout::kMinReadableSize) && (SGfxMasterDeviceLayout::kD3dDeviceOffset.bytes() <= SGfxMasterDeviceLayout::kMinReadableSize - SGfxMasterDeviceLayout::kD3dDeviceSize), "SGfxMasterDeviceLayout.d3d_device exceeds min_readable_size");
+static_assert((SGfxMasterDeviceLayout::kD3dDeviceOffset.bytes() % SGfxMasterDeviceLayout::kD3dDeviceSize) == 0u, "SGfxMasterDeviceLayout.d3d_device natural alignment violation");
+static_assert((SGfxMasterDeviceLayout::kImmD3dContextOffset.bytes() + SGfxMasterDeviceLayout::kImmD3dContextSize <= SGfxMasterDeviceLayout::kD3dDeviceOffset.bytes()) || (SGfxMasterDeviceLayout::kD3dDeviceOffset.bytes() + SGfxMasterDeviceLayout::kD3dDeviceSize <= SGfxMasterDeviceLayout::kImmD3dContextOffset.bytes()), "SGfxMasterDeviceLayout.imm_d3d_context overlaps SGfxMasterDeviceLayout.d3d_device");
+
 struct CArmyLayout {
     static constexpr std::size_t kMinReadableSize   = 20u;
     static constexpr bool        kHasKnownExactSize = false;
@@ -401,6 +481,24 @@ static_assert((CGalacticObjectLayout::kAlignment != 0u) && ((CGalacticObjectLayo
 static_assert(sizeof(CGalacticObjectLayout::HandleValueType) == CGalacticObjectLayout::kHandleSize, "CGalacticObjectLayout.handle width mismatch");
 static_assert((CGalacticObjectLayout::kHandleSize <= CGalacticObjectLayout::kMinReadableSize) && (CGalacticObjectLayout::kHandleOffset.bytes() <= CGalacticObjectLayout::kMinReadableSize - CGalacticObjectLayout::kHandleSize), "CGalacticObjectLayout.handle exceeds min_readable_size");
 static_assert((CGalacticObjectLayout::kHandleOffset.bytes() % CGalacticObjectLayout::kHandleSize) == 0u, "CGalacticObjectLayout.handle natural alignment violation");
+
+struct CInGameIdlerLayout {
+    static constexpr std::size_t kMinReadableSize   = 1168u;
+    static constexpr bool        kHasKnownExactSize = false;
+    static constexpr std::size_t kAlignment         = 8u;
+
+    static constexpr ::mts::sdk::ByteOffset kViewedSystemHandleOffset{1164u};
+    using ViewedSystemHandleValueType = std::int32_t;
+    static constexpr std::size_t kViewedSystemHandleSize = 4u;
+    static constexpr bool kViewedSystemHandleCanRead  = true;
+    static constexpr bool kViewedSystemHandleCanWrite = false;
+};
+
+static_assert(CInGameIdlerLayout::kMinReadableSize > 0u, "CInGameIdlerLayout min_readable_size must be positive");
+static_assert((CInGameIdlerLayout::kAlignment != 0u) && ((CInGameIdlerLayout::kAlignment & (CInGameIdlerLayout::kAlignment - 1u)) == 0u), "CInGameIdlerLayout alignment must be power of two");
+static_assert(sizeof(CInGameIdlerLayout::ViewedSystemHandleValueType) == CInGameIdlerLayout::kViewedSystemHandleSize, "CInGameIdlerLayout.viewed_system_handle width mismatch");
+static_assert((CInGameIdlerLayout::kViewedSystemHandleSize <= CInGameIdlerLayout::kMinReadableSize) && (CInGameIdlerLayout::kViewedSystemHandleOffset.bytes() <= CInGameIdlerLayout::kMinReadableSize - CInGameIdlerLayout::kViewedSystemHandleSize), "CInGameIdlerLayout.viewed_system_handle exceeds min_readable_size");
+static_assert((CInGameIdlerLayout::kViewedSystemHandleOffset.bytes() % CInGameIdlerLayout::kViewedSystemHandleSize) == 0u, "CInGameIdlerLayout.viewed_system_handle natural alignment violation");
 
 struct CMegastructureLayout {
     static constexpr std::size_t kMinReadableSize   = 12u;

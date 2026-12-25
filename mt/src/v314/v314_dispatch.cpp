@@ -78,6 +78,16 @@ static void append_module_entry(
     }
 }
 
+static void append_v314_mesh_dyn_cb_passthrough_json(char* buf, size_t buf_cap, size_t* pos) {
+    const bool req = mts::mts_env_bool(L"MTS_OPT_MESH_DYN_CB", false);
+    mts::mts_json_appendf(
+        buf, buf_cap, pos,
+        "{\"enabled\": false, \"installed\": false, \"target_version\": 314, "
+        "\"hooks_ok\": 0, \"hooks_failed\": 0, \"requested_env\": %s, "
+        "\"reason\": \"v462_only_zero_hook_passthrough\"}",
+        req ? "true" : "false");
+}
+
 static void emit_v314_opt_modules_json(char* buf, size_t buf_cap, size_t* pos) {
     mts::mts_json_appendf(buf, buf_cap, pos, "{");
 #ifdef MTS_ENABLE_V314_DISTMATRIX
@@ -126,10 +136,11 @@ static void emit_v314_opt_modules_json(char* buf, size_t buf_cap, size_t* pos) {
     append_module_entry(buf, buf_cap, pos, "s6_render",  nullptr,                                true);
 #endif
 #ifdef MTS_ENABLE_V314_E11_DYNFLAG_SHORTSTR
-    append_module_entry(buf, buf_cap, pos, "e11_dynflag_shortstr", &mts::v314::append_opt_v314_e11_dynflag_shortstr_json, false);
+    append_module_entry(buf, buf_cap, pos, "e11_dynflag_shortstr", &mts::v314::append_opt_v314_e11_dynflag_shortstr_json, true);
 #else
-    append_module_entry(buf, buf_cap, pos, "e11_dynflag_shortstr", nullptr,                      false);
+    append_module_entry(buf, buf_cap, pos, "e11_dynflag_shortstr", nullptr,                      true);
 #endif
+    append_module_entry(buf, buf_cap, pos, "mesh_dyn_cb", &append_v314_mesh_dyn_cb_passthrough_json, false);
     mts::mts_json_appendf(buf, buf_cap, pos, "\n  }");
 }
 
@@ -195,6 +206,10 @@ void init_all(const MtContext& ctx, const ProbeConfig& cfg) {
 #ifdef MTS_ENABLE_V314_E11_DYNFLAG_SHORTSTR
     log_opt_result_v314(mts::v314::init_opt_v314_e11_dynflag_shortstr(ctx));
 #endif
+    if (mts::mts_env_bool(L"MTS_OPT_MESH_DYN_CB", false)) {
+        mts::probe_logf("OPT MODULE %-12s enabled=0 installed=0 hooks_ok=0 hooks_failed=0 | passthrough (v4.6.2-only; 0 mesh hooks installed on v3.14)",
+                        "mesh_dyn_cb");
+    }
 
     // 2. Install v3.14 probe timing hooks (after opt modules so double-hook protection is automatic)
     mts::probe_set_opt_modules_json_cb(&emit_v314_opt_modules_json);

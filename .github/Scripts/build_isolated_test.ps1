@@ -333,6 +333,14 @@ $suiteTable = @{
         Defines  = @()
         Libs     = @("kernel32.lib", "user32.lib", "advapi32.lib")
     }
+    "test_mesh_dyn_cb" = @{
+        TestSrc  = "test\test_mesh_dyn_cb.cpp"
+        Asm      = $false
+        Mimalloc = $false
+        Sources  = @("src\hook.cpp", "src\opt_mesh_dyn_cb.cpp")
+        Defines  = @()
+        Libs     = @("kernel32.lib", "user32.lib")
+    }
     "test_v314_alloc_math" = @{
         TestSrc  = "test\test_v314_alloc_math.cpp"
         Asm      = $false

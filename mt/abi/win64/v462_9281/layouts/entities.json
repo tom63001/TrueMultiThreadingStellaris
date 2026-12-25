@@ -2070,6 +2070,208 @@
         "opt_e11_dynflag_shortstr"
       ],
       "candidate_consumers": []
+    },
+    {
+      "semantic_id": "clausewitz.SGfxConstantBuffer",
+      "cpp_name": "SGfxConstantBuffer",
+      "status": "verified",
+      "min_readable_size": 104,
+      "known_exact_size": 104,
+      "alignment": 8,
+      "fields": [
+        {
+          "name": "current_buf",
+          "semantic_id": "clausewitz.SGfxConstantBuffer.current_buf",
+          "offset": 72,
+          "type": "pointer64",
+          "access": "read"
+        },
+        {
+          "name": "num_floats",
+          "semantic_id": "clausewitz.SGfxConstantBuffer.num_floats",
+          "offset": 80,
+          "type": "int32",
+          "access": "read"
+        }
+      ],
+      "provenance": {
+        "method": "static_disassembly_and_unit_parity",
+        "verified_against_target": "win64_v462_9281",
+        "summary": "Verified 104-byte (0x68) Clausewitz SGfxConstantBuffer in Stellaris v4.6.2 (9281) GfxCreateConstantBuffer caller (0x01c3888b mov edx,0x68), GfxUpdateConstantBuffer (0x01eb7e70), and GfxSetConstantBufferD3D11 (0x01eb7fe0): active ID3D11Buffer* current_buf at +0x48 (72) and int32 num_floats at +0x50 (80)."
+      },
+      "evidence": [
+        {
+          "rva": "0x01eb7ea8",
+          "symbol": "GfxUpdateConstantBuffer & GfxSetConstantBufferD3D11",
+          "detail": "0x01eb7ea8 cmp r9d,-1; jne +4; mov r9d,dword ptr [rdx+0x50] (int32 num_floats); 0x01eb7f45 mov [rdi+0x48],rdx (pointer64 current_buf); 0x01eb7ffc lea rdi,[rdx+0x48] (passed to VS/PSSetConstantBuffers); 0x01c3888b mov edx,0x68 (exact sizeof 104 B)"
+        }
+      ],
+      "consumers": [
+        "opt_mesh_dyn_cb"
+      ],
+      "candidate_consumers": [],
+      "consumer_contracts": {
+        "opt_mesh_dyn_cb": {
+          "required_fields": [
+            "current_buf",
+            "num_floats"
+          ],
+          "functions": {
+            "read_cb_current_buf": [
+              "current_buf"
+            ],
+            "read_cb_num_floats": [
+              "num_floats"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "semantic_id": "clausewitz.SGfxContext",
+      "cpp_name": "SGfxContext",
+      "status": "verified",
+      "min_readable_size": 680,
+      "known_exact_size": 688,
+      "alignment": 8,
+      "fields": [
+        {
+          "name": "d3d_device_context",
+          "semantic_id": "clausewitz.SGfxContext.d3d_device_context",
+          "offset": 672,
+          "type": "pointer64",
+          "access": "read"
+        }
+      ],
+      "provenance": {
+        "method": "static_disassembly_and_unit_parity",
+        "verified_against_target": "win64_v462_9281",
+        "summary": "Verified 688-byte (0x2b0) Clausewitz SGfxContext in Stellaris v4.6.2 (9281) GfxEnsureContextReady (0x01eb3180) and GfxMasterDevice context array teardown/present (0x01eb4fa7, 0x01eb555a): underlying ID3D11DeviceContext* pointer64 at +0x2a0 (672) and exact stride 0x2b0 (688)."
+      },
+      "evidence": [
+        {
+          "rva": "0x01eb3265",
+          "symbol": "GfxEnsureContextReady & SGfxMasterDevice context teardown",
+          "detail": "0x01eb3265 mov rax,qword ptr [rdi+0x2a0] and 0x01eb3272 mov rax,qword ptr [rcx+0x2a0] (ID3D11DeviceContext*); 0x01eb4fa7 mov rcx,[rax+rsi+0x2a0]; 0x01eb4fec add rsi,0x2b0 and 0x01eb555a mov r14d,0x2b0 (exact 688 B stride)"
+        }
+      ],
+      "consumers": [
+        "opt_mesh_dyn_cb"
+      ],
+      "candidate_consumers": [],
+      "consumer_contracts": {
+        "opt_mesh_dyn_cb": {
+          "required_fields": [
+            "d3d_device_context"
+          ],
+          "functions": {
+            "read_sgfx_d3d_context": [
+              "d3d_device_context"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "semantic_id": "clausewitz.SGfxMasterDevice",
+      "cpp_name": "SGfxMasterDevice",
+      "status": "verified",
+      "min_readable_size": 120,
+      "known_exact_size": 256,
+      "alignment": 8,
+      "fields": [
+        {
+          "name": "imm_d3d_context",
+          "semantic_id": "clausewitz.SGfxMasterDevice.imm_d3d_context",
+          "offset": 0,
+          "type": "pointer64",
+          "access": "read"
+        },
+        {
+          "name": "d3d_device",
+          "semantic_id": "clausewitz.SGfxMasterDevice.d3d_device",
+          "offset": 112,
+          "type": "pointer64",
+          "access": "read"
+        }
+      ],
+      "provenance": {
+        "method": "static_disassembly_and_unit_parity",
+        "verified_against_target": "win64_v462_9281",
+        "summary": "Verified 256-byte (0x100) Clausewitz SGfxMasterDevice (global [0x034712f0]) in Stellaris v4.6.2 (9281) buffer creation (0x01eb7cdc) and scalar deleting destructor (0x01eb4f40..0x01eb5003): primary immediate ID3D11DeviceContext* at +0x00 (0), ID3D11Device* at +0x70 (112), and exact sizeof 0x100 (256 B)."
+      },
+      "evidence": [
+        {
+          "rva": "0x01eb7cdc",
+          "symbol": "GfxCreateD3D11Buffer & SGfxMasterDevice scalar deleting destructor",
+          "detail": "0x01eb7cdc mov rax,[0x034712f0]; mov rcx,[rax+0x70] (+0x70 ID3D11Device*); call [vtable+0x18] (CreateBuffer); 0x01eb4f49 mov rcx,[rbx] (+0x00 immediate ID3D11DeviceContext* Release); 0x01eb5003 mov edx,0x100 (exact 256 B sizeof)"
+        }
+      ],
+      "consumers": [
+        "opt_mesh_dyn_cb"
+      ],
+      "candidate_consumers": [],
+      "consumer_contracts": {
+        "opt_mesh_dyn_cb": {
+          "required_fields": [
+            "imm_d3d_context",
+            "d3d_device"
+          ],
+          "functions": {
+            "read_live_v462_pointers": [
+              "imm_d3d_context",
+              "d3d_device"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "semantic_id": "stellaris.CInGameIdler",
+      "cpp_name": "CInGameIdler",
+      "status": "verified",
+      "min_readable_size": 1168,
+      "alignment": 8,
+      "fields": [
+        {
+          "name": "viewed_system_handle",
+          "semantic_id": "stellaris.CInGameIdler.viewed_system_handle",
+          "offset": 1164,
+          "type": "int32",
+          "access": "read"
+        }
+      ],
+      "provenance": {
+        "method": "static_disassembly_and_unit_parity",
+        "verified_against_target": "win64_v462_9281",
+        "summary": "Verified active viewed solar-system pool handle at CInGameIdler+0x48c (1164) in Stellaris v4.6.2 (9281) against global kInGameIdlerPtr (0x0335a3d8) and kGalObjPoolPtr (0x0335a398): -1 in Galaxy View, non-negative CGalacticObject pool handle in Solar-System 3D View."
+      },
+      "evidence": [
+        {
+          "rva": "0x002e3e9e",
+          "symbol": "CInGameIdler viewed CGalacticObject lookup",
+          "detail": "0x002e3e9e mov rdx,[0x0335a398] (kGalObjPoolPtr); 0x002e3ea5 mov r8d,dword ptr [rbx+0x48c] (int32 viewed_system_handle); 0x002e3eac mov eax,r8d; and eax,0xffffff; cmp eax,[rdx+0x20]"
+        }
+      ],
+      "consumers": [
+        "opt_mesh_dyn_cb"
+      ],
+      "candidate_consumers": [
+        "opt_s6_render",
+        "opt_s9d_sys3d_render"
+      ],
+      "consumer_contracts": {
+        "opt_mesh_dyn_cb": {
+          "required_fields": [
+            "viewed_system_handle"
+          ],
+          "functions": {
+            "read_live_v462_pointers": [
+              "viewed_system_handle"
+            ]
+          }
+        }
+      }
     }
   ]
 }

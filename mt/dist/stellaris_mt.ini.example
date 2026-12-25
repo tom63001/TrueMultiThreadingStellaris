@@ -75,6 +75,7 @@ MTS_OPT_S8_DAILY    = 1    # Stage 8 DailyUpdate Overhaul: demand-driven lazy CP
 [simulation_stage9]
 MTS_OPT_S9_COMBAT        = 1  # Stage 9 Massive Fleet Combat & 3D Battle Overhaul: Phase-4 target-cache dedup + parallel primary scoring, L2-resident 64B weapon target hot-table, _mul128 fixed-point damage & AVX2 modifier kernels, O(N) trail/shield-hit compaction
 MTS_OPT_DYNFLAG_SHORTSTR = 1  # Zero-allocation stack char[256] dynamic flag formatting fast path (active on both v4.6.2 and v3.14; missing-key default = 0)
+MTS_OPT_MESH_DYN_CB      = 1  # Pure COM 32 MiB D3D11.1 dynamic ring buffer for Mesh b1 224B->256B constant slices (v4.6.2 only; 0-hook passthrough on v3.14; missing-key default = 0)
 
 [v314_circinus]
 # Automatically active ONLY on Stellaris v3.14.1592653 (b9c5); safely ignored on v4.6.2 (9281):
@@ -276,3 +277,6 @@ MTS_MT_LOG         = stellaris_mt.log
 # MTS_OPT_S9D_SYS3D_RENDER     = 1
 # MTS_OPT_S9D_SUBTICK_DEDUP    = 0  # Set to 1 to suppress repeat 3D renders within a sub-tick. May increase stutter during monthly updates.
 # MTS_OPT_DYNFLAG_SHORTSTR_VERIFY = 0 # Single-evaluation post-resolve format + LookupRO parity check (0 double eval)
+# MTS_MESH_DYN_CB_RING_MB         = 32 # v4.6.2 Mesh b1 dynamic CB ring capacity in MiB (1..128)
+# MTS_MESH_DYN_CB_MAX_DISCARDS    = 8  # Max segmented ring DISCARDs per frame before emergency DEFAULT CB fallback
+# MTS_MESH_DYN_CB_VERIFY          = 0  # Pre-draw VS/PSGetConstantBuffers1 + CPU shadow + GPU STAGING readback verifier
