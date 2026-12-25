@@ -1334,7 +1334,28 @@
       "consumers": [
         "opt_e11_dynflag_shortstr"
       ],
-      "candidate_consumers": []
+      "candidate_consumers": [],
+      "consumer_contracts": {
+        "opt_e11_dynflag_shortstr": {
+          "required_fields": [
+            "alloc_mode",
+            "bx_ptr",
+            "size",
+            "capacity"
+          ],
+          "functions": {
+            "inspect_v462_prefix": [
+              "alloc_mode",
+              "size",
+              "capacity",
+              "bx_ptr"
+            ],
+            "extract_v462_cstr": [
+              "bx_ptr"
+            ]
+          }
+        }
+      }
     }
   ]
 }

@@ -362,7 +362,23 @@
       "consumers": [
         "opt_v314_e11_dynflag_shortstr"
       ],
-      "candidate_consumers": []
+      "candidate_consumers": [],
+      "consumer_contracts": {
+        "opt_v314_e11_dynflag_shortstr": {
+          "required_fields": [
+            "type_mask",
+            "target_id"
+          ],
+          "functions": {
+            "emit_v314_missing_flag_error": [
+              "type_mask"
+            ],
+            "hk_resolve_dynflag_v314": [
+              "target_id"
+            ]
+          }
+        }
+      }
     },
     {
       "semantic_id": "stellaris.CEventTargetExtractor",
@@ -401,7 +417,21 @@
       "consumers": [
         "opt_v314_e11_dynflag_shortstr"
       ],
-      "candidate_consumers": []
+      "candidate_consumers": [],
+      "consumer_contracts": {
+        "opt_v314_e11_dynflag_shortstr": {
+          "required_fields": [
+            "target_name_bx_ptr",
+            "target_name_capacity"
+          ],
+          "functions": {
+            "extract_v314_target_name_cstr": [
+              "target_name_bx_ptr",
+              "target_name_capacity"
+            ]
+          }
+        }
+      }
     },
     {
       "semantic_id": "stellaris.CScopeTypeRegistry",
@@ -447,7 +477,23 @@
       "consumers": [
         "opt_v314_e11_dynflag_shortstr"
       ],
-      "candidate_consumers": []
+      "candidate_consumers": [],
+      "consumer_contracts": {
+        "opt_v314_e11_dynflag_shortstr": {
+          "required_fields": [
+            "entries_ptr",
+            "init_count",
+            "total_count"
+          ],
+          "functions": {
+            "emit_v314_missing_flag_error": [
+              "init_count",
+              "total_count",
+              "entries_ptr"
+            ]
+          }
+        }
+      }
     }
   ]
 }

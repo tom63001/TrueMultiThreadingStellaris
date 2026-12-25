@@ -250,7 +250,26 @@
       "consumers": [
         "opt_v314_e11_dynflag_shortstr"
       ],
-      "candidate_consumers": []
+      "candidate_consumers": [],
+      "consumer_contracts": {
+        "opt_v314_e11_dynflag_shortstr": {
+          "required_fields": [
+            "bx_ptr",
+            "size",
+            "capacity"
+          ],
+          "functions": {
+            "inspect_v314_prefix": [
+              "size",
+              "capacity",
+              "bx_ptr"
+            ],
+            "extract_v314_cstr": [
+              "bx_ptr"
+            ]
+          }
+        }
+      }
     }
   ]
 }
