@@ -133,6 +133,9 @@ def load_interface_rvas(
 
     owners = {name: h for h, decls in declarations.items() for name in decls}
     names = {name.split("::")[-1] for name in owners}
+    # A macro can redirect any component of a qualified SDK namespace
+    # while leaving the literal tokens seen by this source audit intact.
+    namespace_parts = {target} | {header.stem for header in declarations}
     rvas = {}
     for path, code in masked.items():
         def error(pos, reason):
@@ -147,6 +150,9 @@ def load_interface_rvas(
                            r"|#\s*define\s+(?:mts|sdk)\b", code)
         if shadow:
             error(shadow.start(), "shadowed SDK namespace")
+        for macro in re.finditer(r"#\s*define\s+(\w+)\b(?!\()", code):
+            if macro[1] in namespace_parts:
+                error(macro.start(), "shadowed SDK namespace")
         for ref in re.finditer(r"(?:::)?\b[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*", code):
             name = ref[0].removeprefix("::")
             if not _QUALIFIED.fullmatch(name) and name.split("::")[-1] not in names:
