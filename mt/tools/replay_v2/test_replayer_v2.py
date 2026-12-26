@@ -240,6 +240,51 @@ def run_positive_v2_tests(tmp: Path) -> Dict[str, Any]:
     }
 
 
+def check_envelope_types(tmp: Path) -> None:
+    path = tmp / "envelope.jsonl"
+    rv2.write_stream_v2(path, _make_eval_header(), _valid_eval_v2_records()[:1])
+    original = path.read_text(encoding="utf-8").splitlines()
+    for index, field, value, code in (
+        (0, "allow_seq_gaps", "false", "INVALID_HEADER"),
+        (0, "allow_seq_gaps", 1, "INVALID_HEADER"),
+        (-1, "record_count", True, "TRUNCATED_OR_EXTRA_RECORDS"),
+        (-1, "record_count", 1.0, "TRUNCATED_OR_EXTRA_RECORDS"),
+        (-1, "valid_eval_count", True, "FOOTER_COUNT_MISMATCH"),
+        (-1, "barrier_count", False, "FOOTER_COUNT_MISMATCH"),
+        (-1, "stream_gap_count", None, "FOOTER_COUNT_MISMATCH"),
+        (-1, "first_seq", False, "FOOTER_SEQ_MISMATCH"),
+        (-1, "last_seq", 0.0, "FOOTER_SEQ_MISMATCH"),
+    ):
+        lines = original.copy()
+        obj = json.loads(lines[index])
+        if value is None:
+            del obj[field]
+        else:
+            obj[field] = value
+        lines[index] = json.dumps(obj)
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        try:
+            rv2.load_stream(path)
+        except rv2.ReplayValidationError as exc:
+            require(exc.code == code, f"unexpected error for {field}: {exc}")
+        else:
+            raise AssertionError(f"accepted {field}={value!r}")
+
+    rv2.write_stream_v2(path, _make_interval_header(), [])
+    rv2.load_stream(path)  # Empty streams use null for both sequence bounds.
+    lines = path.read_text(encoding="utf-8").splitlines()
+    footer = json.loads(lines[-1])
+    del footer["first_seq"]
+    lines[-1] = json.dumps(footer)
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    try:
+        rv2.load_stream(path)
+    except rv2.ReplayValidationError as exc:
+        require(exc.code == "FOOTER_SEQ_MISMATCH", str(exc))
+    else:
+        raise AssertionError("accepted missing first_seq on empty stream")
+
+
 def run_14_counterexamples(tmp: Path) -> List[Dict[str, Any]]:
     """All 14 deliberate counterexamples MUST exit with code 2 and exact error code."""
     results: List[Dict[str, Any]] = []
@@ -423,6 +468,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     with tempfile.TemporaryDirectory(prefix="mts_replay_v2_test_") as td:
         tmp = Path(td)
         pos = run_positive_v2_tests(tmp)
+        check_envelope_types(tmp)
         ces = run_14_counterexamples(tmp)
 
         require(len(ces) == 14, f"expected 14 counterexamples, got {len(ces)}")

@@ -333,7 +333,8 @@ def load_stream(
         )
 
     actual_count = len(data_entries)
-    if footer.get("record_count") != actual_count or expected_records != actual_count:
+    count = footer.get("record_count")
+    if not _is_strict_int(count) or count != actual_count or expected_records != actual_count:
         raise ReplayValidationError(
             "TRUNCATED_OR_EXTRA_RECORDS",
             f"Record count mismatch: header.expected_records={expected_records}, "
@@ -349,7 +350,9 @@ def load_stream(
                 f"Data records SHA-256 mismatch: expected={expected_sha}, actual={actual_sha}",
             )
 
-    allow_seq_gaps = bool(header.get("allow_seq_gaps", False))
+    allow_seq_gaps = header.get("allow_seq_gaps", False)
+    if not isinstance(allow_seq_gaps, bool):
+        raise ReplayValidationError("INVALID_HEADER", "allow_seq_gaps must be a boolean")
     records: List[Dict[str, Any]] = []
 
     if actual_kind == "eval":
@@ -363,7 +366,10 @@ def load_stream(
 
     expected_first = records[0]["seq"] if records else None
     expected_last = records[-1]["seq"] if records else None
-    if footer.get("first_seq") != expected_first or footer.get("last_seq") != expected_last:
+    first, last = footer.get("first_seq"), footer.get("last_seq")
+    if ((sver == SCHEMA_VERSION_V2 and not {"first_seq", "last_seq"} <= footer.keys())
+            or first != expected_first or last != expected_last
+            or (records and not (_is_strict_int(first) and _is_strict_int(last)))):
         raise ReplayValidationError(
             "FOOTER_SEQ_MISMATCH",
             f"Footer seq bounds mismatch: expected ({expected_first}, {expected_last}), "
@@ -533,7 +539,7 @@ def _validate_eval_records_v2(
             ("stream_gap_count", stream_gap_count),
             ("dropped_eval_count", dropped_eval_sum),
         ):
-            if fk in footer and footer.get(fk) != expected_v:
+            if not _is_strict_int(footer.get(fk)) or footer[fk] != expected_v:
                 raise ReplayValidationError(
                     "FOOTER_COUNT_MISMATCH",
                     f"footer.{fk}={footer.get(fk)} != actual {expected_v}",
