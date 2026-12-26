@@ -189,9 +189,10 @@ def commands(args, batch, out):
 
 
 def reconciliation(path, batch):
-    data = json.loads(path.read_text(encoding="utf-8"))
+    data = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_keys)
     require(data["platform"] == "win64" and data["enforce_mandatory"] is True
-            and data["overall_status"] == "passed" and data["blocking_issue_count"] == 0
+            and data["overall_status"] == "passed"
+            and type(data["blocking_issue_count"]) is int and data["blocking_issue_count"] == 0
             and set(data["active_targets"]) == set(SOURCES), "incomplete or failed mandatory reconciliation")
     abi = data["abi_and_sdk_offset_reconciliation"]
     require(abi["abi_validation_status"] == "passed", "ABI reconciliation failed")
@@ -203,12 +204,14 @@ def reconciliation(path, batch):
     for target in SOURCES:
         sites = data["hook_patch_reconciliation"]["per_target"][target]
         n = sites["matched_count"]
-        require(n == sites["legacy_total"] == sites["clang_total"] and n >= sites["floor"] > 0,
+        require(all(type(sites[key]) is int for key in ("matched_count", "legacy_total", "clang_total", "floor"))
+                and n == sites["legacy_total"] == sites["clang_total"] and n >= sites["floor"] > 0,
                 f"incomplete site coverage for {target}")
         counts.append(f"{target}={n}/{n}")
     # Existing SDK users already appear in verified_layout_consumers before
     # migration. Match the new access sites against the frozen task as well.
-    ast = json.loads(path.with_name("clang_ast_report.json").read_text(encoding="utf-8"))
+    ast = json.loads(path.with_name("clang_ast_report.json").read_text(encoding="utf-8"),
+                     object_pairs_hook=unique_keys)
     target = batch["target"]
     actual = {
         (u["module"], u["function"], u["layout_cpp_name"], u["member_name"])
