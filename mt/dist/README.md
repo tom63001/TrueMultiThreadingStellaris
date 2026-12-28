@@ -28,6 +28,26 @@ Plug-and-play universal single-binary C++20 runtime performance module for **Ste
    - `CONFIG: loaded N keys from ...\stellaris_mt.ini`
    - Every enabled `OPT MODULE` reports `installed=1 hooks_failed=0`.
 
+### Misaligned clicks in a separate Windows game copy
+
+If clicks line up in Steam but miss buttons in a separate copy at high display scaling, compare **Properties → Compatibility → Change high DPI settings** for both copies of `stellaris.exe`. Windows can apply an **Application** scaling override to one path and report scaled coordinates for the other.
+
+If only the working copy has that override, close the game and keep Steam running. Open PowerShell in the affected game folder and run the following block to try the same override for one launch.
+
+```powershell
+$exe = Get-Item -LiteralPath .\stellaris.exe -ErrorAction Stop
+$launch = [Diagnostics.ProcessStartInfo]::new($exe.FullName)
+$launch.WorkingDirectory = $exe.DirectoryName
+$launch.UseShellExecute = $false
+$layers = [string]$launch.EnvironmentVariables['__COMPAT_LAYER']
+if (($layers -split '\s+') -notcontains 'HIGHDPIAWARE') {
+    $launch.EnvironmentVariables['__COMPAT_LAYER'] = ($layers + ' HIGHDPIAWARE').Trim()
+}
+[Diagnostics.Process]::Start($launch)
+```
+
+Check hover and click targets near opposite corners of the menu. Launch normally to revert. This leaves desktop scaling, registry settings and `stellaris_mt.ini` unchanged.
+
 ### Uninstall
 
 Delete `version.dll` and `stellaris_mt.ini` (and optional `stellaris_mt.log`) from your Stellaris directory. Zero game files are modified on disk.
