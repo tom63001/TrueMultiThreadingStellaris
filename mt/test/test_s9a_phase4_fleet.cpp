@@ -17,6 +17,7 @@
 #include <cstring>
 #include <random>
 #include <functional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 #include <windows.h>
@@ -2761,6 +2762,41 @@ void run_test_s9a_p4_critical_opt_and_dekker() {
     pick(atk_m0,tail);
     check_cond(all_sweeps(mts::s9::get_s9a_phase4_fleet_stats())==all_sweeps(rotated)+2,
                "P4 reuse: out-of-phase requests read current state");
+
+    // An exception that leaves a fleet body must close its phase. Otherwise the
+    // next fleet on this thread keeps the previous fleet's target state and rows.
+    {
+        const uint32_t start = world->rng_count;
+        mts::s9::S9aCombatTargetRef first{}, second{};
+        bool caught = false;
+        try {
+            in_fleet([&] {
+                world->fn_pick_target(nullptr, &first, atk_m0.raw, &slice);
+                throw std::runtime_error("fleet body");
+            });
+        } catch (const std::runtime_error&) { caught = true; }
+        MockShip& killed = enemies[(first.handle & 0x00FFFFFFu) - 16u];
+        killed.alive = false;
+        ++subtick;
+        std::memcpy(world->game_state + 0x08u, &subtick, sizeof(uint32_t));
+        world->rng_count = start;
+        const auto before_next = mts::s9::get_s9a_phase4_fleet_stats();
+        in_fleet([&] { world->fn_pick_target(nullptr, &second, atk_m0.raw, &slice); });
+        const auto next = mts::s9::get_s9a_phase4_fleet_stats();
+        std::printf("  after unwind: first=0x%x second=0x%x rebuilds=+%llu rows_reused=+%llu mismatches=+%llu\n",
+                    first.handle, second.handle,
+                    static_cast<unsigned long long>(next.dense_slice_rebuilds - before_next.dense_slice_rebuilds),
+                    static_cast<unsigned long long>(next.p4_score_rows_reused - before_next.p4_score_rows_reused),
+                    static_cast<unsigned long long>(next.verify_mismatches - before_next.verify_mismatches));
+        check_cond(caught && next.dense_slice_rebuilds == before_next.dense_slice_rebuilds + 1 &&
+                   next.p4_score_rows_reused == before_next.p4_score_rows_reused,
+                   "P4 reuse: the fleet after an unwound one starts cold");
+        check_cond(next.verify_checks == before_next.verify_checks + 1 &&
+                   next.verify_mismatches == before_next.verify_mismatches && second.handle != first.handle,
+                   "P4 reuse: a target destroyed after an unwound fleet is not picked");
+        std::fflush(stdout); // A phase lock left held blocks the teardown below.
+        killed.alive = true;
+    }
     // 1) Mixed 1024-ship parallel sweeps with shadow-verify=all
     for (int s = 0; s < 12; ++s) {
         mts::s9::S9aCombatTargetRef out{};
