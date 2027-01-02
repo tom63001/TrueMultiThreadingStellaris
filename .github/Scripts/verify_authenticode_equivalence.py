@@ -10,7 +10,8 @@ exports, TLS metadata, and PE headers — permitting modifications ONLY to:
   2. `OptionalHeader.DataDirectory[4]` (`IMAGE_DIRECTORY_ENTRY_SECURITY`, 8 bytes at `opt_hdr_off + 144`)
   3. Optional 0..7 zero-padding bytes (`0x00`) aligning `len(unsigned)` up to an 8-byte boundary
   4. The appended `WIN_CERTIFICATE` PKCS#7 `SignedData` blob (`wRevision == 0x0200`,
-     `wCertificateType == 0x0002`, `dwLength == sec_size`, `sec_off + sec_size == len(signed)`).
+     `wCertificateType == 0x0002`, `dwLength == sec_size`, `sec_off + sec_size == len(signed)`,
+     nothing after the PKCS#7 structure except 0..7 zero padding bytes).
 
 Fails closed with a non-zero exit code if even 1 byte outside those exact Authenticode fields differs.
 """
@@ -148,6 +149,18 @@ def _zero_authenticode_header_fields(image_prefix: bytes, opt_hdr_off: int) -> b
     return bytes(buf)
 
 
+def _der_total_length(blob: bytes) -> int:
+    """Header plus content length of the DER element at the start of `blob`."""
+    if len(blob) < 2:
+        raise AuthenticodeEquivalenceError("PKCS#7 blob is too short for a DER header.")
+    if blob[1] < 0x80:
+        return 2 + blob[1]
+    count = blob[1] & 0x7F
+    if not 1 <= count <= 4 or len(blob) < 2 + count:
+        raise AuthenticodeEquivalenceError("PKCS#7 blob has an invalid DER length.")
+    return 2 + count + int.from_bytes(blob[2 : 2 + count], "big")
+
+
 def _first_diff_offset(a: bytes, b: bytes) -> Tuple[int, int, int]:
     for idx, (ba, bb) in enumerate(zip(a, b)):
         if ba != bb:
@@ -239,6 +252,16 @@ def verify_authenticode_byte_equivalence(unsigned_bytes: bytes, signed_bytes: by
         raise AuthenticodeEquivalenceError(
             f"WIN_CERTIFICATE payload does not begin with ASN.1 DER SEQUENCE tag 0x30 "
             f"(got 0x{pkcs7_first_byte:02x})!"
+        )
+    # Windows accepts extra data after the PKCS#7 structure by default (MS13-098),
+    # so Get-AuthenticodeSignature does not catch it. Allow only zero alignment padding.
+    blob = signed_bytes[sec_off + WIN_CERT_HEADER_SIZE :]
+    der_len = _der_total_length(blob)
+    cert_pad = blob[der_len:]
+    if der_len > len(blob) or len(cert_pad) > 7 or any(cert_pad):
+        raise AuthenticodeEquivalenceError(
+            f"WIN_CERTIFICATE payload ({len(blob)} bytes) is not one PKCS#7 structure ({der_len} bytes) "
+            "plus 0..7 zero padding bytes!"
         )
 
     norm_unsigned = _zero_authenticode_header_fields(unsigned_bytes, u_hdr.opt_hdr_off)

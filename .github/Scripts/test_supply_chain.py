@@ -1525,6 +1525,11 @@ def test_6_authenticode_equivalence_and_signpath_policy(tmp_root: str) -> None:
         ("bad_cert_rev", _build_synthetic_signed_pe64(unsigned_aligned, w_revision=0x0100)),
         ("bad_dw_length", _build_synthetic_signed_pe64(unsigned_aligned, dw_length_override=16)),
         ("trailing_extra_byte", _build_synthetic_signed_pe64(unsigned_aligned, trailing_extra=b"\x00")),
+        # dwLength covers these bytes, but they lie outside the signed PKCS#7 structure
+        ("data_after_pkcs7", _build_synthetic_signed_pe64(unsigned_aligned, pkcs7_der=b"\x30\x02\x05\x00" + b"\xcc" * 64)),
+        ("nonzero_pkcs7_pad", _build_synthetic_signed_pe64(unsigned_aligned, pkcs7_der=b"\x30\x02\x05\x00" + b"\xcc")),
+        ("oversized_zero_pad", _build_synthetic_signed_pe64(unsigned_aligned, pkcs7_der=b"\x30\x02\x05\x00" + b"\x00" * 8)),
+        ("truncated_pkcs7", _build_synthetic_signed_pe64(unsigned_aligned, pkcs7_der=b"\x30\x82\xff\xff" + b"\x00" * 20)),
     ]
     for cname, cbytes in bad_cases:
         cp = os.path.join(adir, f"{cname}.dll")
