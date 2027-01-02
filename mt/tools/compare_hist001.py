@@ -134,7 +134,13 @@ def read(stream, planets=PLANETS):
         elif table == b"pop_jobs":
             for ref in re.findall(rb"(?m)^\t{4}pop_group=(\d+)\r?$", body):
                 allocations.setdefault(int(ref), []).append(h)
-            if b'\t\ttype="civilian"' in body:
+            # A nested modifier can have its own type. Only the job's direct
+            # field identifies it, and conflicting direct fields are ambiguous.
+            if b'type="civilian"' not in body:
+                continue
+            types = re.findall(rb"(?m)^\t\ttype=([^\r\n]*)\r?$", body)
+            if b'"civilian"' in types:
+                require(len(types) == 1, f"ambiguous job type at {line}")
                 p = int(field(body, b"planet"))
                 if p in planets:
                     require(p not in jobs, f"ambiguous civilian job on {p} at {line}")

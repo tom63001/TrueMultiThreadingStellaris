@@ -84,6 +84,21 @@ class CompareTests(unittest.TestCase):
                 change = tool.compare(read(sample()), read(sample().replace(before, after, 1)))
                 self.assertEqual(change["planets"][199]["changed_records"], [record])
 
+    def test_civilian_job_requires_one_direct_type(self):
+        direct = b'\t\ttype="civilian"\n'
+        nested = b'\t\tmodifier=\n\t\t{\n\t\t\ttype="civilian"\n\t\t}\n'
+        other = b'\t\ttype="miner"\n'
+        for ending in (b"\n", b"\r\n"):
+            for replacement in (other + nested, direct + other, direct + direct):
+                with self.subTest(ending=ending, replacement=replacement):
+                    bad = sample().replace(direct, replacement, 1).replace(b"\n", ending)
+                    self.assertEqual(cli(dict(a=bad, b=bad))[0], 2)
+
+        # An unrelated job on this planet must not make the real job ambiguous.
+        extra = block(9999, (other + nested).decode() + "\t\tplanet=199\n", 1).encode()
+        data = sample().replace(b"\t1199=\n", extra + b"\t1199=\n", 1)
+        self.assertEqual(read(data).planets[199]["job"], 1199)
+
     def test_ai_counters_are_separate(self):
         for field in tool.RANDOM:
             target = b"\t\t\t" + field.encode() + b"=99"
