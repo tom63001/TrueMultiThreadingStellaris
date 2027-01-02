@@ -58,7 +58,7 @@ SENSITIVE_PATTERNS = (
     re.compile(r"(?i)[A-Za-z]:\\\\Users\\\\[^\\\\\"\s]+"),
     re.compile(r"(?i)[A-Za-z]:/Users/[^/\"\s]+"),
     re.compile(r"/(?:Users|home)/[^/\"\s]+"),
-    re.compile(r"(?i)Paradox Interactive[/\\\\]Stellaris[/\\\\]save games"),
+    re.compile(r"(?i)Paradox Interactive[/\\]+Stellaris[/\\]+save games"),
 )
 
 # PE64 constants
