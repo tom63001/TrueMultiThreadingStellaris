@@ -105,6 +105,11 @@ class InterfaceTests(unittest.TestCase):
         verify("comment", code.replace(include, "// " + include), error=".cpp:3:")
         verify("raw string", code.replace(include, 'const char* s=R"(\n' + include + '\n)";'), error=".cpp:5:")
         verify("conditional", code.replace(include, "#if 0\n" + include + "\n#endif"), error=".cpp:2:")
+        for component in (target, "scheduler"):
+            verify("macro rewrites " + component, f"#define {component} redirected\n" + code,
+                   error="shadowed SDK namespace")
+        verify("function-like macro", "#define scheduler(x) (x)\n" + code)
+        verify("unrelated macro", "#define scheduler_count 2\n" + code)
         verify("late", code.replace(include, "") + include, error=".cpp:3:")
         verify("foreign header", code.replace(target, other), error=".cpp:1:")
         verify("wrong namespace", h=header.replace(target, other), error="scheduler.h:4:")
