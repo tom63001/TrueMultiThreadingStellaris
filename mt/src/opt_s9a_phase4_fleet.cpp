@@ -2523,17 +2523,32 @@ void __fastcall hk_target_cache_parallel_for(void* range_desc, void* closure) {
 // Detour 3 (S9A3): 0x00e95320 — CFleetCombatComponent::MicroUpdate
 // ============================================================================
 
+// Closes the fleet phase on return and when the fleet body throws. A phase left
+// open keeps scratch_lock held and lets later fleets reuse this fleet's rows.
+struct Phase4MicroScope {
+    bool acquired = false;
+    Phase4MicroScope() noexcept = default;
+    Phase4MicroScope(const Phase4MicroScope&) = delete;
+    Phase4MicroScope& operator=(const Phase4MicroScope&) = delete;
+    ~Phase4MicroScope() noexcept {
+        if (!acquired) return;
+        g_s9a.in_phase4_micro.store(false, std::memory_order_release);
+        g_s9a.phase4_owner_tid.store(0u, std::memory_order_relaxed);
+        ReleaseSRWLockExclusive(&g_s9a.scratch_lock);
+    }
+};
+
 void __fastcall hk_fleet_combat_micro_update(void* comp, const S9aCombatTargetCache* cache) {
     S9aThreadState* const tls = get_s9a_tls();
     ++tls->fleet_micro_calls;
 
     const DWORD tid = GetCurrentThreadId();
-    bool acquired = false;
+    Phase4MicroScope phase;
     if (!g_s9a.in_phase4_micro.load(std::memory_order_relaxed) &&
         g_s9a.p_game_state && *g_s9a.p_game_state &&
         TryAcquireSRWLockExclusive(&g_s9a.scratch_lock))
     {
-        acquired = true;
+        phase.acquired = true;
         S9aPhase4Scratch* const sc = ensure_s9a_scratch();
         const uint8_t* const gs = *g_s9a.p_game_state;
         const uint32_t subtick    = *reinterpret_cast<const uint32_t*>(gs + s9a_rva::kGameStateSubtickOff);
@@ -2552,12 +2567,6 @@ void __fastcall hk_fleet_combat_micro_update(void* comp, const S9aCombatTargetCa
     }
 
     g_s9a.orig_fleet_combat_micro(comp, cache);
-
-    if (acquired) {
-        g_s9a.in_phase4_micro.store(false, std::memory_order_release);
-        g_s9a.phase4_owner_tid.store(0u, std::memory_order_relaxed);
-        ReleaseSRWLockExclusive(&g_s9a.scratch_lock);
-    }
 }
 
 // ============================================================================
