@@ -419,6 +419,26 @@ def test_1_lockfile_and_sbom_integrity(tmp_root: str) -> None:
     _assert_rc(res_unk, False, "Windows SBOM unknown component version")
     print("  [PASS] Wrong root binary SHA-256 and unknown component version both blocked")
 
+    # Save-game paths -> MUST FAIL with either separator (JSON doubles each backslash)
+    for sep in ("/", "\\"):
+        leak_doc = copy.deepcopy(win_doc)
+        leak_doc["metadata"]["component"]["description"] = sep.join(
+            ("D:", "Documents", "Paradox Interactive", "Stellaris", "save games", "empire.sav")
+        )
+        leak_path = os.path.join(tmp_root, "sbom-win64-leak.cdx.json")
+        json.dump(leak_doc, open(leak_path, "w", encoding="utf-8"))
+        res_leak = _run_py_script(
+            "generate_sbom.py",
+            [
+                "--platform", "win64",
+                "--candidate-dir", win_dir,
+                "--extract-dir", os.path.join(tmp_root, "ext_w5"),
+                "--verify-existing-sbom", leak_path,
+            ],
+        )
+        _assert_rc(res_leak, False, f"Save-game path with {sep!r} separators in SBOM")
+    print("  [PASS] Save-game paths blocked with both separators")
+
 
 def test_2_vulnerability_evaluation_and_exceptions(tmp_root: str) -> None:
     print("=== [2/6] Testing Vulnerability Scanning Gate & Time-Bounded Exceptions ===")
