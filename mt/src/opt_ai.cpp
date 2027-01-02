@@ -45,6 +45,56 @@ constexpr uint8_t kSigAiParallelDispatchTptN[12] = {0x48,0x89,0x5c,0x24,0x10,0x4
 constexpr uint8_t kSigAiParallelDispatchTpt1[12] = {0x48,0x89,0x5c,0x24,0x10,0x55,0x56,0x57,0x41,0x54,0x41,0x55};
 constexpr uint8_t kSigDiploParallelChunk[12]     = {0x48,0x89,0x4c,0x24,0x08,0x53,0x55,0x56,0x57,0x41,0x54,0x41};
 
+// 9281. The eight C57F60 planning jobs and their four child loops share
+// one CAICountry random stream. Preserve native traversal and join order.
+// Each submitter has a TLS store followed by a local enable test. Retain
+// the TLS store and its branch target, and take the original inline path.
+constexpr uint8_t kSigEconSubmit1[16] = {0x48,0xc7,0x44,0x2b,0x08,0x00,0x00,0x00,0x00,0x80,0x3d,0xc5,0xfe,0xdc,0x01,0x00};
+constexpr uint8_t kSigEconSubmit2[16] = {0x48,0xc7,0x44,0x2b,0x08,0x00,0x00,0x00,0x00,0x80,0x3d,0xf5,0xfc,0xdc,0x01,0x00};
+constexpr uint8_t kSigEconSubmit3[16] = {0x48,0xc7,0x44,0x2b,0x08,0x00,0x00,0x00,0x00,0x80,0x3d,0x25,0xfb,0xdc,0x01,0x00};
+constexpr uint8_t kSigEconSubmit4[16] = {0x48,0xc7,0x44,0x2b,0x08,0x00,0x00,0x00,0x00,0x80,0x3d,0x55,0xf9,0xdc,0x01,0x00};
+constexpr uint8_t kSigEconSubmit5[16] = {0x48,0xc7,0x44,0x2b,0x08,0x00,0x00,0x00,0x00,0x80,0x3d,0x95,0xf5,0xdc,0x01,0x00};
+constexpr uint8_t kSigEconSubmit6[16] = {0x48,0xc7,0x44,0x2b,0x08,0x00,0x00,0x00,0x00,0x80,0x3d,0xe5,0xf0,0xdc,0x01,0x00};
+constexpr uint8_t kSigEconSubmit7[16] = {0x48,0xc7,0x44,0x2b,0x08,0x00,0x00,0x00,0x00,0x80,0x3d,0x15,0xef,0xdc,0x01,0x00};
+constexpr uint8_t kSigEconSubmit8[16] = {0x48,0xc7,0x44,0x2b,0x08,0x00,0x00,0x00,0x00,0x80,0x3d,0x45,0xed,0xdc,0x01,0x00};
+constexpr uint8_t kSigEconOrbital[12] = {0x41,0xb9,0x01,0x00,0x00,0x00,0x45,0x8b,0x46,0x14,0x33,0xd2};
+constexpr uint8_t kSigEconBuilding[14] = {0x41,0x8b,0x89,0xc8,0x06,0x00,0x00,0x90,0xff,0xc1,0x4c,0x8b,0x4d,0x18};
+constexpr uint8_t kSigEconDistrict[14] = {0x41,0x8b,0x89,0xc8,0x06,0x00,0x00,0x90,0xff,0xc1,0x4c,0x8b,0x4d,0x18};
+constexpr uint8_t kSigEconZone[14] = {0x41,0x8b,0x89,0xc8,0x06,0x00,0x00,0x90,0xff,0xc1,0x4c,0x8b,0x4d,0x18};
+// DailyUpdate pass 6 reads other federation members' economic power
+// (+0x3418) while publishing victory scores (+0x33e8). Mode 4 preserves
+// the original ascending order and TLS index at 0x363300. S8D2b forwards
+// this mode to the same native loop. Never replace the score calculation.
+constexpr uint8_t kSigEconCountryPower[16]   = {0x41,0xb9,0x03,0x00,0x00,0x00,0x44,0x8b,0xc5,0x33,0xd2,0x48,0x8d,0x4c,0x24,0x40};
+constexpr uint8_t kPatchEconCountryPower[16] = {0x41,0xb9,0x04,0x00,0x00,0x00,0x44,0x8b,0xc5,0x33,0xd2,0x48,0x8d,0x4c,0x24,0x40};
+// The nearby fleet search saves the source fleet's signed cloak value as
+// argument five at [rsp+20h] (D2E4BD..D2E51C). On fallback, the stack slot
+// at [rbp-70h] still holds a pointer to an earlier temporary. CBAC98 consumes
+// its low dword as a cloak value. The sign then depends on stack placement.
+// Keep the original call at D2E57A. D9D8A0 writes its 8-byte result through
+// RDX on both paths. Point it directly at ctx.power, freeing the two moves
+// after the call to copy the intact argument into ctx.cloak. No constants
+// replace the fleet's actual cloak or the original route/hazard decisions.
+constexpr uint8_t kCloakSource[28] = {
+    0x44,0x89,0x44,0x24,0x20,0x4c,0x8d,0x8d,0x80,0x10,0x00,0x00,0x4c,0x8d,
+    0x45,0xa0,0x48,0x8d,0x55,0x80,0x48,0x8b,0xcb,0xe8,0x78,0xcb,0x00,0x00
+};
+constexpr uint8_t kSigFleetCloak[22] = {
+    0x48,0x8d,0x95,0x80,0x10,0x00,0x00,0x48,0x8b,0xce,0xe8,0x21,0xf3,0x06,0x00,
+    0x48,0x8b,0x08,0x48,0x89,0x4d,0x88
+};
+constexpr uint8_t kPatchFleetCloak[22] = {
+    0x48,0x8d,0x55,0x88,0x0f,0x1f,0x00,0x48,0x8b,0xce,0xe8,0x21,0xf3,0x06,0x00,
+    0x8b,0x4c,0x24,0x20,0x89,0x4d,0x90
+};
+constexpr uint8_t kEconBranch[] = {0x74,0x10,0x8b,0x81,0xc8,0x06,0x00,0x00,0x90,0x85,0xc0,0x7e,0x05,0x40,0xb6,0x01,0xeb,0x03,0x40,0x32,0xf6};
+constexpr uint8_t kPatchEconSubmit[16] = {0x48,0xc7,0x44,0x2b,0x08,0,0,0,0, 0x39,0xc0,0x0f,0x1f,0x44,0,0};
+// Descriptor mode 4 selects the engine's ascending orbital evaluation loop.
+constexpr uint8_t kPatchEconOrbital[12] = {0x41,0xb9,4,0,0,0,0x45,0x8b,0x46,0x14,0x33,0xd2};
+// Count zero helpers for the other three local descriptors. inc ecx
+// still includes the current thread and initializes the native TLS index.
+constexpr uint8_t kPatchEconLoop[14] = {0x31,0xc9,0x0f,0x1f,0x44,0,0,0x90,0xff,0xc1,0x4c,0x8b,0x4d,0x18};
+
 constexpr AiHookVerifyEntry kAiVerifyTable[] = {
     { "GetBypassDistWeighted",  ai_rva::kGetBypassDistWeighted,  kSigGetBypassDistWeighted,  sizeof(kSigGetBypassDistWeighted),  false },
     { "GetBypassDistHops",      ai_rva::kGetBypassDistHops,      kSigGetBypassDistHops,      sizeof(kSigGetBypassDistHops),      false },
@@ -54,6 +104,29 @@ constexpr AiHookVerifyEntry kAiVerifyTable[] = {
     { "AiParallelDispatchTpt1", ai_rva::kAiParallelDispatchTpt1, kSigAiParallelDispatchTpt1, sizeof(kSigAiParallelDispatchTpt1), false },
     { "DiploParallelChunk",     ai_rva::kDiploParallelChunk,     kSigDiploParallelChunk,     sizeof(kSigDiploParallelChunk),     false },
 };
+
+constexpr AiEconomySite kEconomySites[] = {
+    { "EconSubmit1", ai_rva::kEconSubmit1, kSigEconSubmit1, kPatchEconSubmit, sizeof(kSigEconSubmit1) },
+    { "EconSubmit2", ai_rva::kEconSubmit2, kSigEconSubmit2, kPatchEconSubmit, sizeof(kSigEconSubmit2) },
+    { "EconSubmit3", ai_rva::kEconSubmit3, kSigEconSubmit3, kPatchEconSubmit, sizeof(kSigEconSubmit3) },
+    { "EconSubmit4", ai_rva::kEconSubmit4, kSigEconSubmit4, kPatchEconSubmit, sizeof(kSigEconSubmit4) },
+    { "EconSubmit5", ai_rva::kEconSubmit5, kSigEconSubmit5, kPatchEconSubmit, sizeof(kSigEconSubmit5) },
+    { "EconSubmit6", ai_rva::kEconSubmit6, kSigEconSubmit6, kPatchEconSubmit, sizeof(kSigEconSubmit6) },
+    { "EconSubmit7", ai_rva::kEconSubmit7, kSigEconSubmit7, kPatchEconSubmit, sizeof(kSigEconSubmit7) },
+    { "EconSubmit8", ai_rva::kEconSubmit8, kSigEconSubmit8, kPatchEconSubmit, sizeof(kSigEconSubmit8) },
+    { "EconOrbital", ai_rva::kEconOrbital, kSigEconOrbital, kPatchEconOrbital, sizeof(kSigEconOrbital) },
+    { "EconBuilding", ai_rva::kEconBuilding, kSigEconBuilding, kPatchEconLoop, sizeof(kSigEconBuilding) },
+    { "EconDistrict", ai_rva::kEconDistrict, kSigEconDistrict, kPatchEconLoop, sizeof(kSigEconDistrict) },
+    { "EconZone", ai_rva::kEconZone, kSigEconZone, kPatchEconLoop, sizeof(kSigEconZone) },
+    { "EconCountryPower", ai_rva::kEconCountryPower, kSigEconCountryPower, kPatchEconCountryPower, sizeof(kSigEconCountryPower) },
+    { "FleetCloakContext", ai_rva::kFleetCloakContext, kSigFleetCloak, kPatchFleetCloak, sizeof(kSigFleetCloak) },
+};
+
+constexpr size_t kEconomyOuterCount = 8u;
+constexpr size_t kEconomyCount = sizeof(kEconomySites) / sizeof(kEconomySites[0]);
+constexpr size_t kCloakIndex = kEconomyOuterCount + 4u + 1u;
+static_assert(kEconomyCount == kCloakIndex + 1u);
+static_assert(kEconomySites[kCloakIndex].rva == ai_rva::kFleetCloakContext);
 
 constexpr size_t   kTebTlsSlotsOffset = 0x1480u;
 constexpr uint32_t kMaxAiThreads      = 256u;
@@ -1426,6 +1499,28 @@ size_t get_ai_verify_table(const AiHookVerifyEntry** out_entries) {
     return sizeof(kAiVerifyTable) / sizeof(kAiVerifyTable[0]);
 }
 
+size_t get_ai_economy_sites(const AiEconomySite** out_entries) {
+    if (out_entries) *out_entries = kEconomySites;
+    return kEconomyCount;
+}
+
+bool ai_validate_cloak_source(const uint8_t* bytes, size_t available) noexcept {
+    return bytes && available >= sizeof(kCloakSource) &&
+           std::memcmp(bytes, kCloakSource, sizeof(kCloakSource)) == 0;
+}
+
+// Check all sites before installing the first. If a second check fails during
+// installation, the module transaction rolls back the whole group.
+const uint8_t* ai_economy_patch(size_t index, const uint8_t* bytes, size_t available) noexcept {
+    if (index >= kEconomyCount || !bytes) return nullptr;
+    const auto& site = kEconomySites[index];
+    if (available < site.len || std::memcmp(site.expected, bytes, site.len) != 0) return nullptr;
+    if (index < kEconomyOuterCount &&
+        (available - site.len < sizeof(kEconBranch) ||
+         std::memcmp(bytes + site.len, kEconBranch, sizeof(kEconBranch)) != 0)) return nullptr;
+    return site.patched;
+}
+
 // ============================================================================
 // Production Runtime State & Detours
 // ============================================================================
@@ -1481,6 +1576,7 @@ struct AiRuntimeState {
     bool      installed        = false;
     bool      bypass_dist_on   = false;
     bool      lpt_on           = false;
+    bool      ordered_dispatch = false;
     bool      opinion_tls_on   = false;
     uintptr_t exe_base         = 0;
     uint32_t  physical_cores   = 0;
@@ -2516,6 +2612,17 @@ static void __fastcall detour_ai_parallel_tpt1(void* pfor_ctx_v, void** arr_ptr)
     const int32_t begin = local_ctx.begin;
     const int32_t end   = local_ctx.end;
 
+    if (ai_use_ordered_tpt1(g_ai.ordered_dispatch, prev_depth, begin, end, local_ctx.max_tasks)) {
+        // Fleet planners can read other countries' state while it is updated.
+        // 9281 C9A729..C9A768 takes the original inline loop for max_tasks=1.
+        // Keep the real array, index, RNG, TLS, and callback for every country.
+        // Do not mutate the engine descriptor or feed it the LPT permutation.
+        local_ctx.max_tasks = 1;
+        g_ai.orig_ai_tpt1(&local_ctx, arr_ptr);
+        g_ai.in_update_ai.fetch_sub(1u, std::memory_order_acq_rel);
+        return;
+    }
+
     int32_t normal_workers = 0;
     if (local_ctx.task_pool) {
         normal_workers = *reinterpret_cast<const int32_t*>(
@@ -2677,7 +2784,11 @@ OptModuleResult init_opt_ai(const MtContext& ctx) {
     const bool lpt_on     = mts_env_bool(L"MTS_OPT_AI_LPT", master);
     const bool opinion_on = mts_env_bool(L"MTS_OPT_AI_OPINIONTLS", master);
 
-    if (!master && !bypass_on && !lpt_on && !opinion_on) {
+    const bool ordered_economy = mts_env_bool(L"MTS_AI_ORDERED_ECONOMY", false);
+
+    const bool ordered_dispatch = mts_env_bool(L"MTS_AI_ORDERED_DISPATCH", false);
+    const bool fleet_cloak = mts_env_bool(L"MTS_AI_FLEET_CLOAK_CONTEXT", false);
+    if (!master && !bypass_on && !lpt_on && !opinion_on && !ordered_economy && !ordered_dispatch && !fleet_cloak) {
         res.enabled   = false;
         res.installed = false;
         std::snprintf(res.summary, sizeof(res.summary), "disabled (MTS_OPT_AI=0)");
@@ -2688,6 +2799,7 @@ OptModuleResult init_opt_ai(const MtContext& ctx) {
     g_ai.enabled         = true;
     g_ai.bypass_dist_on  = bypass_on;
     g_ai.lpt_on          = lpt_on;
+    g_ai.ordered_dispatch = ordered_dispatch;
     g_ai.opinion_tls_on  = opinion_on;
     g_ai.exe_base        = ctx.exe_base;
     g_ai.physical_cores  = ctx.physical_cores;
@@ -2723,6 +2835,42 @@ OptModuleResult init_opt_ai(const MtContext& ctx) {
         }
     };
 
+    if (ordered_economy || fleet_cloak) {
+        const size_t first = ordered_economy ? 0u : kCloakIndex;
+        const size_t last = fleet_cloak ? kEconomyCount : kCloakIndex;
+        if (fleet_cloak) {
+            const uintptr_t producer = ctx.exe_base + ai_rva::kFleetCloakArg;
+            if (!mts_is_readable_range(producer, sizeof(kCloakSource)) ||
+                !ai_validate_cloak_source(reinterpret_cast<const uint8_t*>(producer), sizeof(kCloakSource))) {
+                if (ctx.log_fn) ctx.log_fn("OPT_AI rejected fleet cloak argument producer");
+                ++g_ai.hooks_failed;
+            }
+        }
+        for (size_t i = first; i < last && !g_ai.hooks_failed; ++i) {
+            const auto& site = kEconomySites[i];
+            const uintptr_t address = ctx.exe_base + site.rva;
+            const size_t span = site.len + (i < kEconomyOuterCount ? sizeof(kEconBranch) : 0u);
+            if (!mts_is_readable_range(address, span) ||
+                !ai_economy_patch(i, reinterpret_cast<const uint8_t*>(address), span)) {
+                if (ctx.log_fn) ctx.log_fn("OPT_AI rejected economy site %s before install", site.name);
+                ++g_ai.hooks_failed;
+                break;
+            }
+        }
+        // Keep the full table bounds visible to the static verifier. Only
+        // install the exact slice that passed the validation loop above.
+        for (size_t i = 0; i < kEconomyCount; ++i) {
+            if (i < first) continue;
+            if (i >= last || g_ai.hooks_failed) break;
+            const auto& site = kEconomySites[i];
+            if (mts_apply_code_patch(site.name, ctx.exe_base + site.rva, site.expected, site.patched, site.len)) {
+                ++g_ai.hooks_ok;
+            } else {
+                ++g_ai.hooks_failed;
+            }
+        }
+    }
+
     if (bypass_on) {
         install("GetBypassDistWeighted", ai_rva::kGetBypassDistWeighted,
                 reinterpret_cast<void*>(&detour_get_bypass_dist_weighted),
@@ -2742,12 +2890,14 @@ OptModuleResult init_opt_ai(const MtContext& ctx) {
                 kSigComputeNearestBypass, sizeof(kSigComputeNearestBypass));
     }
 
-    // Install dispatch hooks whenever bypass_on (for ai_tick_gen + single-threaded GC) OR lpt_on!
+    // Both paths update ai_tick_gen and retire bypass snapshots on the outer call.
     if (bypass_on || lpt_on) {
         install("AiParallelDispatchTptN", ai_rva::kAiParallelDispatchTptN,
                 reinterpret_cast<void*>(&detour_ai_parallel_tptn),
                 reinterpret_cast<void**>(&g_ai.orig_ai_tptn),
                 kSigAiParallelDispatchTptN, sizeof(kSigAiParallelDispatchTptN));
+    }
+    if (bypass_on || lpt_on || ordered_dispatch) {
         install("AiParallelDispatchTpt1", ai_rva::kAiParallelDispatchTpt1,
                 reinterpret_cast<void*>(&detour_ai_parallel_tpt1),
                 reinterpret_cast<void**>(&g_ai.orig_ai_tpt1),
@@ -2772,6 +2922,7 @@ OptModuleResult init_opt_ai(const MtContext& ctx) {
         g_ai.orig_diplo_chunk    = nullptr;
         g_ai.bypass_dist_on      = false;
         g_ai.lpt_on              = false;
+        g_ai.ordered_dispatch    = false;
         g_ai.opinion_tls_on      = false;
         g_ai.hooks_ok            = 0u;
     }
@@ -2784,7 +2935,10 @@ OptModuleResult init_opt_ai(const MtContext& ctx) {
     std::snprintf(
         res.summary,
         sizeof(res.summary),
-        "bypassdist=%d(bidir_csr) lpt=%d opiniontls=%d verify=%llu fast_tls=%d",
+        "ordered_economy=%d ordered_tpt1=%d fleet_cloak=%d bypassdist=%d(bidir_csr) lpt=%d opiniontls=%d verify=%llu fast_tls=%d",
+        ordered_economy && g_ai.installed ? 1 : 0,
+        ordered_dispatch && g_ai.installed ? 1 : 0,
+        fleet_cloak && g_ai.installed ? 1 : 0,
         bypass_on ? 1 : 0,
         lpt_on ? 1 : 0,
         opinion_on ? 1 : 0,

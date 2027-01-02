@@ -102,7 +102,7 @@ struct alignas(kAppleCacheLine) MacDistMatrixState {
     std::atomic<uint64_t> verify_vanilla_total_us{0};
 };
 
-MacDistMatrixState g_dm{};
+MTS_MAC_PROCESS_STATE MacDistMatrixState g_dm{};
 
 inline void dm_logf(const char* fmt, ...) {
     if (!g_dm.log_fn) return;

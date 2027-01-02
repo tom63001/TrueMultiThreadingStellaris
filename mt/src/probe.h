@@ -101,7 +101,7 @@ int probe_register_and_install_hook(
 // Install silent-background USER32 IAT guards on `exe_module`.
 void probe_install_bg_silent_guards(HMODULE exe_module);
 
-// Start background 5-second periodic flush thread.
+// Request a report every five seconds. On 4.6.2 the worker starts on the first AdvanceTick.
 void probe_start_flush_thread();
 
 // Write aggregated profiling JSON report atomically.

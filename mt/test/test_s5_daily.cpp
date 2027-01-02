@@ -12,6 +12,7 @@
 
 #include "mts_sdk/fleet_view.h"
 #include "mts_sdk/galactic_object_view.h"
+#include "mts_sdk/render_pacing_view.h"
 #include "mts_sdk/ship_view.h"
 #include "win64_v462_9281/layouts.g.h"
 
@@ -209,7 +210,7 @@ void test_pool_stress() {
 
 void test_pacing_fixes() {
     check(mts::run_s5_pacing_fixes_selftest(),
-          "S5A7 double ABI + outer-render gate & S5A8 64-fleet TryMidTickRender checkpoint");
+          "S5A7 double ABI + 30/60/240Hz 20.5ms adaptive target + outer-render gate & S5A8 16-fleet TryMidTickRender checkpoint");
 }
 
 void test_phase2d_sparse_pools_and_pass2_bounds() {
@@ -1625,6 +1626,44 @@ void test_phase4c2_s5_daily_validity_contracts() {
     VirtualFree(mock_pe, 0, MEM_RELEASE);
 }
 
+static void test_rc11g_render_pacing_views_s5_daily() {
+    namespace v462 = ::mts::sdk::gen::win64_v462_9281;
+    using IdlerV   = ::mts::sdk::InGameIdlerView<v462::CInGameIdlerLayout>;
+    using AppV     = ::mts::sdk::ApplicationView<v462::CApplicationLayout>;
+    using GfxCfgV  = ::mts::sdk::GraphicsSettingsView<v462::CGraphicsSettingsLayout>;
+
+    static_assert(v462::CInGameIdlerLayout::kApplicationOffset.bytes() == 0xe8u);
+    static_assert(v462::CInGameIdlerLayout::kInMidtickOffset.bytes() == 0x5d0u);
+    static_assert(v462::CApplicationLayout::kGfxSettingsOffset.bytes() == 0x70u);
+    static_assert(v462::CGraphicsSettingsLayout::kRefreshRateAOffset.bytes() == 0x134u);
+    static_assert(v462::CGraphicsSettingsLayout::kRefreshRateBOffset.bytes() == 0x138u);
+
+    alignas(16) std::uint8_t idler_buf[v462::CInGameIdlerLayout::kMinReadableSize]{};
+    alignas(16) std::uint8_t app_buf[v462::CApplicationLayout::kMinReadableSize]{};
+    alignas(16) std::uint8_t cfg_buf[v462::CGraphicsSettingsLayout::kMinReadableSize]{};
+
+    const auto idler = IdlerV::from_raw(idler_buf);
+    const auto app   = AppV::from_raw(app_buf);
+    const auto cfg   = GfxCfgV::from_raw(cfg_buf);
+
+    idler.set_application_ptr(app_buf);
+    idler.set_in_midtick(1u);
+    app.set_gfx_settings_ptr(cfg_buf);
+    cfg.set_refresh_rate_a(165);
+    cfg.set_refresh_rate_b(-1);
+
+    const auto cidler = IdlerV::from_const_raw(idler_buf);
+    const auto capp   = AppV::from_const_raw(app_buf);
+    const auto ccfg   = GfxCfgV::from_const_raw(cfg_buf);
+
+    check(cidler.application_ptr() == app_buf && cidler.in_midtick() == 1u,
+          "RC11-G SDK: InGameIdlerView round-trips application_ptr (+0xe8) and in_midtick (+0x5d0)");
+    check(capp.gfx_settings_ptr() == cfg_buf,
+          "RC11-G SDK: ApplicationView round-trips gfx_settings_ptr (+0x70)");
+    check(ccfg.refresh_rate_a() == 165 && ccfg.refresh_rate_b() == -1,
+          "RC11-G SDK: GraphicsSettingsView preserves signed int32 refresh_rate_a (+0x134) and refresh_rate_b (+0x138)");
+}
+
 } // namespace
 
 int main() {
@@ -1639,6 +1678,7 @@ int main() {
     test_phase3d_country_const_view_s5_daily();
     test_phase3g_entity_handle_views_s5_daily();
     test_phase4c2_s5_daily_validity_contracts();
+    test_rc11g_render_pacing_views_s5_daily();
 
     std::printf("test_s5_daily: %d passed, %d failed\n", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;

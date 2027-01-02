@@ -82,14 +82,14 @@ add_subdirectory(test)
 if(WIN32)
     # Install end-user bundle:
     #   version.dll      <- byte-for-byte copy of internal stellaris_mt.dll
-    #   stellaris_mt.ini <- byte-for-byte copy of mt/dist/stellaris_mt.ini.example
+    #   stellaris_mt.ini <- byte-for-byte copy of mt/dist/stellaris_mt.ini.release
     install(
         FILES "$<TARGET_FILE:stellaris_mt>"
         DESTINATION "."
         RENAME "version.dll"
     )
     install(
-        FILES "${CMAKE_CURRENT_SOURCE_DIR}/dist/stellaris_mt.ini.example"
+        FILES "${CMAKE_CURRENT_SOURCE_DIR}/dist/stellaris_mt.ini.release"
         DESTINATION "."
         RENAME "stellaris_mt.ini"
     )

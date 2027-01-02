@@ -236,7 +236,12 @@
         "opt_s9b_weapon_target",
         "opt_s9c_ship_dmgmath",
         "opt_micro",
-        "opt_s4_micro"
+        "opt_s4_micro",
+        "opt_trail_vb",
+        "opt_j6_b38030_ro_mod_lookup",
+        "opt_e11_dynflag_shortstr",
+        "rv2_fx_bridge",
+        "rv2_pipeline_bridge"
       ],
       "consumer_contracts": {
         "opt_daily": {
@@ -808,6 +813,68 @@
               "max_id"
             ]
           }
+        },
+        "opt_trail_vb": {
+          "required_fields": [
+            "slots",
+            "capacity"
+          ],
+          "functions": {
+            "read_pool_slots": [
+              "slots"
+            ],
+            "read_pool_capacity": [
+              "capacity"
+            ]
+          }
+        },
+        "opt_j6_b38030_ro_mod_lookup": {
+          "required_fields": [
+            "slots",
+            "capacity"
+          ],
+          "functions": {
+            "resolve_country_from_pool": [
+              "slots",
+              "capacity"
+            ]
+          }
+        },
+        "opt_e11_dynflag_shortstr": {
+          "required_fields": [
+            "slots",
+            "capacity"
+          ],
+          "functions": {
+            "try_saved_species": [
+              "slots",
+              "capacity"
+            ]
+          }
+        },
+        "rv2_fx_bridge": {
+          "required_fields": [
+            "capacity",
+            "slots"
+          ],
+          "functions": {
+            "resolve_viewed_gal_handle": [
+              "capacity",
+              "slots"
+            ]
+          }
+        },
+        "rv2_pipeline_bridge": {
+          "required_fields": [
+            "slots",
+            "capacity"
+          ],
+          "functions": {
+            "viewed_ship_count": [
+              "slots",
+              "capacity"
+            ]
+          }
         }
       },
       "candidate_consumers": []
@@ -872,7 +939,12 @@
         "opt_s9b_weapon_target",
         "opt_s9c_ship_dmgmath",
         "opt_micro",
-        "opt_s4_micro"
+        "opt_s4_micro",
+        "opt_trail_vb",
+        "opt_j6_b38030_ro_mod_lookup",
+        "opt_e11_dynflag_shortstr",
+        "rv2_fx_bridge",
+        "rv2_pipeline_bridge"
       ],
       "consumer_contracts": {
         "opt_daily": {
@@ -1273,6 +1345,56 @@
               "object"
             ]
           }
+        },
+        "opt_trail_vb": {
+          "required_fields": [
+            "object"
+          ],
+          "functions": {
+            "read_pool_slot_obj": [
+              "object"
+            ]
+          }
+        },
+        "opt_j6_b38030_ro_mod_lookup": {
+          "required_fields": [
+            "object"
+          ],
+          "functions": {
+            "resolve_country_from_pool": [
+              "object"
+            ]
+          }
+        },
+        "opt_e11_dynflag_shortstr": {
+          "required_fields": [
+            "object"
+          ],
+          "functions": {
+            "try_saved_species": [
+              "object"
+            ]
+          }
+        },
+        "rv2_fx_bridge": {
+          "required_fields": [
+            "object"
+          ],
+          "functions": {
+            "resolve_viewed_gal_handle": [
+              "object"
+            ]
+          }
+        },
+        "rv2_pipeline_bridge": {
+          "required_fields": [
+            "object"
+          ],
+          "functions": {
+            "viewed_ship_count": [
+              "object"
+            ]
+          }
         }
       },
       "candidate_consumers": []
@@ -1352,6 +1474,159 @@
             ],
             "extract_v462_cstr": [
               "bx_ptr"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "semantic_id": "clausewitz.CFlagLookupTable",
+      "cpp_name": "CFlagLookupTable",
+      "status": "verified",
+      "min_readable_size": 24,
+      "alignment": 8,
+      "fields": [
+        {
+          "name": "entries_ptr",
+          "semantic_id": "clausewitz.CFlagLookupTable.entries_ptr",
+          "offset": 0,
+          "type": "pointer64",
+          "access": "read"
+        },
+        {
+          "name": "mask",
+          "semantic_id": "clausewitz.CFlagLookupTable.mask",
+          "offset": 12,
+          "type": "uint32",
+          "access": "read"
+        },
+        {
+          "name": "max_lookups",
+          "semantic_id": "clausewitz.CFlagLookupTable.max_lookups",
+          "offset": 16,
+          "type": "uint8",
+          "access": "read"
+        }
+      ],
+      "provenance": {
+        "method": "static_disassembly_and_unit_parity",
+        "verified_against_target": "win64_v462_9281",
+        "summary": "The 9281 read-only flag lookup loads the current entry base, low mask word and trailing sentinel distance on each call. There is no cached flag value or engine address in the formatted key."
+      },
+      "evidence": [
+        {
+          "rva": "0x01c407fc",
+          "symbol": "CFlagDatabase::LookupRO hash bucket selection",
+          "detail": "0x01c407fc loads 0x033671dc. Sign extension uses the low dword. 0x01c4080e scales the masked index by 64. 0x01c40812 adds the live pointer at 0x033671d0."
+        },
+        {
+          "rva": "0x01c4085f",
+          "symbol": "CFlagDatabase::LookupRO end slot",
+          "detail": "0x01c4085f loads a byte at 0x033671e0. 0x01c40866..0x01c40873 select the end entry at mask + 1 + this byte."
+        }
+      ],
+      "consumers": [
+        "opt_e11_dynflag_shortstr"
+      ],
+      "candidate_consumers": [],
+      "consumer_contracts": {
+        "opt_e11_dynflag_shortstr": {
+          "required_fields": [
+            "entries_ptr",
+            "mask",
+            "max_lookups"
+          ],
+          "functions": {
+            "try_read_live_flag": [
+              "entries_ptr",
+              "mask",
+              "max_lookups"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "semantic_id": "clausewitz.CFlagLookupBucket",
+      "cpp_name": "CFlagLookupBucket",
+      "status": "verified",
+      "min_readable_size": 64,
+      "alignment": 8,
+      "known_exact_size": 64,
+      "fields": [
+        {
+          "name": "probe_distance",
+          "semantic_id": "clausewitz.CFlagLookupBucket.probe_distance",
+          "offset": 4,
+          "type": "uint8",
+          "access": "read"
+        },
+        {
+          "name": "key_storage",
+          "semantic_id": "clausewitz.CFlagLookupBucket.key_storage",
+          "offset": 24,
+          "type": "pointer64",
+          "access": "read"
+        },
+        {
+          "name": "key_size",
+          "semantic_id": "clausewitz.CFlagLookupBucket.key_size",
+          "offset": 40,
+          "type": "uint32",
+          "access": "read"
+        },
+        {
+          "name": "key_capacity",
+          "semantic_id": "clausewitz.CFlagLookupBucket.key_capacity",
+          "offset": 48,
+          "type": "uint64",
+          "access": "read"
+        },
+        {
+          "name": "value",
+          "semantic_id": "clausewitz.CFlagLookupBucket.value",
+          "offset": 56,
+          "type": "uint16",
+          "access": "read"
+        }
+      ],
+      "provenance": {
+        "method": "static_disassembly_and_unit_parity",
+        "verified_against_target": "win64_v462_9281",
+        "summary": "Read-only Robin Hood table bucket. SSO uses the bytes at key_storage if capacity is below 16. The key length comparison uses only the low dword and both keys must match byte for byte. The element stride is 64 bytes."
+      },
+      "evidence": [
+        {
+          "rva": "0x01c40819",
+          "symbol": "CFlagDatabase::LookupRO probe",
+          "detail": "0x01c40819 and 0x01c40859 compare byte +4 with the one-based search distance. The pointer advances by 0x40 bytes at 0x01c40852."
+        },
+        {
+          "rva": "0x01c40830",
+          "symbol": "CFlagDatabase::LookupRO key and result",
+          "detail": "0x01c40830..0x01c40850 select inline +24 or indirect key data using the qword capacity +48, then compare the low dword length +40 and the bytes. 0x01c4087a tests distance 255 before 0x01c40894 reads uint16 +56."
+        }
+      ],
+      "consumers": [
+        "opt_e11_dynflag_shortstr"
+      ],
+      "candidate_consumers": [],
+      "consumer_contracts": {
+        "opt_e11_dynflag_shortstr": {
+          "required_fields": [
+            "probe_distance",
+            "key_storage",
+            "key_size",
+            "key_capacity",
+            "value"
+          ],
+          "functions": {
+            "try_read_live_flag": [
+              "probe_distance",
+              "key_storage",
+              "key_size",
+              "key_capacity",
+              "value"
             ]
           }
         }

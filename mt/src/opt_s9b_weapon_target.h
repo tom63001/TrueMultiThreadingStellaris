@@ -168,7 +168,7 @@ struct alignas(64) ShipTargetHotEntry {
     uint32_t    ship_handle;       // +0x38 (4B): [info + 0x38] target ship handle
     uint16_t    target_flags;      // +0x3c (2B): [attr + 0x3c] target bonus bitmask
     int8_t      size_factor_units; // +0x3e (1B): k in [0..127] when size_factor == k * 100000, else -1
-    uint8_t     hot_flags;         // +0x3f (1B): kS9bHotFlag* bitmask
+    uint8_t     hot_flags;         // +0x3f (1B): low 4 kS9bHotFlag* bits, high 4 local damage class
 };
 #ifdef _MSC_VER
 #pragma warning(pop)
@@ -256,6 +256,8 @@ struct S9bWeaponTargetStatsSnapshot {
 
     uint64_t verify_checks               = 0;
     uint64_t verify_mismatches           = 0;
+    uint64_t damage_rechecks             = 0;
+    uint64_t damage_mismatches           = 0;
 };
 
 // ============================================================================
@@ -282,6 +284,8 @@ bool    s9b_check_firing_arc_exact(
     int64_t* (__fastcall* fn_atan2)(int64_t* out, const int64_t* y, const int64_t* x)) noexcept;
 
 struct S9bTestHarnessConfig {
+    bool reuse_damage = false;
+    bool check_damage = false;
     const uint8_t*        game_state          = nullptr;
     const uint8_t*        ship_pool           = nullptr;
     const void*           null_ship           = nullptr;

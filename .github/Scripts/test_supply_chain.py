@@ -13,8 +13,9 @@ directories (never mutating repository files or `mt/build/`):
      and Grype/pip-audit DB unavailable / non-zero error exit blocking).
   3. Safe candidate extraction & dual-engine malware scan verification (`extract_and_verify_candidate.py`
      blocking `../` traversal, nested dirs, POSIX symlinks, duplicates, extra/oversized entries;
-     Defender exit-0-with-threat, exit-0-missing-file, exit-0-mutated-hash blocking in both
-     `verify_security_scans.py` and `scan_defender.ps1`; ClamAV exit 1, exit 2, skipped file count,
+     Defender exit-0-with-threat, skipped/uncertain per-file scan output, exit-0-missing-file, and
+     exit-0-mutated-hash blocking across archive + both DLLs (`-Scan -ScanType 3 -File <Target> -DisableRemediation`)
+     in both `verify_security_scans.py` and `scan_defender.ps1`; ClamAV exit 1, exit 2, skipped file count,
      excluded line, and stale DB blocking; plus a REAL live Microsoft Defender scan on Windows when
      Defender is enabled).
   4. Release gate provenance & tamper rejection (`verify_release_gate.py` rejecting cross-`run_id`
@@ -699,6 +700,7 @@ def test_3_candidate_extraction_and_malware_scans(tmp_root: str) -> None:
     now_clam_date = datetime.datetime.now(datetime.timezone.utc).strftime("%a %b %d %H:%M:%S %Y")
     clam_ver_str = f"ClamAV 1.4.1/27490/{now_clam_date}"
 
+    clean_output = "Scan starting...\r\nScan finished.\r\nScanning <SCAN_TARGET> found no threats."
     valid_defender = {
         "schema_version": 1,
         "scanner": "microsoft-defender",
@@ -719,6 +721,7 @@ def test_3_candidate_extraction_and_malware_scans(tmp_root: str) -> None:
                 "file_name": "stellaris_mt_universal_win64.zip",
                 "status": "clean",
                 "mpcmdrun_exit_code": 0,
+                "mpcmdrun_output": clean_output,
                 "pre_exists": True,
                 "post_exists": True,
                 "pre_sha256": hashes["win_zip_sha256"],
@@ -731,6 +734,7 @@ def test_3_candidate_extraction_and_malware_scans(tmp_root: str) -> None:
                 "file_name": "version.dll",
                 "status": "clean",
                 "mpcmdrun_exit_code": 0,
+                "mpcmdrun_output": clean_output.replace("\r\n", "\n"),
                 "pre_exists": True,
                 "post_exists": True,
                 "pre_sha256": hashes["dll_sha256"],
@@ -743,6 +747,7 @@ def test_3_candidate_extraction_and_malware_scans(tmp_root: str) -> None:
                 "file_name": "version.dll",
                 "status": "clean",
                 "mpcmdrun_exit_code": 0,
+                "mpcmdrun_output": clean_output,
                 "pre_exists": True,
                 "post_exists": True,
                 "pre_sha256": hashes["dll_sha256"],
@@ -796,6 +801,34 @@ def test_3_candidate_extraction_and_malware_scans(tmp_root: str) -> None:
         "Defender exit 0 with threat detection record",
     )
 
+    skipped = clean_output.replace("found no threats.", "was skipped.")
+    for target_idx in (0, 1, 2):
+        for output in (
+            skipped,
+            None,
+            "",
+            "Scan finished.",
+            skipped + "\n" + clean_output,
+            clean_output.replace("<SCAN_TARGET>", "another.dll"),
+        ):
+            doc = copy.deepcopy(valid_defender)
+            doc["targets"][target_idx]["mpcmdrun_output"] = output
+            _assert_rc(
+                run_scan_verify(doc, valid_clam_log, 0),
+                False,
+                f"Defender unconfirmed scan on target[{target_idx}]",
+            )
+    stale_def = copy.deepcopy(valid_defender)
+    stale_def["engine"]["signature_last_updated_utc"] = (
+        datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=10)
+    ).strftime("%Y-%m-%dT%H:%M:%SZ")
+    _assert_rc(run_scan_verify(stale_def, valid_clam_log, 0), False, "Defender stale signature age (>168h)")
+    missing_ext = copy.deepcopy(valid_defender)
+    missing_ext["targets"] = missing_ext["targets"][:2]
+    missing_ext["files_scanned"] = 2
+    _assert_rc(run_scan_verify(missing_ext, valid_clam_log, 0), False, "Defender missing extracted_dll role")
+    print("  [PASS] Skipped, ambiguous, stale-signature and incomplete-role Defender scans blocked despite exit 0")
+
     # Defender exit code 0 BUT file quarantined (post_exists=False) -> BLOCKED
     def_quarantined = copy.deepcopy(valid_defender)
     def_quarantined["targets"][1]["post_exists"] = False
@@ -839,15 +872,30 @@ def test_3_candidate_extraction_and_malware_scans(tmp_root: str) -> None:
         ps_exe = shutil.which("pwsh") or shutil.which("powershell.exe")
         if ps_exe:
             scan_ps1 = os.path.join(SCRIPT_DIR, "scan_defender.ps1")
-            # Simulated PowerShell harness: MpCmdRun exits 0, but Get-MpThreatDetection reports a threat on target!
+            # Simulated PowerShell harness: verifies exact `-Scan -ScanType 3 -File <Target> -DisableRemediation`
+            # invocation, exit-0 threat detection blocking, and per-file clean proof across archive + both DLLs!
             sim_target = os.path.join(mdir, "sim_exit0_target.bin")
             with open(sim_target, "wb") as f:
                 f.write(b"benign test bytes for exit-0 threat simulation")
-            mock_mp = os.path.join(mdir, "MockMpCmdRun.cmd")
-            with open(mock_mp, "w", encoding="ascii") as f:
-                f.write("@echo off\r\necho Scan finished.\r\nexit /b 0\r\n")
+            mock_mp = os.path.join(mdir, "MockMpCmdRun.ps1")
+            with open(mock_mp, "w", encoding="ascii", newline="\n") as f:
+                f.write(
+                    "if ($args.Count -ne 6 -or $args[0] -ne '-Scan' -or $args[1] -ne '-ScanType' -or "
+                    "\"$($args[2])\" -ne '3' -or $args[3] -ne '-File' -or $args[5] -ne '-DisableRemediation') {\n"
+                    "  Write-Error \"Unexpected MpCmdRun args: $($args -join ' ')\"\n"
+                    "  exit 2\n"
+                    "}\n"
+                    "'Scan starting...'\n"
+                    "'Scan finished.'\n"
+                    "if (-not [string]::IsNullOrEmpty($global:skipSubstring) -and $args[4].Contains($global:skipSubstring)) {\n"
+                    "  \"Scanning $($args[4]) was skipped.\"\n"
+                    "} else {\n"
+                    "  \"Scanning $($args[4]) $global:result\"\n"
+                    "}\n"
+                    "exit 0\n"
+                )
             sim_rep = os.path.join(mdir, "sim_def_rep.json")
-            ps_harness = (
+            ps_common = (
                 "$global:callCount = 0; "
                 "function global:Get-MpComputerStatus { "
                 "  [PSCustomObject]@{ AMServiceEnabled=$true; AntivirusEnabled=$true; "
@@ -856,7 +904,7 @@ def test_3_candidate_extraction_and_malware_scans(tmp_root: str) -> None:
                 "}; "
                 "function global:Get-MpThreatDetection { "
                 "  $global:callCount++; "
-                "  if ($global:callCount -ge 2) { "
+                "  if ($global:callCount -ge 2 -and $global:simulateThreat) { "
                 f"    @([PSCustomObject]@{{ DetectionID='SIM-DET-1'; ThreatID=999; ActionSuccess=$true; "
                 f"       InitialDetectionTime=[DateTime]::UtcNow; LastThreatStatusChangeTime=[DateTime]::UtcNow; "
                 f"       Resources=@('file:_{sim_target}') }}) "
@@ -865,16 +913,78 @@ def test_3_candidate_extraction_and_malware_scans(tmp_root: str) -> None:
                 f"$scriptText = Get-Content -LiteralPath '{scan_ps1}' -Raw; "
                 f"$patched = $scriptText.Replace('$mpCmdRun = Resolve-MpCmdRunExecutable', '$mpCmdRun = ''{mock_mp}'''); "
                 "$sb = [scriptblock]::Create($patched); "
-                f"& $sb -TargetFiles @('{sim_target}') -ReportOut '{sim_rep}'"
             )
-            sim_proc = subprocess.run(
-                [ps_exe, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_harness],
+            ps_single = ps_common + f"& $sb -TargetFiles @('{sim_target}') -ReportOut '{sim_rep}'"
+            for result, threat, ok in (
+                ("found no threats.", False, True),
+                ("found no threats.", True, False),
+                ("was skipped.", False, False),
+                ("unknown.", False, False),
+            ):
+                setup = (
+                    f"$global:result = '{result}'; "
+                    f"$global:simulateThreat = ${str(threat).lower()}; "
+                    "$global:skipSubstring = ''; "
+                )
+                sim_proc = subprocess.run(
+                    [ps_exe, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", setup + ps_single],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                _assert_rc(sim_proc, ok, f"scan_defender.ps1 result={result} threat={threat}")
+                with open(sim_rep, encoding="utf-8") as rep:
+                    scan = json.load(rep)
+                assert scan["targets"][0]["status"] == ("clean" if ok else "failed")
+                assert scan["overall_status"] == ("passed" if ok else "failed")
+
+            # Candidate+Extracted 3-target mode: verify clean 3-role report passes verify_security_scans.py,
+            # while skipping ANY single target (ZIP, standalone DLL, or extracted DLL) or omitting -ExtractedDir fails!
+            cand_rep = os.path.join(mdir, "sim_cand_rep.json")
+            ps_cand = ps_common + f"& $sb -CandidateDir '{win_dir}' -ExtractedDir '{ext_w_dir}' -ReportOut '{cand_rep}'"
+            for skip_sub, expect_ok in (
+                ("", True),
+                ("stellaris_mt_universal_win64.zip", False),
+                (os.path.join(win_dir, "version.dll"), False),
+                (os.path.join(ext_w_dir, "version.dll"), False),
+            ):
+                setup = (
+                    "$global:result = 'found no threats.'; "
+                    "$global:simulateThreat = $false; "
+                    f"$global:skipSubstring = '{skip_sub}'; "
+                )
+                cproc = subprocess.run(
+                    [ps_exe, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", setup + ps_cand],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                _assert_rc(cproc, expect_ok, f"scan_defender.ps1 3-target candidate skip={skip_sub!r}")
+                with open(cand_rep, encoding="utf-8") as rep:
+                    cdoc = json.load(rep)
+                _assert_rc(
+                    run_scan_verify(cdoc, valid_clam_log, 0),
+                    expect_ok,
+                    f"verify_security_scans.py on scan_defender.ps1 3-target skip={skip_sub!r}",
+                )
+            no_ext_proc = subprocess.run(
+                [
+                    ps_exe,
+                    "-NoProfile",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-Command",
+                    ps_common + f"& $sb -CandidateDir '{win_dir}' -ReportOut '{cand_rep}'",
+                ],
                 capture_output=True,
                 text=True,
                 check=False,
             )
-            _assert_rc(sim_proc, False, "scan_defender.ps1 simulated exit-0 with Get-MpThreatDetection record")
-            print("  [PASS] scan_defender.ps1 PowerShell logic blocks MpCmdRun exit-0 when Get-MpThreatDetection matches")
+            _assert_rc(no_ext_proc, False, "scan_defender.ps1 -CandidateDir without -ExtractedDir")
+            print(
+                "  [PASS] PowerShell verified `-Scan -ScanType 3 -File <Target> -DisableRemediation` and blocked "
+                "exit-0 threats + skipped/unknown scans across archive and both DLLs"
+            )
 
             # Check if real Microsoft Defender is enabled on this host and run a live scan!
             chk = subprocess.run(
@@ -913,6 +1023,11 @@ def test_3_candidate_extraction_and_malware_scans(tmp_root: str) -> None:
                 live_doc = json.load(open(live_rep, "r", encoding="utf-8"))
                 assert live_doc["overall_status"] == "passed" and live_doc["files_scanned"] == 3
                 assert "Users\\" not in json.dumps(live_doc), "Personal path leaked in live Defender report!"
+                _assert_rc(
+                    run_scan_verify(live_doc, valid_clam_log, 0),
+                    True,
+                    "verify_security_scans.py on live local Defender report",
+                )
                 print(
                     f"  [PASS] Live Microsoft Defender engine scanned 3 Windows candidate files clean "
                     f"(sig={live_doc['engine']['signature_version']}, 0 leaked paths)"

@@ -4,6 +4,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <vector>
 
 namespace mts::s9 {
 
@@ -116,6 +117,22 @@ inline constexpr uint32_t kGetObserverOrLocalCountry  = 0x00303740u;
 inline constexpr uint32_t kCalcHullRatioFixed         = 0x00dd3500u;
 inline constexpr uint32_t kCopyShipColorUniforms      = 0x00fcf520u;
 inline constexpr uint32_t kGetShipColorSource         = 0x01037180u;
+inline constexpr uint32_t kWeapGetProjGfx             = 0x00728b10u;
+inline constexpr uint32_t kShipSectionGetWeapon       = 0x00736760u;
+inline constexpr uint32_t kWeaponResolveTarget        = 0x00733ed0u;
+inline constexpr uint32_t kShipGetGfxCulture          = 0x00dc4220u;
+inline constexpr uint32_t kShipIsTractored            = 0x00dcb0e0u;
+inline constexpr uint32_t kAuraGetTemplate            = 0x00eb47f0u;
+inline constexpr uint32_t kEntityUpdateFade           = 0x010c1a80u;
+inline constexpr uint32_t kEntityGetLocatorWorldMat   = 0x010caca0u;
+inline constexpr uint32_t kMat4MulInPlace             = 0x010d1380u;
+inline constexpr uint32_t kExtractMatrixMaxScale      = 0x010d8860u;
+inline constexpr uint32_t kBeamMgrAddBeam             = 0x0150a0f0u;
+inline constexpr uint32_t kSectionGetShipSection      = 0x0152da30u;
+inline constexpr uint32_t kUpdateSectionTurrets       = 0x0152db30u;
+inline constexpr uint32_t kMeshGetModelLocatorMat     = 0x01c455f0u;
+inline constexpr uint32_t kMeshGetBoneWorldMat        = 0x01c456d0u;
+inline constexpr uint32_t kParticleSysSetScale        = 0x01c49250u;
 
 // Devirtualized known engine vtable targets
 inline constexpr uint32_t kFnRetTrue                  = 0x001c9600u; // mov al, 1; ret
@@ -129,6 +146,8 @@ inline constexpr uint32_t kTrailFadeStepFloat         = 0x027a316cu; // float 0.
 inline constexpr uint32_t kFixedDivisorFloat          = 0x027a34e8u; // float 100000.0f
 inline constexpr uint32_t kInMidTickRenderFlag        = 0x02a35848u; // uint8_t
 inline constexpr uint32_t kInMidTickRenderFlag2       = 0x02a359c0u; // uint8_t
+inline constexpr uint32_t kInParallelBlockByte        = 0x02a42688u; // uint8_t g_bInParallelBlock
+inline constexpr uint32_t kVisualPrngSeedGlobal       = 0x02ab1680u; // uint64_t visual PRNG state
 inline constexpr uint32_t kSdlVideoDevicePtr          = 0x02b21568u; // SDL_VideoDevice*
 inline constexpr uint32_t kFleetPoolPtr               = 0x03357ba0u; // CEntityPool<CFleet>*
 inline constexpr uint32_t kNullCountryPtr             = 0x03358118u; // CCountry*
@@ -365,5 +384,155 @@ void            append_s9d_sys3d_render_json(char* buf, size_t buf_cap, size_t* 
 // MidTickRender is requested within the SAME frozen-coordinate simulation sub-tick inside
 // 3D Solar-System View while no live user camera/mouse/keyboard interaction is active.
 bool            s9d_should_allow_midtick_render() noexcept;
+
+// Fast 16ms-throttled foreground/non-minimized window visibility query (0 raw offsets in callers).
+bool            s9d_is_window_active() noexcept;
+
+// V2.2 Deterministic 16-Core Ship Update, Per-Ship Beam Buffering & Lockstep Verifier Types
+struct S9dBeamRecord {
+    void*   arr_rcx  = nullptr;
+    int32_t idx_edx  = 0;
+    uint8_t bytes[72]{};
+};
+
+struct S9dEmitterVerifyItem {
+    void* em_obj = nullptr;
+    float world_mat[16]{};
+};
+
+struct S9dRv2PrewarmInfo {
+    uint32_t predicted_nodes = 0u;
+    uint16_t topo_slot       = 0xFFFFu;
+    bool     par_cutover_ok  = false;
+};
+
+struct S9dShipParConfig {
+    bool     enable               = false;
+    uint32_t threads              = 0u;   // 0 = auto topology (up to 16), 1..64 = explicit
+    uint32_t verify_stride        = 0u;   // 0 = off, N >= 1 = lockstep shadow verify every N frames
+    uint64_t primary_core_mask    = 0ULL; // optional primary CCD / P-core mask from topology
+    uint64_t secondary_core_mask  = 0ULL; // optional secondary CCD / offload mask from topology
+};
+
+struct S9dShipParStats {
+    bool     enabled              = false;
+    bool     pool_initialized     = false;
+    uint32_t total_threads        = 0u; // 1 = main thread only, K = main + (K-1) persistent workers
+    uint64_t par_frames           = 0u;
+    uint64_t par_ships_eligible   = 0u;
+    uint64_t par_ships_hull_only  = 0u; // Stage-A 16-core hull pose + Post-Pass turrets/cutover
+    uint64_t par_ships_serial     = 0u;
+    uint64_t par_beams_buffered   = 0u;
+    uint64_t par_beams_merged     = 0u;
+    uint64_t verify_frames        = 0u;
+    uint64_t verify_ships         = 0u;
+    uint64_t verify_mismatches    = 0u;
+    int64_t  pre_pass_qpc_sum     = 0;
+    int64_t  par_pass_qpc_sum     = 0;
+    int64_t  post_pass_qpc_sum    = 0;
+    uint64_t rej_turret_direct    = 0u;
+    uint64_t rej_turret_domino    = 0u;
+};
+
+// Optional zero-RVA-overlap Render Pipeline V2 scene-cutover hooks registered by
+// `rv2_scene_bridge` at runtime (keeps opt_s9d_sys3d_render standalone & 0 overhead when off).
+struct S9dRv2SceneHooks {
+    void (*on_begin_frame)(
+        void* mgr, float dt_real, float dt_sim, const void* gs, const void* idler,
+        int32_t viewed_sys_h, bool game_paused) noexcept = nullptr;
+    void (*on_leave_or_switch_system)(int32_t new_viewed_sys) noexcept = nullptr;
+    void (*on_ship_destroyed)(void* ship_gfx, void* root_pdx_ent) noexcept = nullptr;
+    bool (*try_skip_ensure_entities)(
+        void* ship_gfx, void* ship, void* hull_ent, int32_t design_idx,
+        float dt_eff, bool* out_skip_pose) noexcept = nullptr;
+    void (*on_pose_scope)(void* root_pdx_ent) noexcept = nullptr;
+    bool (*try_ship_cutover)(
+        void* ship_gfx, void* ship, void* fleet, void* root_pdx_ent,
+        float dt_eff, float dt_real, bool is_death_fading) noexcept = nullptr;
+    void (*on_end_frame)() noexcept = nullptr;
+
+    // V2.2 Deterministic 16-Core Ship Parallelism & All-Ship Stamping Hooks
+    void (*par_begin_prepass)(int32_t active_cnt) noexcept = nullptr;
+    bool (*par_prewarm_ship)(
+        int32_t ship_idx, void* ship_gfx, void* ship, void* fleet, void* root_pdx_ent,
+        int32_t design_idx, bool is_death_fading, S9dRv2PrewarmInfo* out_info) noexcept = nullptr;
+    void (*par_commit_slices)(
+        const uint32_t* node_bases, const uint32_t* node_cnts,
+        int32_t active_cnt, uint32_t total_pred_nodes) noexcept = nullptr;
+    void (*par_enter_worker_ship)(
+        int32_t ship_idx, uint8_t stage, void* root_pdx_ent,
+        uint16_t topo_slot, int32_t design_idx) noexcept = nullptr;
+    void (*par_leave_worker_ship)() noexcept = nullptr;
+    void (*par_run_section_turrets)(
+        void* section_gfx, float dt_eff, float hull_yaw, void* scene_gfx) noexcept = nullptr;
+    bool (*par_cutover_ship_worker)(
+        int32_t ship_idx, uint16_t topo_slot, uint32_t node_base, uint32_t node_cnt,
+        void* ship_gfx, void* ship, void* fleet, void* root_pdx_ent, float dt_real) noexcept = nullptr;
+    void (*par_postpass_merge_ship)(
+        int32_t ship_idx, uint16_t topo_slot, void* root_pdx_ent) noexcept = nullptr;
+    uint32_t (*par_begin_serial_ship)(int32_t orig_ship_idx) noexcept = nullptr;
+    uint32_t (*par_end_serial_ship)(uint32_t start_base) noexcept = nullptr;
+    void (*par_end_postpass)(
+        const uint8_t* is_par_ship, const uint32_t* actual_bases, const uint32_t* actual_cnts,
+        int32_t final_active_cnt, bool any_count_changed) noexcept = nullptr;
+
+    // V2.2 In-Process Lockstep Shadow Verifier (VERIFY=N) Snapshot / Rollback / Compare Hooks
+    void (*verify_save_pre_state)() noexcept = nullptr;
+    void (*verify_capture_output)(
+        bool is_ref_unstamped,
+        std::vector<uint8_t>* out_pose_nodes_bytes,
+        std::vector<S9dEmitterVerifyItem>* out_emitters) noexcept = nullptr;
+    void (*verify_restore_pre_state)() noexcept = nullptr;
+    void (*verify_capture_par_subset_output)(
+        uint32_t par_slice_nodes,
+        std::vector<uint8_t>* out_pose_nodes_bytes,
+        std::vector<S9dEmitterVerifyItem>* out_emitters) noexcept = nullptr;
+    uint32_t (*verify_get_cursors)(size_t* out_stamped_cnt) noexcept = nullptr;
+    void (*verify_ref_record_ship_slice)(
+        bool is_par_ship,
+        int32_t ship_idx,
+        uint32_t par_pred_base,
+        uint32_t node_before,
+        size_t stamped_before,
+        std::vector<uint8_t>* io_ref_par_pose_bytes,
+        std::vector<void*>* io_ref_par_stamped_roots) noexcept = nullptr;
+    void (*verify_collect_unstamped_for_roots)(
+        const std::vector<void*>& roots,
+        std::vector<S9dEmitterVerifyItem>* out_emitters) noexcept = nullptr;
+    void (*verify_save_mid_old_wms)(const uint8_t* mid_serial_mask, int32_t active_cnt) noexcept = nullptr;
+    void (*verify_replay_mid_old_wms)() noexcept = nullptr;
+    uint32_t (*verify_cand_replay_mid_ship)(int32_t ship_idx) noexcept = nullptr;
+    bool (*par_can_finish_pose)(int32_t index, uint16_t slot, void* root, void* ship_gfx, void* ship) noexcept = nullptr;
+    void (*par_check_pose)(int32_t index, void* root, void* gfx, void* ship, int32_t design) noexcept = nullptr;
+};
+void            set_s9d_rv2_scene_hooks(const S9dRv2SceneHooks* hooks) noexcept;
+bool dispatch_s9d_upload(int32_t count, void (*fn)(void*, int32_t, int32_t) noexcept, void* ctx) noexcept;
+void            set_s9d_ship_par_config(const S9dShipParConfig& cfg, bool start_workers_immediately = true) noexcept;
+S9dShipParStats get_s9d_ship_par_stats() noexcept;
+void            reset_s9d_ship_par_stats_for_test() noexcept;
+
+using S9dBeamMgrAddFn = void (__fastcall*)(void* arr_rcx, int32_t idx_edx, const void* beam72_r8);
+void            set_s9d_beam_add_trampoline(S9dBeamMgrAddFn orig_fn) noexcept;
+bool            s9d_try_buffer_parallel_beam(void* arr_rcx, int32_t idx_edx, const void* beam72_r8) noexcept;
+bool            s9d_try_get_old_ship_target_hit_pos(const void* tgt_sg, float* out_pos3, const void* hit_loc) noexcept;
+int32_t         s9d_current_parallel_ship_index() noexcept;
+int32_t         s9d_current_ship_order_index() noexcept;
+void            s9d_sync_entity_emitters_world_mat(void* em_ent, const float* em_ent_world_mat16) noexcept;
+void            s9d_read_emitter_world_mat(const void* em_obj, float out_world_mat16[16]) noexcept;
+
+// Optional zero-RVA-overlap Render Pipeline V2 MidTick light skip callback registered by
+// `rv2_pipeline_bridge` (skips CShipGraphicsManager::Update on lightweight MidTick frames).
+using S9dRv2PipelineSkipFn = bool (*)(void* mgr, float dt_real, float dt_sim, void* view_ctx) noexcept;
+void            set_s9d_rv2_pipeline_skip_cb(S9dRv2PipelineSkipFn cb) noexcept;
+
+// V2.1 `dt`-conserving pipeline filter callback:
+//   - Returns true on lightweight frames (accumulating `*io_dt_real` & `*io_dt_sim` for conservation).
+//   - Returns false on full frames (adding accumulated `(dt_real, dt_sim)` onto `(*io_dt_real, *io_dt_sim)`
+//     and resetting accumulators so ship pursuit, dissolve, beams, shield decay & trails suffer 0 lag!).
+// Setting *out_native_hits requests the original per-render hit clock. A null
+// output means the manager cannot separate the hit phase on this invocation.
+using S9dRv2PipelineDtFilterFn = bool (*)(void* mgr, float* io_dt_real, float* io_dt_sim,
+                                         void* view_ctx, bool* out_native_hits) noexcept;
+void            set_s9d_rv2_pipeline_dt_filter_cb(S9dRv2PipelineDtFilterFn cb) noexcept;
 
 } // namespace mts::s9

@@ -138,9 +138,33 @@ class S9aWorkerPool {
 public:
     using TaskFn = void (*)(void* ctx, uint32_t worker_idx, uint32_t num_workers) noexcept;
 
-    void configure(uint32_t total_threads, uint64_t affinity_mask) noexcept {
-        total_threads_ = (total_threads < 1u) ? 1u : (total_threads > 16u ? 16u : total_threads);
-        affinity_mask_ = affinity_mask;
+    void configure(
+        uint32_t total_threads,
+        uint64_t affinity_mask,
+        bool     dekker_enabled   = false,
+        uint32_t keep_warm_pauses = 1024u,
+        uint32_t tail_spin_pauses = 512u) noexcept
+    {
+        total_threads_    = (total_threads < 1u) ? 1u : (total_threads > 16u ? 16u : total_threads);
+        affinity_mask_    = affinity_mask;
+        dekker_enabled_   = dekker_enabled;
+        keep_warm_pauses_.store(keep_warm_pauses, std::memory_order_relaxed);
+        tail_spin_pauses_.store(tail_spin_pauses, std::memory_order_relaxed);
+    }
+
+    uint64_t dekker_fast_dispatches() const noexcept {
+        return dekker_fast_dispatches_.load(std::memory_order_relaxed);
+    }
+    uint64_t wake_all_calls() const noexcept {
+        return wake_all_calls_.load(std::memory_order_relaxed);
+    }
+    uint64_t main_spin_yields() const noexcept {
+        return main_spin_yields_.load(std::memory_order_relaxed);
+    }
+    void reset_counters() noexcept {
+        dekker_fast_dispatches_.store(0u, std::memory_order_relaxed);
+        wake_all_calls_.store(0u, std::memory_order_relaxed);
+        main_spin_yields_.store(0u, std::memory_order_relaxed);
     }
 
     uint32_t total_threads() const noexcept { return total_threads_; }
@@ -192,11 +216,25 @@ public:
         job_num_workers_ = n;
         remaining_.store(bg, std::memory_order_release);
 
-        {
+        if (dekker_enabled_) {
+            // Lock-free seq_cst Dekker wakeup: avoids unconditional SRWLOCK acquire/release
+            // and WakeAllConditionVariable syscalls while workers stay hot in keep-warm spin.
+            // Paired with worker's seq_cst sleeping_count_++ -> gen_ load + locked re-check.
+            gen_.fetch_add(1u, std::memory_order_seq_cst);
+            if (sleeping_count_.load(std::memory_order_seq_cst) != 0u) {
+                AcquireSRWLockExclusive(&lock_);
+                WakeAllConditionVariable(&cv_);
+                ReleaseSRWLockExclusive(&lock_);
+                wake_all_calls_.fetch_add(1u, std::memory_order_relaxed);
+            } else {
+                dekker_fast_dispatches_.fetch_add(1u, std::memory_order_relaxed);
+            }
+        } else {
             AcquireSRWLockExclusive(&lock_);
             gen_.fetch_add(1u, std::memory_order_release);
             if (sleeping_count_.load(std::memory_order_acquire) > 0u) {
                 WakeAllConditionVariable(&cv_);
+                wake_all_calls_.fetch_add(1u, std::memory_order_relaxed);
             }
             ReleaseSRWLockExclusive(&lock_);
         }
@@ -204,12 +242,14 @@ public:
         // Main thread runs slice 0 concurrently with background workers 1..n-1
         fn(ctx, 0u, n);
 
+        const uint32_t tail_limit = tail_spin_pauses_.load(std::memory_order_relaxed);
         uint32_t spin = 0u;
         while (remaining_.load(std::memory_order_acquire) != 0u) {
-            if (spin < 512u) {
+            if (spin < tail_limit) {
                 _mm_pause();
                 ++spin;
             } else {
+                main_spin_yields_.fetch_add(1u, std::memory_order_relaxed);
                 SwitchToThread();
             }
         }
@@ -218,9 +258,12 @@ public:
     void shutdown(bool process_terminating) noexcept {
         if (process_terminating) return;
         stopping_.store(true, std::memory_order_release);
-        if (!started_.load(std::memory_order_acquire)) return;
+        if (!started_.load(std::memory_order_acquire)) {
+            stopping_.store(false, std::memory_order_release);
+            return;
+        }
         AcquireSRWLockExclusive(&lock_);
-        gen_.fetch_add(1u, std::memory_order_release);
+        gen_.fetch_add(1u, std::memory_order_seq_cst);
         WakeAllConditionVariable(&cv_);
         ReleaseSRWLockExclusive(&lock_);
         for (HANDLE h : workers_) {
@@ -228,6 +271,9 @@ public:
             CloseHandle(h);
         }
         workers_.clear();
+        gen_.store(0u, std::memory_order_relaxed);
+        remaining_.store(0u, std::memory_order_relaxed);
+        sleeping_count_.store(0u, std::memory_order_relaxed);
         started_.store(false, std::memory_order_release);
         stopping_.store(false, std::memory_order_release);
         active_total_ = 1u;
@@ -249,10 +295,11 @@ private:
         for (;;) {
             uint64_t cur_gen = self->gen_.load(std::memory_order_acquire);
             if (cur_gen == seen_gen) {
-                // Keep workers hot in user-space spin across back-to-back Phase-4 ships (~15-20 us),
+                // Keep workers hot in user-space spin across back-to-back Phase-4 ships,
                 // then park cleanly at 0% CPU on CONDITION_VARIABLE between combat sub-ticks.
                 bool woke = false;
-                for (uint32_t s = 0u; s < 1024u; ++s) {
+                const uint32_t spin_limit = self->keep_warm_pauses_.load(std::memory_order_relaxed);
+                for (uint32_t s = 0u; s < spin_limit; ++s) {
                     _mm_pause();
                     cur_gen = self->gen_.load(std::memory_order_acquire);
                     if (cur_gen != seen_gen || self->stopping_.load(std::memory_order_acquire)) {
@@ -261,15 +308,32 @@ private:
                     }
                 }
                 if (!woke) {
-                    AcquireSRWLockExclusive(&self->lock_);
-                    self->sleeping_count_.fetch_add(1u, std::memory_order_acq_rel);
-                    while (self->gen_.load(std::memory_order_acquire) == seen_gen &&
-                           !self->stopping_.load(std::memory_order_acquire)) {
-                        SleepConditionVariableSRW(&self->cv_, &self->lock_, INFINITE, 0);
+                    if (self->dekker_enabled_) {
+                        self->sleeping_count_.fetch_add(1u, std::memory_order_seq_cst);
+                        if (self->gen_.load(std::memory_order_seq_cst) == seen_gen &&
+                            !self->stopping_.load(std::memory_order_acquire))
+                        {
+                            AcquireSRWLockExclusive(&self->lock_);
+                            while (self->gen_.load(std::memory_order_acquire) == seen_gen &&
+                                   !self->stopping_.load(std::memory_order_acquire))
+                            {
+                                SleepConditionVariableSRW(&self->cv_, &self->lock_, INFINITE, 0);
+                            }
+                            ReleaseSRWLockExclusive(&self->lock_);
+                        }
+                        self->sleeping_count_.fetch_sub(1u, std::memory_order_release);
+                    } else {
+                        AcquireSRWLockExclusive(&self->lock_);
+                        self->sleeping_count_.fetch_add(1u, std::memory_order_acq_rel);
+                        while (self->gen_.load(std::memory_order_acquire) == seen_gen &&
+                               !self->stopping_.load(std::memory_order_acquire))
+                        {
+                            SleepConditionVariableSRW(&self->cv_, &self->lock_, INFINITE, 0);
+                        }
+                        self->sleeping_count_.fetch_sub(1u, std::memory_order_acq_rel);
+                        ReleaseSRWLockExclusive(&self->lock_);
                     }
-                    self->sleeping_count_.fetch_sub(1u, std::memory_order_acq_rel);
                     cur_gen = self->gen_.load(std::memory_order_acquire);
-                    ReleaseSRWLockExclusive(&self->lock_);
                 }
             }
             if (self->stopping_.load(std::memory_order_acquire)) {
@@ -290,6 +354,12 @@ private:
     uint32_t              total_threads_   = 4u;
     uint32_t              active_total_    = 1u;
     uint64_t              affinity_mask_   = 0u;
+    bool                  dekker_enabled_  = false;
+    std::atomic<uint32_t> keep_warm_pauses_{ 1024u };
+    std::atomic<uint32_t> tail_spin_pauses_{ 512u };
+    std::atomic<uint64_t> dekker_fast_dispatches_{ 0u };
+    std::atomic<uint64_t> wake_all_calls_{ 0u };
+    std::atomic<uint64_t> main_spin_yields_{ 0u };
     std::atomic<bool>     started_{ false };
     std::atomic<bool>     stopping_{ false };
     std::atomic<uint64_t> gen_{ 0u };
@@ -424,7 +494,57 @@ constexpr size_t kRangeMemoCap  = 2048u; // power of 2 (64 KB)
 constexpr size_t kFleetMinCap   = 1024u; // power of 2 (32 KB)
 constexpr size_t kMaxProtos     = 16u;
 
+// Only the deterministic part of a score can be shared. Jitter, history,
+// stickiness and the current attacker's own handle belong to each lookup.
+struct S9aScoreKey {
+    const void* system;
+    const void* shield_exception;
+    int64_t     attack_value;
+    int64_t     escort_threshold;
+    int64_t     size_weight;
+    int64_t     hull_multiplier;
+    int64_t     shield_multiplier;
+    int64_t     special_multiplier;
+    bool        check_escort;
+
+    bool operator==(const S9aScoreKey&) const noexcept = default;
+};
+
+struct S9aScoreRow {
+    S9aScoreKey key{};
+    std::vector<int64_t> scores;
+    std::vector<uint8_t> valid;
+    bool complete = false;
+};
+
 struct S9aPhase4Scratch {
+    // These buffers have exactly the lifetime and ownership of dense_candidates.
+    // Four rows of at most 64 Ki entries use 2.25 MiB of score and validity data.
+    static constexpr unsigned kScoreRows = 4u;
+    static constexpr size_t kMaxScoreEntries = 65536u;
+    S9aScoreRow score_rows[kScoreRows];
+    unsigned next_score_row = 0;
+    uint8_t  dense_flags = 0;
+
+    void invalidate_scores() noexcept {
+        for (auto& row : score_rows) row.complete = false;
+        next_score_row = 0;
+        dense_flags = 0;
+    }
+
+    S9aScoreRow* reserve_scores(const S9aScoreKey& key, size_t count) {
+        for (auto& row : score_rows) {
+            if (row.complete && row.key == key) return &row;
+        }
+        auto& row = score_rows[next_score_row];
+        next_score_row = (next_score_row + 1u) % kScoreRows;
+        row.complete = false;
+        row.key = key;
+        if (row.scores.size() < count) row.scores.resize(count);
+        if (row.valid.size() < count) row.valid.resize(count);
+        return &row;
+    }
+
     // Phase-4 simulation epoch tracking
     uint32_t epoch_gen              = 1u;
     uint64_t fleet_micro_seq        = 1u;
@@ -530,6 +650,14 @@ struct alignas(64) S9aThreadState {
     uint64_t ship_hot_populates             = 0;
     uint64_t candidates_evaluated           = 0;
     uint64_t direct_score_calls             = 0;
+
+    uint64_t p4_score_rows_reused           = 0;
+    uint64_t p4_scores_reused                = 0;
+    uint64_t p4_crit_div_memo_hits          = 0;
+    uint64_t p4_crit_div_memo_misses        = 0;
+    uint64_t p4_crit_rng_pruned             = 0;
+    uint64_t p4_crit_rng_evaled             = 0;
+    uint64_t p4_crit_rng_prune_fallbacks    = 0;
 };
 
 struct S9aGlobalState {
@@ -538,6 +666,11 @@ struct S9aGlobalState {
     bool                           opt_target_cache          = false;
     bool                           opt_avg_range             = false;
     bool                           opt_target_score          = false;
+    bool                           opt_p4_critical           = false;
+    bool                           opt_p4_score_rows         = false;
+    uint32_t                       p4_crit_keep_warm_pauses  = 8192u;
+    uint32_t                       p4_crit_tail_spin_pauses  = 2048u;
+    uint64_t                       p4_crit_verify_limit      = 0u;
     uint32_t                       hooks_ok                  = 0;
     uint32_t                       hooks_failed              = 0;
     uint32_t                       par_min_targets           = 256u;
@@ -1124,6 +1257,7 @@ void prepare_dense_slice(
         return;
     }
 
+    sc->invalidate_scores();
     ensure_ship_hot_capacity(sc, static_cast<size_t>(sc->ship_hot_used) + count);
     if (sc->dense_candidates.size() < count) {
         sc->dense_candidates.resize(count);
@@ -1166,6 +1300,7 @@ void prepare_dense_slice(
         c.attr_mult_30 = attr.attr_mult_30;
         c.ship_handle  = info.ship_handle;
         c.flags        = hot.flags;
+        sc->dense_flags |= c.flags;
     }
 
     sc->dense_epoch_gen   = sc->epoch_gen;
@@ -1184,6 +1319,9 @@ void prepare_dense_slice(
 // ============================================================================
 
 struct S9aParallelScoreJob {
+    // The worker that encounters a self target omits its score. Such a row
+    // must not be published for another attacker. The pool joins all writers.
+    mutable std::atomic<bool> excluded_self{false};
     const S9aDenseCandidate* dense              = nullptr;
     int64_t*                 out_scores         = nullptr;
     uint8_t*                 out_valid          = nullptr;
@@ -1195,15 +1333,32 @@ struct S9aParallelScoreJob {
     int64_t                  attacker_val       = 0;
     bool                     attacker_chk_esc   = false;
     bool                     attacker_extreme   = false;
+    bool                     use_div_memo       = false;
 
     int64_t                  c_d90              = 0;
     int64_t                  c_dc8              = 0;
     int64_t                  c_db0              = 0;
     int64_t                  c_da0              = 0;
     int64_t                  c_da8              = 0;
+
+    uint64_t                 worker_memo_hits[16]{};
+    uint64_t                 worker_memo_misses[16]{};
 };
 
-void eval_dense_candidate_range(const S9aParallelScoreJob& job, size_t begin, size_t end) noexcept {
+struct S9aDivMemoSlot {
+    int64_t pre_score  = 0;
+    int64_t target_val = 0;
+    int64_t result     = 0;
+    uint8_t valid      = 0;
+};
+
+void eval_dense_candidate_range(
+    const S9aParallelScoreJob& job,
+    size_t                     begin,
+    size_t                     end,
+    uint64_t*                  out_memo_hits,
+    uint64_t*                  out_memo_misses) noexcept
+{
     const S9aDenseCandidate* const dense      = job.dense;
     int64_t* const                 out_scores = job.out_scores;
     uint8_t* const                 out_valid  = job.out_valid;
@@ -1214,6 +1369,7 @@ void eval_dense_candidate_range(const S9aParallelScoreJob& job, size_t begin, si
     const int64_t     atk_val     = job.attacker_val;
     const bool        chk_esc     = job.attacker_chk_esc;
     const bool        atk_ext     = job.attacker_extreme;
+    const bool        use_memo    = job.use_div_memo;
 
     const int64_t c_d90 = job.c_d90;
     const int64_t c_dc8 = job.c_dc8;
@@ -1221,12 +1377,21 @@ void eval_dense_candidate_range(const S9aParallelScoreJob& job, size_t begin, si
     const int64_t c_da0 = job.c_da0;
     const int64_t c_da8 = job.c_da8;
 
+    S9aDivMemoSlot memo[8]{};
+    uint64_t memo_hits   = 0u;
+    uint64_t memo_misses = 0u;
+
     for (size_t i = begin; i < end; ++i) {
         if (i + 4u < end) {
             _mm_prefetch(reinterpret_cast<const char*>(&dense[i + 4u]), _MM_HINT_T0);
         }
         const S9aDenseCandidate& c = dense[i];
-        if (c.ship_handle == atk_h || (c.flags & kCandAliveActive) == 0u || c.sys_ptr != atk_sys) {
+        if (c.ship_handle == atk_h) {
+            job.excluded_self.store(true, std::memory_order_relaxed);
+            out_valid[i] = 0u;
+            continue;
+        }
+        if ((c.flags & kCandAliveActive) == 0u || c.sys_ptr != atk_sys) {
             out_valid[i] = 0u;
             continue;
         }
@@ -1248,13 +1413,38 @@ void eval_dense_candidate_range(const S9aParallelScoreJob& job, size_t begin, si
                     }
                 }
             }
-            const int64_t prod2 = s9a_fixed_mul_exact(diff, c_dc8);
-            int64_t denom2 = static_cast<int64_t>(
-                static_cast<uint64_t>(prod2) + static_cast<uint64_t>(s9a_rva::kFixedPointScale));
-            if (denom2 < s9a_rva::kFixedPointScale) {
-                denom2 = s9a_rva::kFixedPointScale;
+            if (use_memo) {
+                const uint32_t slot_idx =
+                    (static_cast<uint32_t>(static_cast<uint64_t>(c.target_combat_val) >> 10) ^
+                     static_cast<uint32_t>(static_cast<uint64_t>(score) >> 8)) & 7u;
+                S9aDivMemoSlot& ms = memo[slot_idx];
+                if (ms.valid != 0u && ms.pre_score == score && ms.target_val == c.target_combat_val) {
+                    score = ms.result;
+                    ++memo_hits;
+                } else {
+                    const int64_t prod2 = s9a_fixed_mul_exact(diff, c_dc8);
+                    int64_t denom2 = static_cast<int64_t>(
+                        static_cast<uint64_t>(prod2) + static_cast<uint64_t>(s9a_rva::kFixedPointScale));
+                    if (denom2 < s9a_rva::kFixedPointScale) {
+                        denom2 = s9a_rva::kFixedPointScale;
+                    }
+                    const int64_t div_res = s9a_fixed_div_exact(score, denom2);
+                    ms.pre_score  = score;
+                    ms.target_val = c.target_combat_val;
+                    ms.result     = div_res;
+                    ms.valid      = 1u;
+                    score = div_res;
+                    ++memo_misses;
+                }
+            } else {
+                const int64_t prod2 = s9a_fixed_mul_exact(diff, c_dc8);
+                int64_t denom2 = static_cast<int64_t>(
+                    static_cast<uint64_t>(prod2) + static_cast<uint64_t>(s9a_rva::kFixedPointScale));
+                if (denom2 < s9a_rva::kFixedPointScale) {
+                    denom2 = s9a_rva::kFixedPointScale;
+                }
+                score = s9a_fixed_div_exact(score, denom2);
             }
-            score = s9a_fixed_div_exact(score, denom2);
         }
 
         score = s9a_fixed_mul_exact(score, c.dist_factor);
@@ -1271,10 +1461,13 @@ void eval_dense_candidate_range(const S9aParallelScoreJob& job, size_t begin, si
         out_scores[i] = score;
         out_valid[i]  = 1u;
     }
+
+    if (out_memo_hits)   *out_memo_hits   += memo_hits;
+    if (out_memo_misses) *out_memo_misses += memo_misses;
 }
 
 void s9a_parallel_score_worker(void* raw_ctx, uint32_t worker_idx, uint32_t num_workers) noexcept {
-    const auto& job = *static_cast<const S9aParallelScoreJob*>(raw_ctx);
+    auto& job = *static_cast<S9aParallelScoreJob*>(raw_ctx);
     const size_t n  = job.count;
     // Align internal slice boundaries to 64-element multiples so neither out_valid[] (1B)
     // nor out_scores[] (8B) ever shares a 64-byte cache line between adjacent workers.
@@ -1285,7 +1478,9 @@ void s9a_parallel_score_worker(void* raw_ctx, uint32_t worker_idx, uint32_t num_
         ? n
         : std::min(n, (raw_end + 63u) & ~static_cast<size_t>(63u));
     if (begin < end && begin < n) {
-        eval_dense_candidate_range(job, begin, end);
+        uint64_t* const p_hits   = (worker_idx < 16u) ? &job.worker_memo_hits[worker_idx] : nullptr;
+        uint64_t* const p_misses = (worker_idx < 16u) ? &job.worker_memo_misses[worker_idx] : nullptr;
+        eval_dense_candidate_range(job, begin, end, p_hits, p_misses);
     }
 }
 
@@ -1332,7 +1527,8 @@ S9aCombatTargetRef* eval_pick_ship_primary_target_fast(
     void*                       target_history,
     S9aCombatTargetRef*         out_ref,
     uint8_t*                    attacker,
-    const S9aCombatTargetSlice* slice) noexcept
+    const S9aCombatTargetSlice* slice,
+    bool                        owns_phase4) noexcept
 {
     const int32_t retarget_mode = eval_ship_retarget_mode(attacker);
     uint8_t* const cur_tgt_ship = resolve_attacker_current_target_ship(attacker);
@@ -1398,30 +1594,72 @@ S9aCombatTargetRef* eval_pick_ship_primary_target_fast(
     job.attacker_val     = atk_val;
     job.attacker_chk_esc = (atk_size_6a8 >= *g_s9a.p_def_escort_atk_min);
     job.attacker_extreme = (atk_val > kExtremeCombatValLimit || atk_val < -kExtremeCombatValLimit);
+    job.use_div_memo     = g_s9a.opt_p4_critical;
     job.c_d90            = *g_s9a.p_def_escort_diff_min;
     job.c_dc8            = *g_s9a.p_def_size_diff_weight;
     job.c_db0            = *g_s9a.p_def_low_hull_mult;
     job.c_da0            = *g_s9a.p_def_no_shield_mult;
     job.c_da8            = *g_s9a.p_def_shielded_spec_mult;
 
-    if (count >= static_cast<size_t>(g_s9a.par_min_targets) && g_s9a.pool.total_threads() > 1u) {
-        // At least 128 candidates per active worker to ensure cache-aligned positive scaling
-        const uint32_t max_w = static_cast<uint32_t>(std::min<size_t>(
-            g_s9a.pool.total_threads(),
-            std::max<size_t>(1u, count / 128u)));
-        if (max_w > 1u) {
-            g_s9a.pool.run_parallel(&s9a_parallel_score_worker, &job, max_w);
-            if (tls) ++tls->pick_target_parallel_sweeps;
-        } else {
-            eval_dense_candidate_range(job, 0u, count);
-            if (tls) ++tls->pick_target_serial_sweeps;
-        }
-    } else {
-        eval_dense_candidate_range(job, 0u, count);
-        if (tls) ++tls->pick_target_serial_sweeps;
+    // The extreme-value fallback reads mutable fleet data. It is never memoized.
+    // The normal path uses the immutable dense array and the exact inputs below.
+    S9aScoreRow* row = nullptr;
+    if (g_s9a.opt_p4_score_rows && owns_phase4 && count >= 256u &&
+        count <= S9aPhase4Scratch::kMaxScoreEntries && !job.attacker_extreme &&
+        (sc->dense_flags & kCandExtremeValFallback) == 0u) {
+        const S9aScoreKey key{
+            job.attacker_sys,
+            (sc->dense_flags & kCandByte980Eq0A) ? job.attacker_cur_tgt : nullptr,
+            job.attacker_val, job.c_d90, job.c_dc8, job.c_db0, job.c_da0, job.c_da8,
+            job.attacker_chk_esc
+        };
+        row = sc->reserve_scores(key, count);
+        job.out_scores = row->scores.data();
+        job.out_valid = row->valid.data();
     }
 
-    if (tls) tls->candidates_evaluated += count;
+    const bool reused = row && row->complete;
+    uint32_t workers_used = 1u;
+    if (!reused) {
+        if (count >= static_cast<size_t>(g_s9a.par_min_targets) && g_s9a.pool.total_threads() > 1u) {
+            // At least 128 candidates per active worker to ensure cache-aligned positive scaling
+            const uint32_t max_w = static_cast<uint32_t>(std::min<size_t>(
+                g_s9a.pool.total_threads(),
+                std::max<size_t>(1u, count / 128u)));
+            if (max_w > 1u) {
+                workers_used = max_w;
+                g_s9a.pool.run_parallel(&s9a_parallel_score_worker, &job, max_w);
+                if (tls) ++tls->pick_target_parallel_sweeps;
+            } else {
+                eval_dense_candidate_range(
+                    job, 0u, count,
+                    &job.worker_memo_hits[0],
+                    &job.worker_memo_misses[0]);
+                if (tls) ++tls->pick_target_serial_sweeps;
+            }
+        } else {
+            eval_dense_candidate_range(
+                job, 0u, count,
+                &job.worker_memo_hits[0],
+                &job.worker_memo_misses[0]);
+            if (tls) ++tls->pick_target_serial_sweeps;
+        }
+        if (row) row->complete = !job.excluded_self.load(std::memory_order_relaxed);
+    } else if (tls) {
+        ++tls->p4_score_rows_reused;
+        tls->p4_scores_reused += count;
+    }
+
+    if (tls) {
+        tls->candidates_evaluated += count;
+        if (job.use_div_memo) {
+            const uint32_t w_cap = (workers_used < 16u) ? workers_used : 16u;
+            for (uint32_t w = 0u; w < w_cap; ++w) {
+                tls->p4_crit_div_memo_hits   += job.worker_memo_hits[w];
+                tls->p4_crit_div_memo_misses += job.worker_memo_misses[w];
+            }
+        }
+    }
 
     // Phase 2: Strict index-ordered RNG jitter, sticky/history multipliers & first-index tie-breaking
     const bool     fast_rng      = can_use_closed_form_rng();
@@ -1441,41 +1679,141 @@ S9aCombatTargetRef* eval_pick_ship_primary_target_fast(
     uint32_t best_handle = 0xFFFFFFFFu;
 
     const S9aDenseCandidate* const dense  = sc->dense_candidates.data();
-    const int64_t* const           scores = sc->cand_scores.data();
-    const uint8_t* const           valid  = sc->cand_valid.data();
+    const int64_t* const           scores = job.out_scores;
+    const uint8_t* const           valid  = job.out_valid;
 
-    for (size_t i = 0; i < count; ++i) {
-        if (!valid[i]) continue;
-
-        uint32_t rnd = 0u;
-        if (fast_rng) {
-            rnd = s9a_eval_random_at(rng_seed, rng_cur_count);
-            ++rng_cur_count;
-        } else if (g_s9a.fn_get_random_int) {
-            rnd = g_s9a.fn_get_random_int(g_s9a.va_str_targeting_cpp, 0x1BA);
+    if (g_s9a.opt_p4_critical) {
+        bool jitter_ok = false;
+        const int64_t jitter_max = fast_rng
+            ? s9a_compute_jitter_max_exact(c_df8_jitter, &jitter_ok)
+            : 0LL;
+        const bool can_prune_rng =
+            fast_rng && jitter_ok &&
+            (retarget_mode != 1 || (c_e10_hist >= 0 && c_e10_hist <= s9a_rva::kFixedPointScale));
+        if (!can_prune_rng && tls) {
+            ++tls->p4_crit_rng_prune_fallbacks;
         }
 
-        const int64_t rem    = static_cast<int64_t>(static_cast<int32_t>(rnd) % 100000);
-        const int64_t jprod  = s9a_fixed_mul_exact(c_df8_jitter, rem);
-        const int64_t jitter = static_cast<int64_t>(
-            static_cast<uint64_t>(jprod) + static_cast<uint64_t>(s9a_rva::kFixedPointScale));
+        uint64_t pruned_cnt = 0u;
+        uint64_t evaled_cnt = 0u;
 
-        int64_t score = s9a_fixed_mul_exact(scores[i], jitter);
-        const uint32_t cand_h = dense[i].ship_handle;
+        if (can_prune_rng) {
+            int64_t cutoff = -1LL;
+            for (size_t i = 0; i < count; ++i) {
+                if (!valid[i] || (reused && dense[i].ship_handle == atk_handle)) continue;
 
-        if (apply_sticky && cand_h == cur_tgt_h) {
-            score = s9a_fixed_mul_exact(score, c_e00_sticky);
+                const int64_t  cand_score = scores[i];
+                const uint32_t cand_h     = dense[i].ship_handle;
+
+                // Exact mathematical upper-bound pruning: when 0 <= cand_score <= cutoff,
+                // (cand_score * jitter_max) / 100000 <= best_score for EVERY possible rnd.
+                // rng_cur_count still advances by +1 so CRandom stream stays 100% bit-exact.
+                if (cand_score >= 0 && cand_score <= cutoff && (!apply_sticky || cand_h != cur_tgt_h)) {
+                    ++rng_cur_count;
+                    ++pruned_cnt;
+                    continue;
+                }
+
+                ++evaled_cnt;
+                const uint32_t rnd = s9a_eval_random_at(rng_seed, rng_cur_count);
+                ++rng_cur_count;
+
+                const int64_t rem    = static_cast<int64_t>(static_cast<int32_t>(rnd) % 100000);
+                const int64_t jprod  = s9a_fixed_mul_exact(c_df8_jitter, rem);
+                const int64_t jitter = static_cast<int64_t>(
+                    static_cast<uint64_t>(jprod) + static_cast<uint64_t>(s9a_rva::kFixedPointScale));
+
+                int64_t score = s9a_fixed_mul_exact(cand_score, jitter);
+                if (apply_sticky && cand_h == cur_tgt_h) {
+                    score = s9a_fixed_mul_exact(score, c_e00_sticky);
+                }
+
+                if (score <= best_score) continue;
+
+                if (retarget_mode == 1 && history_contains_ship(target_history, cand_h)) {
+                    score = s9a_fixed_mul_exact(score, c_e10_hist);
+                    if (score <= best_score) continue;
+                }
+
+                best_score  = score;
+                best_handle = cand_h;
+                cutoff      = s9a_compute_prune_cutoff_exact(best_score, jitter_max);
+            }
+        } else {
+            for (size_t i = 0; i < count; ++i) {
+                if (!valid[i] || (reused && dense[i].ship_handle == atk_handle)) continue;
+                ++evaled_cnt;
+
+                uint32_t rnd = 0u;
+                if (fast_rng) {
+                    rnd = s9a_eval_random_at(rng_seed, rng_cur_count);
+                    ++rng_cur_count;
+                } else if (g_s9a.fn_get_random_int) {
+                    rnd = g_s9a.fn_get_random_int(g_s9a.va_str_targeting_cpp, 0x1BA);
+                }
+
+                const int64_t rem    = static_cast<int64_t>(static_cast<int32_t>(rnd) % 100000);
+                const int64_t jprod  = s9a_fixed_mul_exact(c_df8_jitter, rem);
+                const int64_t jitter = static_cast<int64_t>(
+                    static_cast<uint64_t>(jprod) + static_cast<uint64_t>(s9a_rva::kFixedPointScale));
+
+                int64_t score = s9a_fixed_mul_exact(scores[i], jitter);
+                const uint32_t cand_h = dense[i].ship_handle;
+
+                if (apply_sticky && cand_h == cur_tgt_h) {
+                    score = s9a_fixed_mul_exact(score, c_e00_sticky);
+                }
+
+                if (score <= best_score) continue;
+
+                if (retarget_mode == 1 && history_contains_ship(target_history, cand_h)) {
+                    score = s9a_fixed_mul_exact(score, c_e10_hist);
+                    if (score <= best_score) continue;
+                }
+
+                best_score  = score;
+                best_handle = cand_h;
+            }
         }
 
-        if (score <= best_score) continue;
+        if (tls) {
+            tls->p4_crit_rng_pruned += pruned_cnt;
+            tls->p4_crit_rng_evaled += evaled_cnt;
+        }
+    } else {
+        for (size_t i = 0; i < count; ++i) {
+            if (!valid[i] || (reused && dense[i].ship_handle == atk_handle)) continue;
 
-        if (retarget_mode == 1 && history_contains_ship(target_history, cand_h)) {
-            score = s9a_fixed_mul_exact(score, c_e10_hist);
+            uint32_t rnd = 0u;
+            if (fast_rng) {
+                rnd = s9a_eval_random_at(rng_seed, rng_cur_count);
+                ++rng_cur_count;
+            } else if (g_s9a.fn_get_random_int) {
+                rnd = g_s9a.fn_get_random_int(g_s9a.va_str_targeting_cpp, 0x1BA);
+            }
+
+            const int64_t rem    = static_cast<int64_t>(static_cast<int32_t>(rnd) % 100000);
+            const int64_t jprod  = s9a_fixed_mul_exact(c_df8_jitter, rem);
+            const int64_t jitter = static_cast<int64_t>(
+                static_cast<uint64_t>(jprod) + static_cast<uint64_t>(s9a_rva::kFixedPointScale));
+
+            int64_t score = s9a_fixed_mul_exact(scores[i], jitter);
+            const uint32_t cand_h = dense[i].ship_handle;
+
+            if (apply_sticky && cand_h == cur_tgt_h) {
+                score = s9a_fixed_mul_exact(score, c_e00_sticky);
+            }
+
             if (score <= best_score) continue;
-        }
 
-        best_score  = score;
-        best_handle = cand_h;
+            if (retarget_mode == 1 && history_contains_ship(target_history, cand_h)) {
+                score = s9a_fixed_mul_exact(score, c_e10_hist);
+                if (score <= best_score) continue;
+            }
+
+            best_score  = score;
+            best_handle = cand_h;
+        }
     }
 
     if (fast_rng && rng_cur_count != rng_start_cnt) {
@@ -2350,7 +2688,7 @@ S9aCombatTargetRef* __fastcall hk_pick_ship_primary_target(
     const uint32_t saved_rng        = do_verify ? *g_s9a.p_rng_count : 0u;
     const uint32_t saved_rng_mirror = (do_verify && g_s9a.p_rng_count_mirror) ? *g_s9a.p_rng_count_mirror : 0u;
 
-    eval_pick_ship_primary_target_fast(sc, tls, target_history, out_ref, attacker, slice);
+    eval_pick_ship_primary_target_fast(sc, tls, target_history, out_ref, attacker, slice, owns_phase4);
 
     if (locked_here) {
         ReleaseSRWLockExclusive(&g_s9a.scratch_lock);
@@ -2570,6 +2908,95 @@ int64_t s9a_compute_ship_combat_val_div100(int64_t raw_val_628) noexcept {
     return s9a_fixed_div_exact(raw_val_628, s9a_rva::kFixedPointHundred);
 }
 
+int64_t s9a_compute_jitter_max_exact(int64_t c_df8_jitter, bool* out_ok) noexcept {
+    // Upper bound on jitter = s9a_fixed_mul_exact(c_df8_jitter, rem) + 100000
+    // over all rem in [0, 99999]. Reject negative or huge mod weights that could
+    // break monotonicity or signed 64-bit addition bounds.
+    constexpr int64_t kMaxSafeJitterWeight = 10000000000LL; // 100,000.0 in fixed-point
+    if (c_df8_jitter < 0 || c_df8_jitter > kMaxSafeJitterWeight) {
+        if (out_ok) *out_ok = false;
+        return 0LL;
+    }
+    const int64_t jprod_max = s9a_fixed_mul_exact(c_df8_jitter, 99999LL);
+    if (jprod_max < 0 || jprod_max > (INT64_MAX - s9a_rva::kFixedPointScale)) {
+        if (out_ok) *out_ok = false;
+        return 0LL;
+    }
+    if (out_ok) *out_ok = true;
+    return jprod_max + s9a_rva::kFixedPointScale;
+}
+
+int64_t s9a_compute_prune_cutoff_exact(int64_t best_score, int64_t jitter_max) noexcept {
+    // Returns largest int64_t x >= 0 (or -1 if none) such that:
+    //   1) x * jitter_max <= INT64_MAX (guarantees no 64-bit signed overflow in _mul128)
+    //   2) floor((x * jitter_max) / 100000) <= best_score
+    // Because 0 < 100000 <= jitter <= jitter_max, every candidate with 0 <= s <= x
+    // is mathematically incapable of beating best_score for ANY rnd in [0, 2^31 - 1].
+    if (best_score < 0 || jitter_max < s9a_rva::kFixedPointScale) {
+        return -1LL;
+    }
+    const int64_t safe_cap = static_cast<int64_t>(
+        static_cast<uint64_t>(INT64_MAX) / static_cast<uint64_t>(jitter_max));
+    __int64 hi = 0;
+    uint64_t lo = static_cast<uint64_t>(_mul128(best_score, s9a_rva::kFixedPointScale, &hi));
+    uint64_t uhi = static_cast<uint64_t>(hi);
+    lo += static_cast<uint64_t>(s9a_rva::kFixedPointScale - 1LL);
+    if (lo < static_cast<uint64_t>(s9a_rva::kFixedPointScale - 1LL)) {
+        ++uhi;
+    }
+    if (uhi >= static_cast<uint64_t>(jitter_max)) {
+        return safe_cap;
+    }
+    __int64 rem = 0;
+    const __int64 q = _div128(static_cast<__int64>(uhi), static_cast<__int64>(lo), jitter_max, &rem);
+    if (q < 0) {
+        return -1LL;
+    }
+    return (q < safe_cap) ? q : safe_cap;
+}
+
+void s9a_run_dekker_pool_stress_test(
+    uint32_t  num_threads,
+    uint32_t  iters,
+    uint32_t  keep_warm_pauses,
+    uint64_t* out_sum,
+    uint64_t* out_dekker_fast,
+    uint64_t* out_wake_all) noexcept
+{
+    struct StressCtx {
+        uint64_t iter = 0u;
+        uint64_t partials[16]{};
+    };
+    auto worker_fn = [](void* raw, uint32_t widx, uint32_t nworkers) noexcept {
+        auto* c = static_cast<StressCtx*>(raw);
+        if (widx < 16u) {
+            c->partials[widx] = (c->iter + 1u) * (static_cast<uint64_t>(widx) + 1u) + nworkers;
+        }
+    };
+
+    S9aWorkerPool pool;
+    pool.configure(num_threads, 0u, true, keep_warm_pauses, 1024u);
+    StressCtx ctx{};
+    uint64_t total = 0u;
+    for (uint32_t i = 0u; i < iters; ++i) {
+        ctx.iter = i;
+        std::memset(ctx.partials, 0, sizeof(ctx.partials));
+        pool.run_parallel(worker_fn, &ctx, num_threads);
+        const uint32_t n = std::min<uint32_t>(num_threads, 16u);
+        for (uint32_t w = 0u; w < n; ++w) {
+            total += ctx.partials[w];
+        }
+        // Periodically inject brief sleeps to force park -> wake transitions alongside hot spins.
+        if (keep_warm_pauses > 0u && (i % 500u) == 499u) {
+            Sleep(1u);
+        }
+    }
+    if (out_sum)         *out_sum         = total;
+    if (out_dekker_fast) *out_dekker_fast = pool.dekker_fast_dispatches();
+    if (out_wake_all)    *out_wake_all    = pool.wake_all_calls();
+    pool.shutdown(false);
+}
+
 uint64_t parse_s9a_verify_limit(const wchar_t* value) noexcept {
     if (!value || value[0] == L'\0') return 0;
     while (*value == L' ' || *value == L'\t') ++value;
@@ -2701,6 +3128,14 @@ S9aPhase4StatsSnapshot get_s9a_phase4_fleet_stats() noexcept {
         snap.ship_hot_populates          += t.ship_hot_populates;
         snap.candidates_evaluated        += t.candidates_evaluated;
         snap.direct_score_calls          += t.direct_score_calls;
+
+        snap.p4_score_rows_reused        += t.p4_score_rows_reused;
+        snap.p4_scores_reused             += t.p4_scores_reused;
+        snap.p4_crit_div_memo_hits       += t.p4_crit_div_memo_hits;
+        snap.p4_crit_div_memo_misses     += t.p4_crit_div_memo_misses;
+        snap.p4_crit_rng_pruned          += t.p4_crit_rng_pruned;
+        snap.p4_crit_rng_evaled          += t.p4_crit_rng_evaled;
+        snap.p4_crit_rng_prune_fallbacks += t.p4_crit_rng_prune_fallbacks;
     };
 
     acc(g_s9a.fallback_tls);
@@ -2712,9 +3147,18 @@ S9aPhase4StatsSnapshot get_s9a_phase4_fleet_stats() noexcept {
         }
     }
 
-    snap.verify_limit      = g_s9a.verify_limit;
-    snap.verify_checks     = g_s9a.verify_checks.load(std::memory_order_relaxed);
-    snap.verify_mismatches = g_s9a.verify_mismatches.load(std::memory_order_relaxed);
+    snap.verify_limit                = g_s9a.verify_limit;
+    snap.verify_checks               = g_s9a.verify_checks.load(std::memory_order_relaxed);
+    snap.verify_mismatches           = g_s9a.verify_mismatches.load(std::memory_order_relaxed);
+
+    snap.p4_critical_enabled          = g_s9a.opt_p4_critical;
+    snap.p4_score_cache_enabled       = g_s9a.opt_p4_score_rows;
+    snap.p4_critical_verify_limit     = g_s9a.p4_crit_verify_limit;
+    snap.p4_critical_keep_warm_pauses = g_s9a.opt_p4_critical ? g_s9a.p4_crit_keep_warm_pauses : 1024u;
+    snap.p4_critical_tail_spin_pauses = g_s9a.opt_p4_critical ? g_s9a.p4_crit_tail_spin_pauses : 512u;
+    snap.p4_crit_pool_dekker_fast     = g_s9a.pool.dekker_fast_dispatches();
+    snap.p4_crit_pool_wake_all        = g_s9a.pool.wake_all_calls();
+    snap.p4_crit_pool_main_yields     = g_s9a.pool.main_spin_yields();
     return snap;
 }
 
@@ -2732,6 +3176,7 @@ void reset_s9a_phase4_fleet_stats() noexcept {
             clr(g_s9a.threads[i]);
         }
     }
+    g_s9a.pool.reset_counters();
     g_s9a.verify_checks.store(0u, std::memory_order_relaxed);
     g_s9a.verify_mismatches.store(0u, std::memory_order_relaxed);
     g_s9a.verify_logs_emitted.store(0u, std::memory_order_relaxed);
@@ -2766,6 +3211,13 @@ OptModuleResult init_s9a_phase4_fleet(const MtContext& ctx) {
     g_s9a.opt_target_cache = mts_env_bool(L"MTS_OPT_S9A_TARGET_CACHE", true);
     g_s9a.opt_avg_range    = mts_env_bool(L"MTS_OPT_S9A_AVG_RANGE", true);
     g_s9a.opt_target_score = mts_env_bool(L"MTS_OPT_S9A_TARGET_SCORE", true);
+    g_s9a.opt_p4_critical  = mts_env_bool(L"MTS_OPT_S9A_P4_CRITICAL", false);
+    g_s9a.opt_p4_score_rows = g_s9a.opt_p4_critical && mts_env_bool(L"MTS_OPT_S9A_P4_SCORE_CACHE", false);
+
+    g_s9a.p4_crit_keep_warm_pauses = static_cast<uint32_t>(
+        std::clamp(mts_env_int(L"MTS_S9A_KEEP_WARM_PAUSES", 8192), 0, 65536));
+    g_s9a.p4_crit_tail_spin_pauses = static_cast<uint32_t>(
+        std::clamp(mts_env_int(L"MTS_S9A_TAIL_SPIN_PAUSES", 2048), 0, 32768));
 
     const int par_min = mts_env_int(L"MTS_S9A_PAR_MIN_TARGETS", 256);
     g_s9a.par_min_targets = static_cast<uint32_t>(std::clamp(par_min, 32, 65536));
@@ -2773,6 +3225,12 @@ OptModuleResult init_s9a_phase4_fleet(const MtContext& ctx) {
     wchar_t verify_buf[64]{};
     const DWORD vlen = GetEnvironmentVariableW(L"MTS_S9_COMBAT_VERIFY", verify_buf, 64);
     g_s9a.verify_limit = (vlen > 0 && vlen < 64) ? parse_s9a_verify_limit(verify_buf) : 0u;
+    wchar_t p4_verify_buf[64]{};
+    const DWORD p4_vlen = GetEnvironmentVariableW(L"MTS_OPT_S9A_P4_CRITICAL_VERIFY", p4_verify_buf, 64);
+    g_s9a.p4_crit_verify_limit = (p4_vlen > 0 && p4_vlen < 64) ? parse_s9a_verify_limit(p4_verify_buf) : 0u;
+    if (g_s9a.p4_crit_verify_limit > g_s9a.verify_limit) {
+        g_s9a.verify_limit = g_s9a.p4_crit_verify_limit;
+    }
     g_s9a.verify_checks.store(0u, std::memory_order_relaxed);
     g_s9a.verify_mismatches.store(0u, std::memory_order_relaxed);
     g_s9a.verify_logs_emitted.store(0u, std::memory_order_relaxed);
@@ -2780,7 +3238,13 @@ OptModuleResult init_s9a_phase4_fleet(const MtContext& ctx) {
     uint32_t pool_thr  = 4u;
     uint64_t pool_mask = 0u;
     compute_s9a_pool_topology(ctx, &pool_thr, &pool_mask);
-    g_s9a.pool.configure(pool_thr, pool_mask);
+    g_s9a.pool.reset_counters();
+    g_s9a.pool.configure(
+        pool_thr,
+        pool_mask,
+        g_s9a.opt_p4_critical,
+        g_s9a.opt_p4_critical ? g_s9a.p4_crit_keep_warm_pauses : 1024u,
+        g_s9a.opt_p4_critical ? g_s9a.p4_crit_tail_spin_pauses : 512u);
 
     if (!ctx.exe_base) {
         res.enabled   = true;
@@ -2918,8 +3382,9 @@ OptModuleResult init_s9a_phase4_fleet(const MtContext& ctx) {
     res.hooks_failed = fail;
     std::snprintf(
         res.summary, sizeof(res.summary),
-        "hooks=%u/%u thr=%u par_min=%u verify=%llu",
+        "hooks=%u/%u thr=%u par_min=%u p4_crit=%d verify=%llu",
         ok, ok + fail, pool_thr, g_s9a.par_min_targets,
+        g_s9a.opt_p4_critical ? 1 : 0,
         static_cast<unsigned long long>(g_s9a.verify_limit));
 
     s9a_logf("[stellaris_mt] s9a_phase4_fleet initialized: %s", res.summary);
@@ -2952,6 +3417,9 @@ void shutdown_s9a_phase4_fleet(bool process_terminating) {
 
     g_s9a.enabled                   = false;
     g_s9a.installed                 = false;
+    g_s9a.opt_p4_critical           = false;
+    g_s9a.opt_p4_score_rows         = false;
+    g_s9a.p4_crit_verify_limit      = 0u;
     g_s9a.hooks_ok                  = 0;
     g_s9a.hooks_failed              = 0;
     g_s9a.orig_build_target_cache   = nullptr;
@@ -3003,7 +3471,22 @@ void append_s9a_phase4_fleet_json(char* buf, size_t buf_cap, size_t* pos) {
         "\"direct_score_calls\": %llu, "
         "\"verify_limit\": %llu, "
         "\"verify_checks\": %llu, "
-        "\"verify_mismatches\": %llu"
+        "\"verify_mismatches\": %llu, "
+        "\"p4_critical_enabled\": %s, "
+        "\"p4_critical_verify_limit\": %llu, "
+        "\"p4_critical_keep_warm_pauses\": %u, "
+        "\"p4_critical_tail_spin_pauses\": %u, "
+        "\"p4_crit_pool_dekker_fast\": %llu, "
+        "\"p4_crit_pool_wake_all\": %llu, "
+        "\"p4_crit_pool_main_yields\": %llu, "
+        "\"p4_score_cache_enabled\": %s, "
+        "\"p4_score_rows_reused\": %llu, "
+        "\"p4_scores_reused\": %llu, "
+        "\"p4_crit_div_memo_hits\": %llu, "
+        "\"p4_crit_div_memo_misses\": %llu, "
+        "\"p4_crit_rng_pruned\": %llu, "
+        "\"p4_crit_rng_evaled\": %llu, "
+        "\"p4_crit_rng_prune_fallbacks\": %llu"
         "}",
         s.installed ? "true" : "false",
         s.fast_teb_tls ? "true" : "false",
@@ -3035,7 +3518,22 @@ void append_s9a_phase4_fleet_json(char* buf, size_t buf_cap, size_t* pos) {
         static_cast<unsigned long long>(s.direct_score_calls),
         static_cast<unsigned long long>(s.verify_limit),
         static_cast<unsigned long long>(s.verify_checks),
-        static_cast<unsigned long long>(s.verify_mismatches));
+        static_cast<unsigned long long>(s.verify_mismatches),
+        s.p4_critical_enabled ? "true" : "false",
+        static_cast<unsigned long long>(s.p4_critical_verify_limit),
+        s.p4_critical_keep_warm_pauses,
+        s.p4_critical_tail_spin_pauses,
+        static_cast<unsigned long long>(s.p4_crit_pool_dekker_fast),
+        static_cast<unsigned long long>(s.p4_crit_pool_wake_all),
+        static_cast<unsigned long long>(s.p4_crit_pool_main_yields),
+        s.p4_score_cache_enabled ? "true" : "false",
+        static_cast<unsigned long long>(s.p4_score_rows_reused),
+        static_cast<unsigned long long>(s.p4_scores_reused),
+        static_cast<unsigned long long>(s.p4_crit_div_memo_hits),
+        static_cast<unsigned long long>(s.p4_crit_div_memo_misses),
+        static_cast<unsigned long long>(s.p4_crit_rng_pruned),
+        static_cast<unsigned long long>(s.p4_crit_rng_evaled),
+        static_cast<unsigned long long>(s.p4_crit_rng_prune_fallbacks));
 }
 
 } // namespace mts::s9

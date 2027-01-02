@@ -445,6 +445,7 @@ public:
         int32_t viewed_sys_id) noexcept;
 
     void on_exit_mesh_draw_batch(DWORD caller_tid) noexcept;
+    void on_exit_mesh_draw_batch_after_interceptor(DWORD caller_tid) noexcept;
 
     void handle_update_cb(
         DWORD       caller_tid,
@@ -611,6 +612,47 @@ MeshDynCbStats  get_opt_mesh_dyn_cb_stats() noexcept;
 // `vis_equiv_helper.dll` during `L2-M` same-frame `V1 (false) -> V2 (false) -> C1 (true)`
 void            set_opt_mesh_dyn_cb_runtime_enabled(bool enabled) noexcept;
 bool            is_opt_mesh_dyn_cb_runtime_enabled() noexcept;
+bool verify_owned_mesh_draw_batch(uintptr_t base, const uint8_t (&signature)[12]) noexcept;
+bool verify_mesh_bridge_bytes(uintptr_t entry, uintptr_t trampoline, uintptr_t handler,
+                              const uint8_t (&signature)[12]) noexcept;
+bool            is_opt_mesh_dyn_cb_installed() noexcept;
+
+// Optional zero-RVA-overlap mesh-batch interceptor registered by `opt_mesh_pipeline`
+// so `CPdxMeshObject::DrawBatch (0x01c45740)` is detoured exactly once.
+using FnMeshDrawBatchInterceptor = bool (*)(
+    void*   renderer,
+    void*   cam,
+    int32_t pass,
+    uint8_t arg4,
+    uint8_t is_trans,
+    void*   live_imm_ctx,
+    void*   live_dev,
+    void*   live_b1_cb,
+    void*   orig_update_cb,
+    void*   orig_set_cb,
+    void*   ensure_ctx_ready,
+    void*   dyn_cb_set_cb_hook_fn,
+    bool    dyn_cb_verify_active) noexcept;
+void            set_mesh_draw_batch_interceptor(FnMeshDrawBatchInterceptor fn) noexcept;
+// Optional post-DrawBatch callback invoked right after native/interceptor opaque pass
+// submission (inside hk_MeshDrawBatch pass==1 && is_trans==0) for Render Pipeline V2.
+using FnMeshDrawBatchPostHook = void (*)(
+    void*   renderer,
+    void*   cam,
+    int32_t pass,
+    uint8_t is_trans,
+    void*   live_imm_ctx,
+    void*   live_dev) noexcept;
+void            set_mesh_draw_batch_post_hook(FnMeshDrawBatchPostHook fn) noexcept;
+// Optional pre-Present callback invoked right before IDXGISwapChain::Present inside hk_GfxPresent.
+using FnMeshPresentPreHook = void (*)(
+    void*   master_dev,
+    void*   live_imm_ctx,
+    void*   live_dev) noexcept;
+void            set_mesh_present_pre_hook(FnMeshPresentPreHook fn) noexcept;
+// Installs ONLY the single 0x01c45740 detour in pass-through bridge mode when
+// MTS_OPT_MESH_PIPELINE=1 and MTS_OPT_MESH_DYN_CB=0 (eliminates duplicate RVA detours).
+bool            install_mesh_draw_batch_bridge_only(const MtContext& ctx) noexcept;
 
 inline constexpr uint32_t kMeshDynCbBridgeMagic = 0x4D434231u; // 'MCB1'
 

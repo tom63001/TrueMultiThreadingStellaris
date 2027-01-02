@@ -4,9 +4,10 @@
 
 .DESCRIPTION
     Packages `stellaris_mt_universal_win64.zip` (strictly 7 root entries, zero subfolders),
-    writes `SHA256SUMS.txt` and `CANDIDATE_MANIFEST.json`, and optionally renders
-    `RELEASE_NOTES.md` from `mt/dist/release_notes/<Tag>.md` (never falling back to a
-    hardcoded default tag).
+    using `mt/dist/stellaris_mt.ini.release` as the ready-to-use `stellaris_mt.ini` while
+    retaining `mt/dist/stellaris_mt.ini.example` alongside it, writes `SHA256SUMS.txt` and
+    `CANDIDATE_MANIFEST.json`, and optionally renders `RELEASE_NOTES.md` from
+    `mt/dist/release_notes/<Tag>.md` (never falling back to a hardcoded default tag).
 #>
 [CmdletBinding()]
 param(
@@ -43,6 +44,15 @@ if (-not (Test-Path -LiteralPath $DllPath -PathType Leaf)) {
     throw "Candidate DLL does not exist: $DllPath"
 }
 
+$releaseIniSrc = Join-Path $RepoRoot "mt\dist\stellaris_mt.ini.release"
+if (-not (Test-Path -LiteralPath $releaseIniSrc -PathType Leaf)) {
+    throw "Missing Windows release INI template: $releaseIniSrc"
+}
+$exampleIniSrc = Join-Path $RepoRoot "mt\dist\stellaris_mt.ini.example"
+if (-not (Test-Path -LiteralPath $exampleIniSrc -PathType Leaf)) {
+    throw "Missing Windows example INI template: $exampleIniSrc"
+}
+
 if ([string]::IsNullOrWhiteSpace($CommitSha)) {
     $CommitSha = (& git -C $RepoRoot rev-parse HEAD 2>$null | Out-String).Trim()
 }
@@ -76,8 +86,8 @@ New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
 
 try {
     Copy-Item -LiteralPath $DllPath -Destination (Join-Path $stageDir "version.dll") -Force
-    Copy-Item -LiteralPath (Join-Path $RepoRoot "mt\dist\stellaris_mt.ini.example") -Destination (Join-Path $stageDir "stellaris_mt.ini") -Force
-    Copy-Item -LiteralPath (Join-Path $RepoRoot "mt\dist\stellaris_mt.ini.example") -Destination (Join-Path $stageDir "stellaris_mt.ini.example") -Force
+    Copy-Item -LiteralPath $releaseIniSrc -Destination (Join-Path $stageDir "stellaris_mt.ini") -Force
+    Copy-Item -LiteralPath $exampleIniSrc -Destination (Join-Path $stageDir "stellaris_mt.ini.example") -Force
     Copy-Item -LiteralPath (Join-Path $RepoRoot "mt\dist\README.md") -Destination (Join-Path $stageDir "INSTALL.md") -Force
     Copy-Item -LiteralPath (Join-Path $RepoRoot "LICENSE") -Destination (Join-Path $stageDir "LICENSE") -Force
     Copy-Item -LiteralPath (Join-Path $RepoRoot "THIRD_PARTY_NOTICES.md") -Destination (Join-Path $stageDir "THIRD_PARTY_NOTICES.md") -Force
@@ -97,6 +107,25 @@ try {
     $zip = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
     try {
         $entries = @($zip.Entries | ForEach-Object { $_.FullName })
+        $profiles = @{
+            "stellaris_mt.ini"         = $releaseIniSrc
+            "stellaris_mt.ini.example" = $exampleIniSrc
+        }
+        foreach ($file in $profiles.Keys) {
+            $entry = $zip.GetEntry($file)
+            if ($null -eq $entry) { throw "Missing $file inside $zipName!" }
+            $expectedHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $profiles[$file]).Hash
+            $stream = $entry.Open()
+            try {
+                $actualHash = (Get-FileHash -Algorithm SHA256 -InputStream $stream).Hash
+            } finally {
+                $stream.Dispose()
+            }
+            if ($actualHash -ne $expectedHash) {
+                throw "Packaged $file differs from $($profiles[$file])!"
+            }
+            Write-Host "  [PASS] $file SHA-256 $($actualHash.ToLowerInvariant())"
+        }
     } finally {
         $zip.Dispose()
     }

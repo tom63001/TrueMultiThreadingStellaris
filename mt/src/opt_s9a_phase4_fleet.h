@@ -74,6 +74,11 @@ namespace mts::s9 {
 //   MTS_OPT_S9A_TARGET_CACHE=1     (S9A1 0x00bb60b0 + S9A2 0x00bb9ab0, default 1)
 //   MTS_OPT_S9A_AVG_RANGE=1        (S9A4 0x00e9ad60, default 1)
 //   MTS_OPT_S9A_TARGET_SCORE=1     (S9A5a 0x00bb7720 + S9A5b 0x00bb7bd0, default 1)
+//   MTS_OPT_S9A_P4_CRITICAL=0      (Lock-free Dekker S9aWorkerPool + exact div memo
+//                                   + Phase-2 upper-bound RNG pruning, default 0)
+//   MTS_OPT_S9A_P4_CRITICAL_VERIFY=0|1|N|all (Shadow-verify S9A5a against vanilla, default 0)
+//   MTS_S9A_KEEP_WARM_PAUSES=8192  (Worker keep-warm pauses when P4_CRITICAL=1)
+//   MTS_S9A_TAIL_SPIN_PAUSES=2048  (Main-thread tail barrier pauses when P4_CRITICAL=1)
 //   MTS_S9A_PAR_MIN_TARGETS=256    (Parallel candidate threshold in 0x00bb7720)
 //   MTS_S9A_THREADS=0              (0 = auto topology + mts_cap_helper_pool_threads)
 //   MTS_S9_COMBAT_VERIFY=0|1|N|all (Live shadow-verifier against orig_*, default 0)
@@ -313,10 +318,27 @@ struct S9aPhase4StatsSnapshot {
     uint64_t candidates_evaluated           = 0;
     uint64_t direct_score_calls             = 0;
 
-    // Shadow verification (MTS_S9_COMBAT_VERIFY)
+    // Shadow verification (MTS_S9_COMBAT_VERIFY / MTS_OPT_S9A_P4_CRITICAL_VERIFY)
     uint64_t verify_limit                   = 0;
     uint64_t verify_checks                  = 0;
     uint64_t verify_mismatches              = 0;
+
+    // Critical-path optimization (MTS_OPT_S9A_P4_CRITICAL, default 0)
+    bool     p4_critical_enabled            = false;
+    uint64_t p4_critical_verify_limit       = 0;
+    uint32_t p4_critical_keep_warm_pauses   = 0;
+    uint32_t p4_critical_tail_spin_pauses   = 0;
+    uint64_t p4_crit_pool_dekker_fast       = 0;
+    uint64_t p4_crit_pool_wake_all          = 0;
+    uint64_t p4_crit_pool_main_yields       = 0;
+    bool     p4_score_cache_enabled         = false;
+    uint64_t p4_score_rows_reused           = 0;
+    uint64_t p4_scores_reused                = 0;
+    uint64_t p4_crit_div_memo_hits          = 0;
+    uint64_t p4_crit_div_memo_misses        = 0;
+    uint64_t p4_crit_rng_pruned             = 0;
+    uint64_t p4_crit_rng_evaled             = 0;
+    uint64_t p4_crit_rng_prune_fallbacks    = 0;
 };
 
 // ============================================================================
@@ -338,8 +360,24 @@ uint32_t s9a_eval_random_at(uint32_t seed, uint32_t count) noexcept;
 // Bit-exact 0x00bb5de0 (ship combat size / 100.0 fixed-point) evaluation.
 int64_t  s9a_compute_ship_combat_val_div100(int64_t raw_val_628) noexcept;
 
-// Parses MTS_S9_COMBAT_VERIFY ("0"/"" -> 0, "1"/"true"/"on"/"all" -> UINT64_MAX, "N" -> N).
+// Parses MTS_S9_COMBAT_VERIFY / MTS_OPT_S9A_P4_CRITICAL_VERIFY
+// ("0"/"" -> 0, "1"/"true"/"on"/"all" -> UINT64_MAX, "N" -> N).
 uint64_t parse_s9a_verify_limit(const wchar_t* value) noexcept;
+
+// Exact Phase-2 RNG jitter upper bound and safe score cutoff helpers
+// (100% overflow-safe, bit-exact pruning for MTS_OPT_S9A_P4_CRITICAL).
+int64_t  s9a_compute_jitter_max_exact(int64_t c_df8_jitter, bool* out_ok) noexcept;
+int64_t  s9a_compute_prune_cutoff_exact(int64_t best_score, int64_t jitter_max) noexcept;
+
+// Hermetic stress-test entry point verifying zero lost wakeups in the
+// lock-free seq_cst Dekker S9aWorkerPool handshake.
+void     s9a_run_dekker_pool_stress_test(
+    uint32_t  num_threads,
+    uint32_t  iters,
+    uint32_t  keep_warm_pauses,
+    uint64_t* out_sum,
+    uint64_t* out_dekker_fast,
+    uint64_t* out_wake_all) noexcept;
 
 // Optional hermetic mock environment overrides for unit testing live detours
 // without requiring a live Stellaris game session in memory.

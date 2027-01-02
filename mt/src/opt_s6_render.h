@@ -498,6 +498,20 @@ uint32_t s6_cached_dblclick_eval(
 bool s6_pregate_cache_hit(uint64_t now_tsc, uint64_t cache_tsc, uint64_t ttl_tsc) noexcept;
 bool s6_should_allow_midtick_render() noexcept;
 
+// Optional zero-RVA-overlap Render Pipeline V2 pipeline/midtick hooks registered by
+// `rv2_pipeline_bridge` at runtime (zero overhead when off).
+struct S6Rv2PipelineHooks {
+    void (*on_update_frame_begin)(void* app, uint8_t b_outer_loop, bool in_midtick) noexcept = nullptr;
+    void (*on_update_frame_end)(void* app, uint8_t b_outer_loop, bool in_midtick) noexcept   = nullptr;
+    bool (*on_gui_handle_input_guard)(void* gui, bool window_visible, uint32_t evt_count) noexcept = nullptr;
+    void (*on_idler_render_begin)(void* idler, bool is_minimized, bool is_mandatory_drain) noexcept = nullptr;
+    void (*on_idler_render_end)(void* idler) noexcept                                        = nullptr;
+    void (*on_sim_tick_begin)() noexcept                                                     = nullptr;
+    void (*on_sim_tick_end)(uint8_t ran) noexcept                                            = nullptr;
+    void (*on_map_icons)(uintptr_t base, uint8_t* const* icons, int32_t count) noexcept = nullptr;
+};
+void set_s6_rv2_pipeline_hooks(const S6Rv2PipelineHooks* hooks) noexcept;
+
 // ============================================================================
 // Standard Module Lifecycle Entry Points
 // ============================================================================

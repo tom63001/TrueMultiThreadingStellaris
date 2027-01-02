@@ -200,6 +200,11 @@ struct DailyStatsSnapshot {
     uint64_t sector_hop_lb_rejects    = 0;
     uint64_t sector_bfs_runs          = 0;
     uint64_t sector_bfs_nodes_visited = 0;
+    // All forwarded queries, forwarded paths differing from the BFS bound,
+    // and fast answers actually compared against the original, respectively.
+    uint64_t sector_native_calls      = 0;
+    uint64_t sector_native_alternates = 0;
+    uint64_t sector_fast_verified     = 0;
 
     // D2: Parallel CShip::RecalculateStats
     uint64_t ship_batches             = 0;
@@ -233,7 +238,8 @@ struct DailyStatsSnapshot {
 // Pure Core Algorithms (exposed for standalone unit testing in test_daily.cpp)
 // ============================================================================
 
-// D1: Pure generation-stamped sector hop BFS operating on exact Stellaris
+// D1: Minimum hop count only. Multi-hop game queries need the native search.
+// Pure generation-stamped sector hop BFS operating on exact Stellaris
 // CEntityPool / CGalacticObject / triangular hop matrix layouts.
 struct SectorBfsEnv {
     const uint8_t*  gal_pool;

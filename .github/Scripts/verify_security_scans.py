@@ -9,6 +9,7 @@ Enforces SUPPLY_CHAIN_SECURITY §4 and §5 fail-closed rules:
      - Every mandatory Windows target (`stellaris_mt_universal_win64.zip`, standalone `version.dll`,
        and ZIP-extracted `version.dll`) was scanned with:
          * `mpcmdrun_exit_code == 0`
+         * An explicit clean per-file result (`Scanning <SCAN_TARGET> found no threats.`), never a skipped or uncertain scan.
          * `threat_detections == []` (blocks even if MpCmdRun returned 0!)
          * `pre_exists is True` and `post_exists is True` (blocks quarantined/disappeared files!)
          * `sha256_unchanged is True` and `pre_sha256 == post_sha256 == expected_candidate_sha256`!
@@ -42,6 +43,7 @@ if SCRIPT_DIR not in sys.path:
 from generate_sbom import assert_no_sensitive_leaks  # noqa: E402
 
 SHA64_RE = re.compile(r"^[0-9a-f]{64}$")
+DEFENDER_CLEAN_OUTPUT = "Scan starting...\nScan finished.\nScanning <SCAN_TARGET> found no threats."
 CLAMAV_VER_RE = re.compile(r"ClamAV\s+([0-9][0-9A-Za-z._\-]*)/([0-9]+)/(.+)$")
 CLAMAV_SUMMARY_KV_RE = re.compile(r"^\s*([A-Za-z][A-Za-z ]+?):\s*(.+?)\s*$")
 CLAMAV_FORBIDDEN_LINE_PATTERNS = (
@@ -64,12 +66,16 @@ def validate_defender_report(
     expected_zip_sha256: Optional[str] = None,
     expected_dll_sha256: Optional[str] = None,
     require_candidate_roles: bool = True,
+    max_signature_age_hours: float = 168.0,
+    now_utc: Optional[datetime.datetime] = None,
 ) -> Dict[str, Any]:
     if not isinstance(defender_report, dict) or defender_report.get("scanner") != "microsoft-defender":
         raise MalwareScanVerificationError("Invalid or missing Microsoft Defender JSON report.")
 
     failures = defender_report.get("failures")
-    if isinstance(failures, list) and len(failures) > 0:
+    if not isinstance(failures, list):
+        raise MalwareScanVerificationError("Defender report missing valid 'failures' array.")
+    if len(failures) > 0:
         raise MalwareScanVerificationError(
             f"Defender report recorded failure(s): {'; '.join(str(x) for x in failures)}"
         )
@@ -96,15 +102,46 @@ def validate_defender_report(
             "Defender report has incomplete engine/platform/signature version metadata."
         )
 
+    try:
+        sig_dt = datetime.datetime.strptime(sig_updated, "%Y-%m-%dT%H:%M:%SZ").replace(
+            tzinfo=datetime.timezone.utc
+        )
+    except ValueError as exc:
+        raise MalwareScanVerificationError(
+            f"Unable to parse Defender signature_last_updated_utc timestamp: {sig_updated!r}"
+        ) from exc
+
+    ref_now = now_utc or datetime.datetime.now(datetime.timezone.utc)
+    sig_age_hours = (ref_now - sig_dt).total_seconds() / 3600.0
+    if max_signature_age_hours > 0 and sig_age_hours > max_signature_age_hours:
+        raise MalwareScanVerificationError(
+            f"Defender signature database is stale ({sig_age_hours:.1f} hours old > max {max_signature_age_hours:.1f} hours)."
+        )
+    if "signature_age_hours" in engine:
+        rep_age = engine["signature_age_hours"]
+        if isinstance(rep_age, bool) or not isinstance(rep_age, (int, float)):
+            raise MalwareScanVerificationError("Defender engine.signature_age_hours is non-numeric.")
+        if max_signature_age_hours > 0 and float(rep_age) > max_signature_age_hours:
+            raise MalwareScanVerificationError(
+                f"Defender reported signature_age_hours ({rep_age}) exceeds limit ({max_signature_age_hours})."
+            )
+
     targets = defender_report.get("targets")
     if not isinstance(targets, list) or len(targets) == 0:
         raise MalwareScanVerificationError("Defender report scanned 0 target files.")
+    if "files_scanned" in defender_report:
+        if type(defender_report["files_scanned"]) is not int or defender_report["files_scanned"] != len(targets):
+            raise MalwareScanVerificationError(
+                f"Defender files_scanned ({defender_report.get('files_scanned')!r}) does not match targets count ({len(targets)})."
+            )
 
     by_role: Dict[str, Dict[str, Any]] = {}
     for idx, t in enumerate(targets):
         if not isinstance(t, dict):
             raise MalwareScanVerificationError(f"Defender targets[{idx}] is not an object.")
         role = str(t.get("role", f"target_{idx}"))
+        if role in by_role:
+            raise MalwareScanVerificationError(f"Defender report contains duplicate target role '{role}'.")
         fname = str(t.get("file_name", ""))
         exit_code = t.get("mpcmdrun_exit_code")
         threats = t.get("threat_detections")
@@ -123,9 +160,15 @@ def validate_defender_report(
             raise MalwareScanVerificationError(
                 f"Defender report missing threat_detections array for '{fname}' ({role})."
             )
-        if exit_code != 0:
+        if type(exit_code) is not int or exit_code != 0:
             raise MalwareScanVerificationError(
                 f"Defender MpCmdRun.exe failed with exit code {exit_code!r} on '{fname}' ({role})."
+            )
+        # Older reports can say "clean" even when the scanner explicitly skipped a file.
+        output = t.get("mpcmdrun_output")
+        if not isinstance(output, str) or output.replace("\r\n", "\n") != DEFENDER_CLEAN_OUTPUT:
+            raise MalwareScanVerificationError(
+                f"Defender did not confirm a clean scan for '{fname}' ({role})."
             )
         if pre_exists is not True or post_exists is not True:
             raise MalwareScanVerificationError(
@@ -147,11 +190,24 @@ def validate_defender_report(
         by_role[role] = t
 
     if require_candidate_roles:
-        for req_role in ("candidate_zip", "standalone_dll", "extracted_dll"):
+        expected_role_names = {
+            "candidate_zip": "stellaris_mt_universal_win64.zip",
+            "standalone_dll": "version.dll",
+            "extracted_dll": "version.dll",
+        }
+        for req_role, req_fname in expected_role_names.items():
             if req_role not in by_role:
                 raise MalwareScanVerificationError(
                     f"Defender report is missing required Windows candidate scan target role '{req_role}'."
                 )
+            if by_role[req_role].get("file_name") != req_fname:
+                raise MalwareScanVerificationError(
+                    f"Defender role '{req_role}' scanned unexpected file_name {by_role[req_role].get('file_name')!r} (expected {req_fname!r})."
+                )
+        if by_role["standalone_dll"]["post_sha256"].lower() != by_role["extracted_dll"]["post_sha256"].lower():
+            raise MalwareScanVerificationError(
+                "Defender standalone_dll and extracted_dll SHA-256 digests do not match!"
+            )
 
     if expected_zip_sha256:
         exp_z = expected_zip_sha256.lower()
@@ -351,11 +407,13 @@ def main(argv: Optional[List[str]] = None) -> int:
 
         min_required = max(args.min_scanned_files, mandatory_count, 1)
 
+        max_def_age_hours = float(min(168, args.max_db_age_days * 24)) if args.max_db_age_days > 0 else 0.0
         defender_summary = validate_defender_report(
             defender_json,
             expected_zip_sha256=exp_win_zip_sha,
             expected_dll_sha256=exp_win_dll_sha,
             require_candidate_roles=True,
+            max_signature_age_hours=max_def_age_hours,
         )
         clamav_summary = validate_clamav_report(
             clamav_log_text=clamav_text,

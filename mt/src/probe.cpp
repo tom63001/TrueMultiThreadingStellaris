@@ -3,6 +3,7 @@
 #include "version_info.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
@@ -112,6 +113,7 @@ volatile DWORD    g_main_tid            = 0;
 volatile LONG     g_bench_completed     = 0;
 volatile LONG     g_final_flushed       = 0;
 volatile LONG     g_stop_flush_thread   = 0;
+std::atomic<bool> g_flush_on_tick{false};
 volatile int64_t  g_last_monthly_flush_qpc = 0;
 
 volatile LONG     g_perf_window_active     = 1;
@@ -672,6 +674,13 @@ void probe_start_flush_thread() {
         return;
     }
     InterlockedExchange(&g_stop_flush_thread, 0);
+    // A worker started at process attach can reach the game's CRT thread
+    // callbacks before the main thread has initialized them. Keep the initial
+    // JSON report and start periodic updates at the first simulation tick.
+    if (g_cfg.target_build == StellarisTarget::V462_9281) {
+        g_flush_on_tick.store(true, std::memory_order_release);
+        return;
+    }
     g_flush_thread = CreateThread(nullptr, 0, &flush_thread_proc, nullptr, 0, nullptr);
 }
 
@@ -920,6 +929,7 @@ bool probe_flush_json(const char* reason, bool allow_lock) {
 }
 
 void probe_core_shutdown(bool process_terminating) {
+    g_flush_on_tick.store(false, std::memory_order_release);
     InterlockedExchange(&g_stop_flush_thread, 1);
 
     if (!process_terminating && g_flush_thread != nullptr) {
@@ -1004,6 +1014,13 @@ extern "C" uintptr_t probe_on_enter(
 
     uint8_t was_perf_active = 0;
     if (e.flags & kHookFlagAdvanceTick) {
+        if (g_flush_on_tick.load(std::memory_order_relaxed) &&
+            g_flush_on_tick.exchange(false, std::memory_order_acquire)) {
+            const DWORD saved_error = GetLastError();
+            g_flush_thread = CreateThread(nullptr, 0, &flush_thread_proc, nullptr, 0, nullptr);
+            if (!g_flush_thread) probe_logf("Periodic probe unavailable, CreateThread failed (%lu)", GetLastError());
+            SetLastError(saved_error);
+        }
         if (can_read_gs && orig_rcx > 0x10000ULL) {
             g_last_gamestate_ptr = orig_rcx;
             was_perf_active = *reinterpret_cast<const volatile uint8_t*>(orig_rcx + perf_off);

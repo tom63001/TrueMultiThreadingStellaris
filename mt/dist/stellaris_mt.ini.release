@@ -1,0 +1,350 @@
+# ==============================================================================
+# stellaris_mt.ini - Universal Config for Stellaris v4.6.2 (9281) & v3.14.1592653 (b9c5)
+# ==============================================================================
+# HOW TO USE:
+#   1. Copy `stellaris_mt.dll` next to `stellaris.exe` and rename it to `version.dll`.
+#   2. Copy this file next to `version.dll` and rename it to `stellaris_mt.ini`.
+#   3. Zero manual CPU preset selection required: `MTS_SMT_THREADS = 0` (auto),
+#      `MTS_OPT_AFFINITY = 1`, and `MTS_OPT_ZEN_SPIN = 1` automatically detect and
+#      auto-tune AMD Single/Dual-CCD X3D, Symmetric Dual-CCD Ryzen 9, Intel Hybrid
+#      P+E (12th-15th Gen / Core Ultra), and Homogeneous Intel/AMD CPUs out of the box.
+#      (Optional manual override presets remain available further below.)
+#   4. Launch Stellaris normally from Steam or the Paradox Launcher.
+#      (`version.dll` auto-detects v4.6.2 `9281` and v3.14.1592653 `b9c5` at startup,
+#       and runs as a zero-hook pass-through proxy on any unrecognized binary.)
+#
+# PRECEDENCE RULE:
+#   - Any `MTS_*` environment variable set before launching `stellaris.exe`
+#     ALWAYS overrides the corresponding key in `stellaris_mt.ini`.
+#   - Later duplicate keys in this file override earlier lines in this file.
+#   - Comments start with `#` or `;`, and `[section]` headers are ignored.
+#   - If `stellaris_mt.ini` is removed (and no `MTS_*` env vars are set),
+#     `version.dll` runs as a zero-overhead pass-through proxy.
+# ==============================================================================
+
+
+# ------------------------------------------------------------------------------
+# UNIVERSAL AUTO-TUNED DEFAULT (Works Out-of-the-Box on ALL AMD & Intel CPUs):
+#   - 8C Single-CCD AMD X3D (5800X3D/7800X3D/9800X3D) : auto 12T on V-Cache CCD0
+#   - Asymmetric Dual-CCD X3D (7950X3D/9950X3D/7900X3D): auto 16T/12T on CCD0 + CCD1 BelowNormal
+#   - Symmetric Dual-CCD Non-X3D (9900X / 9950X)       : auto 16T/20T unpinned + CCD1 BelowNormal
+#   - Intel Hybrid P+E (13600K / 14700HX / 14900K / Core Ultra 265K/270K/285K):
+#       auto 14-16T (P-core CpuSets + OS Thread Director overflow + E-core BelowNormal;
+#       Zen spin inflation automatically disabled on non-AMD CPUs)
+#   - Homogeneous Single-L3 Intel/AMD (10400F / 7700X) : auto 9T/12T (1.5x physical cores)
+# ------------------------------------------------------------------------------
+[core_stage3a]
+MTS_OPT_DISTMATRIX = 1     # Parallel all-pairs galactic distances. Set to 0 for vanilla.
+# Known difference: relaxed mode allows Dijkstra when A* consistency is unproven.
+# Distances or hop counts can change, affecting costs and decisions. Single-player only.
+# Set STRICT to 1 before multiplayer. There is no automatic lobby detection.
+MTS_DISTMATRIX_STRICT = 1  # 0 (default, also when absent) = relaxed, 1 = strict fallback.
+# Enabling MTS_DISTMATRIX_VERIFY forces strict mode for the entire session.
+# 0 = off (default), N = first N eligible rebuilds, all = every eligible rebuild. Checks keep the
+# game's result. After a mismatch, later unchecked rebuilds use the game until process exit.
+# MTS_DISTMATRIX_VERIFY = 1
+MTS_OPT_ALLOCATOR  = 1     # Microsoft mimalloc v2.2.7 L3-preserving thread-local allocator
+MTS_OPT_WAKEFIX    = 1     # Eliminate Clausewitz wake storms (v4.6.2 WaitGroup + v3.14 lock-free MPMC CPdxTaskPool)
+MTS_OPT_TASKSLAB   = 1     # Lock-free per-thread task slab / CTask recycler
+MTS_OPT_AFFINITY   = 1     # Auto topology placement: X3D CCD0/CCD1, Symmetric Dual-CCD, or Hybrid P-core/E-core CpuSets
+MTS_OPT_ZEN_SPIN   = 1     # 1 = auto (active on AMD Zen; auto-disabled on Intel/non-AMD; 2 = force on all; 0 = off)
+MTS_OPT_TTAS       = 1     # Test-and-Test-and-Set patches for hot RW-spinlocks
+MTS_SMT_THREADS    = 0     # 0 = auto-detect sweet spot per CPU topology (set 4..60 to override manually)
+
+[simulation_stage3b]
+MTS_OPT_AI         = 1     # UpdateAI: L2 sparse CSR + Bidir/Resumable Dijkstra (no 512 cap), LPT + tpt=1 freeze shield, TLS fix
+MTS_OPT_DAILY      = 1     # DailyUpdate: sector BFS, parallel ship recalc, AVX2 mod scan, access cache
+MTS_OPT_MICRO      = 1     # MicroUpdate: sin LUT, zero-copy ship batches, aura/map. Use the original ship serial pass.
+
+[simulation_stage4]
+MTS_OPT_S4_DAILY   = 1     # Stage 4 Daily: parallel any_relation, empty-bucket skip, sensor/vis, sector cache, AVX2 ship regen
+MTS_OPT_S4_MICRO   = 1     # Stage 4 Micro: 8T FleetMove + zero-write stationary, parallel Aura+Murmur3, O(1) counter-PRNG, Combat/Hangar
+MTS_OPT_S4_AI      = 1     # Stage 4 AI/Monthly/Triggers: sentinel spin-storm fix, resumable pathing, fleet sort, NPlanetJobs, CTrigger AST + UAF guard
+
+[simulation_stage5]
+MTS_OPT_S5_DAILY   = 1     # Stage 5 Daily: empty DelayedEvents, fused CalcRegenAll/CalcPower+HSA, FleetPar LPT, zero-RFO CModifier, Cloak/S5A7/S5A8 64-fleet midtick
+
+[simulation_stage7]
+MTS_OPT_S7_MONTHLY  = 1    # Stage 7A Monthly/Borders: per-call species dedup, first-match PopGroup scan, 128-bit ethic interner, defense-army fast skip + 1024-bit ordinal bitset, 2-stage OCC parallel colony precompute, Multi-Source CSR border table
+MTS_OPT_S7_INTERIOR = 1    # Stage 7B AI Interior Minister: O(N+E) civilian-ship reachable BFS (eliminates 6000x clique merge sorts) + tooltip-free AI building prechecks
+MTS_OPT_S7_POPMOD   = 1    # Stage 7D CPopGroup Modifiers: AVX2+prefetch 256B CModifier clone, fused devirt children release, leaf MarkDirty fast-skip + AVX2 mask cache
+
+[simulation_stage8]
+MTS_OPT_S8_DAILY    = 1    # Stage 8 DailyUpdate Overhaul: demand-driven lazy CPopGroup tooltip m_Children + leaf skips, CFleet::DailyUpdateSerial & CAutoFleetOrder fast-gates, CPopGroup::DailyUpdateSerial & PrePass2 fast-paths, CCosmicStormManager & Visibility Pass 6
+
+[simulation_stage9]
+MTS_OPT_S9_COMBAT        = 1  # Stage 9 Massive Fleet Combat & 3D Battle Overhaul: Phase-4 target-cache dedup + parallel primary scoring, L2-resident 64B weapon target hot-table, _mul128 fixed-point damage & AVX2 modifier kernels, O(N) trail/shield-hit compaction
+MTS_OPT_DYNFLAG_SHORTSTR = 1  # Zero-allocation stack char[256] dynamic flag formatting fast path (active on both v4.6.2 and v3.14; missing-key default = 0)
+MTS_OPT_DYNFLAG_KEY_REUSE = 1  # Reuse key bytes, read the current table each time (4.6.2).
+MTS_OPT_DYNFLAG_SAVED_SPECIES = 1  # Only verified terminal species targets (4.6.2).
+MTS_OPT_MESH_DYN_CB      = 1  # Pure COM 32 MiB D3D11.1 dynamic ring buffer for Mesh b1 224B->256B constant slices (v4.6.2 only; 0-hook passthrough on v3.14; missing-key default = 0)
+
+[v314_circinus]
+# Automatically active ONLY on Stellaris v3.14.1592653 (b9c5); safely ignored on v4.6.2 (9281):
+MTS_OPT_V314_POPS  = 1     # Pre-4.0 CPop/CJobType job-slot & weight deduplication + AVX2 housing/political-power
+MTS_OPT_V314_TRADE = 1     # Physical starbase CTradeRouteManager bounded BFS & trade-route pathfinding
+
+[render_stage6]
+MTS_OPT_S6_RENDER  = 1     # Stage 6+6.5 Render: 8T Per-Parent Mirror CollectRenderObjects, zero-alloc CullIcons, 8T HandleInput filter, O(N) GalIcons+viewport gate, cached GetDoubleClickTime, minimized skip, smooth zoom/system-entry
+# Smart Galaxy-Map fast-forward render pacing (default: unset = unthrottled native FPS):
+#   30 = cap idle stationary Galaxy-Map Fastest speed to 30 Hz; auto-restores full native 60-240 FPS in solar-system combat, pause, Slow/Normal, camera move, or any input!
+# MTS_RENDER_FAST_HZ = 30
+# Smooth interactive zoom/pan/system-entry frame budget (default: 1 when MTS_OPT_S6_RENDER=1; set to 0 for unthrottled tick pacing during camera movement):
+# MTS_RENDER_SMOOTH_INTERACT = 1
+
+[logging]
+# Writes startup status, CPU topology, and hook verification to the Stellaris folder.
+# Leave blank or comment out to disable logging completely.
+MTS_MT_LOG         = stellaris_mt.log
+# Built-in VirtualQuery + Commit Charge (PrivateUsage) diagnostic snapshots in stellaris_mt.log:
+#   1 = log system commit headroom, VirtualQuery MEM_COMMIT breakdown, and per-module slabs at startup/periodic/shutdown
+# MTS_MEM_DIAG              = 1
+# MTS_MEM_DIAG_INTERVAL_SEC = 30
+
+
+# ------------------------------------------------------------------------------
+# OPTIONAL MANUAL OVERRIDE A: Dual-CCD AMD 3D V-Cache
+#   Ryzen 9 7950X3D / 9950X3D (16C / 32T: asymmetric 96 MB V-Cache CCD0 + 32 MB CCD1)
+#
+#   Already auto-detected out of the box (`MTS_SMT_THREADS = 0` selects 16 on 8C
+#   V-Cache CCD0 and offloads 8 BelowNormal workers to CCD1). Uncomment below only
+#   if you want to enforce strict hard affinity (`SetThreadAffinityMask`) or cap
+#   CCD0 simulation threads lower (e.g. 12..14).
+# ------------------------------------------------------------------------------
+# [preset_dual_ccd_x3d]
+# MTS_OPT_AFFINITY    = 1
+# MTS_STRICT_AFFINITY = 0   # Set to 1 if Windows scheduler still spills sim workers onto CCD1
+# MTS_OPT_ZEN_SPIN    = 1
+# MTS_SMT_THREADS     = 14  # Manual override (auto default is 16 on 7950X3D/9950X3D, 12 on 7900X3D)
+# MTS_BELOWNORMAL_MAX = 8   # Uses CCD1 cores for BelowNormal background jobs
+
+
+# ------------------------------------------------------------------------------
+# OPTIONAL MANUAL OVERRIDE B: Dual-CCD Non-X3D AMD Ryzen 9
+#   Ryzen 9 5900X / 7900X / 9900X (12C / 24T: 2 x 6C CCDs)
+#   Ryzen 9 5950X / 7950X / 9950X / 8945HX (16C / 32T: 2 x 8C CCDs)
+#
+#   Already auto-detected out of the box (`MTS_SMT_THREADS = 0` selects 16 on 12C
+#   and 20 on 16C, leaving Main + Normal unpinned across both CCDs and offloading
+#   BelowNormal to CCD1). Uncomment below only for custom thread counts or CCD0 pin.
+# ------------------------------------------------------------------------------
+# [preset_dual_ccd_non_x3d]
+# MTS_OPT_AFFINITY      = 1
+# MTS_SYMMETRIC_CCD_PIN = 0 # Set to 1 only if you explicitly want CCD0 pinning on non-X3D
+# MTS_OPT_ZEN_SPIN      = 1
+# MTS_SMT_THREADS       = 16  # Manual override (auto default is 16 on 12C, 20 on 16C)
+# MTS_BELOWNORMAL_MAX   = 6   # Auto default is 6 on 12C, 8 on 16C
+
+
+# ------------------------------------------------------------------------------
+# OPTIONAL MANUAL OVERRIDE C: Intel Hybrid P+E / Core Ultra / Non-AMD Multi-Core
+#   Core i5-13600K / i7-14700HX / i9-14900K / Core Ultra 7 265K / 270K Plus / 9 285K
+#
+#   Already auto-detected out of the box (`EfficiencyClass` soft-assigns Main +
+#   AboveNormal + P-capacity Normal workers to P-cores, leaves overflow Normal
+#   workers unpinned for Windows Thread Director, offloads 4..8 BelowNormal workers
+#   to E-cores @ BELOW_NORMAL, and disables Zen spin inflation). Uncomment below
+#   only if you want 100% OS-unmanaged placement (`MTS_OPT_AFFINITY = 0`) or a
+#   manual thread count override.
+# ------------------------------------------------------------------------------
+# [preset_intel_hybrid]
+# MTS_OPT_AFFINITY    = 1   # Set to 0 to disable P/E CpuSets steering completely
+# MTS_OPT_ZEN_SPIN    = 0   # 1 (auto) already disables Zen spin on non-AMD; 2 forces it on
+# MTS_SMT_THREADS     = 16  # Manual override (auto default: 14 on 13600K/265K, 16 on 14700HX/14900K/270K/285K)
+# MTS_BELOWNORMAL_MAX = 8
+
+
+# ------------------------------------------------------------------------------
+# OPTIONAL MANUAL OVERRIDE D: Low-Memory / 16 GB RAM + Heavy Modpacks (40+ Mods)
+#   Use on 16 GB RAM PCs/laptops running large Workshop modpacks (or alongside WSL2)
+#   to minimize Windows Commit Charge (Event 2004 / 0xE0D11001) while keeping all
+#   algorithmic, CSR pathfinding, scheduler, and parallel speedups active.
+#   (Also ensure Windows pagefile is >= 24-32 GB when loading 40+ mods on 16 GB RAM.)
+# ------------------------------------------------------------------------------
+# [preset_low_memory_16gb]
+# MTS_LOW_MEM_MODE    = 1   # Disables mimalloc 32 MiB per-thread segments & caps helper pools to <= 4T
+# MTS_BELOWNORMAL_MAX = 2   # Caps background BelowNormal workers
+# MTS_MEM_DIAG        = 1   # Logs VirtualQuery & Commit Charge headroom to stellaris_mt.log
+
+
+# ==============================================================================
+# OPTIONAL / ADVANCED TUNING KNOBS
+# ==============================================================================
+[optional_tuning]
+# Mid-tick frame render pacing during Fastest speed (default: unset = vanilla render):
+#   15 = cap mid-tick renders to 15 Hz (~16-20% faster tick rate while keeping smooth camera/UI)
+#    0 = skip mid-tick renders entirely (maximum simulation speed on Fastest; full FPS when paused)
+# MTS_MIDTICK_RENDER_HZ = 15
+
+# mimalloc commit & purge tuning (commit-safe demand-commit + MEM_DECOMMIT is active by default):
+# MTS_ALLOC_PURGE_DELAY      = 2000  # Purge delay in ms (auto 500 ms on <= 18 GB RAM hosts)
+# MTS_ALLOC_EAGER_COMMIT     = 0     # 0 = demand-commit 64 KiB pages (prevents +4-6 GB untouched MEM_COMMIT); 1 = eager 32 MiB segments
+# MTS_ALLOC_PURGE_DECOMMITS  = 1     # 1 = MEM_DECOMMIT releases Windows Commit Charge; 0 = MEM_RESET only
+# MTS_ALLOC_ARENA_RESERVE_MB = 512   # Arena reservation chunk size in MiB (auto 256 MiB on <= 18 GB RAM hosts)
+# MTS_LOW_MEM_MODE           = 0     # 1 = low-memory mode (native heap + <= 4T helper pools for 16 GB RAM + 40+ mods)
+
+# Override worker thread counts for individual parallel helper pools (default: auto from CPU)
+# MTS_DISTMATRIX_THREADS   = 12
+# MTS_OPT_DAILY_THREADS    = 8
+# MTS_MICRO_THREADS        = 8
+# MTS_OPT_S4_DAILY_THREADS = 8
+# MTS_S4_MICRO_THREADS     = 8
+# MTS_OPT_S5_DAILY_THREADS = 8
+
+# Scheduler / dual-CCD / priority tuning overrides:
+# MTS_SYMMETRIC_CCD_PIN     = 0   # 1 = pin Normal workers to CCD0 even on non-X3D Dual-CCD Ryzen 9
+# MTS_BELOWNORMAL_LOWEST    = 0   # 1 = demote BelowNormal workers to THREAD_PRIORITY_LOWEST (-2) on single-CCD
+
+# Individual sub-feature troubleshooting toggles (all default to 1 when parent MTS_OPT_*=1, unless noted):
+# MTS_OPT_AI_BYPASSDIST      = 1
+# MTS_OPT_AI_LPT             = 1
+# MTS_OPT_AI_OPINIONTLS      = 1
+# MTS_OPT_DAILY_SECTOR       = 1
+# MTS_OPT_DAILY_SHIP         = 1
+# MTS_OPT_DAILY_MODAVX2      = 1
+# MTS_OPT_DAILY_MODMTX       = 1   # v3.14 CModifierNode mutex fast-path
+# MTS_OPT_DAILY_ACCESS       = 1
+# MTS_OPT_DAILY_FOCUS        = 1
+MTS_OPT_MICRO_SHIPSERIAL = 0  # Keep the original 4.6.2 ship serial order.
+# MTS_OPT_MICRO_MOVE         = 1
+# MTS_OPT_MICRO_FORMSNAP     = 1
+# MTS_OPT_MICRO_SERIALPOST   = 1
+# MTS_OPT_MICRO_SHIPPAR      = 1
+# MTS_OPT_MICRO_MAP          = 1
+# MTS_OPT_MICRO_AURA         = 1
+# MTS_OPT_S4_DAILY_ANYREL    = 1
+# MTS_OPT_S4_DAILY_MODNODE   = 1
+# MTS_OPT_S4_DAILY_SENSOR    = 1
+# MTS_OPT_S4_DAILY_FLEET     = 1
+# MTS_OPT_S4_DAILY_SECTOR    = 1
+# MTS_OPT_S4_DAILY_SHIPREGEN = 1
+# MTS_OPT_S4_MICRO_FLEETMOVE = 1
+# MTS_OPT_S4_MICRO_AURA      = 1
+# MTS_OPT_S4_MICRO_SHIPPTR   = 1
+# MTS_OPT_S4_MICRO_SHIPPAR   = 1
+# MTS_OPT_S4_MICRO_COMBAT    = 1
+# MTS_OPT_S4_MICRO_HANGAR    = 1
+# MTS_OPT_S4_MICRO_SECTION   = 1
+# MTS_OPT_S4_AI_SENTINEL     = 1
+# MTS_OPT_S4_AI_SAFEPATH     = 1
+# MTS_OPT_S4_AI_FLEETPATH    = 1
+# MTS_OPT_S4_AI_FLEETSORT    = 1
+# MTS_OPT_S4_AI_MONTHLY      = 1
+# MTS_OPT_S4_AI_TRIGGER      = 1
+# MTS_OPT_TRIGGER_UAF_GUARD  = 1   # .rdata CCompositeTrigger::CheckSynchronized UAF-child sanitizer
+# MTS_OPT_S5_DAILY_SERIAL    = 1
+# MTS_OPT_S5_DAILY_SHIPSTATS = 1
+# MTS_OPT_S5_DAILY_FLEET     = 1
+# MTS_OPT_S5_DAILY_FLEETPAR  = 1
+# MTS_OPT_S5_DAILY_MODIFIER  = 1
+# MTS_OPT_S5_DAILY_MODMERGE  = 1
+# MTS_OPT_S5_DAILY_SENSOR    = 1
+# MTS_OPT_S5_FLEET_MIDTICK   = 1   # v4.6.2 64-fleet DailyUpdateSerial mid-tick render checkpoint
+# MTS_OPT_V314_POPS_JOBMEMO  = 0   # v3.14 cross-call CPop::CalcJobWeights cache (default 0 for 100% mod parity)
+# MTS_OPT_S6_RENDER_GUI        = 1
+# MTS_OPT_S6_RENDER_GUITREE    = 1
+# MTS_OPT_S6_RENDER_CULLICONS  = 1
+# MTS_OPT_S6_RENDER_MAPICONS   = 1
+# MTS_OPT_S6_RENDER_GALICONS   = 1
+# MTS_OPT_S6_RENDER_INPUT      = 1
+# MTS_OPT_S6_RENDER_DBLCLICK   = 1
+# MTS_OPT_S6_RENDER_PACE       = 1
+# MTS_OPT_S6_RENDER_THREADS    = 8
+# MTS_RENDER_INPUT_GRACE_MS    = 500
+# MTS_RENDER_SMOOTH_MS         = 150
+# MTS_RENDER_SMOOTH_TICK_MS    = 10
+# MTS_OPT_S7_MONTHLY_SPECIES   = 1
+# MTS_OPT_S7_MONTHLY_ARMY      = 1
+# MTS_OPT_S7_MONTHLY_COLONY    = 1
+# MTS_OPT_S7_MONTHLY_BORDER    = 1
+# MTS_OPT_S7_INTERIOR_BFS      = 1
+# MTS_OPT_S7_INTERIOR_BUILDING = 1
+# MTS_OPT_S7_POPMOD_CLONE      = 1
+# MTS_OPT_S7_POPMOD_RELEASE    = 1
+# MTS_OPT_S7_POPMOD_ADDNODE    = 1
+# MTS_OPT_S8A_POPMOD_LAZY      = 1
+# MTS_OPT_S8B_FLEET_SERIAL     = 1
+# MTS_OPT_S8B_LEADER_EXP       = 1
+# MTS_OPT_S8B_BOMBARDMENT      = 1
+# MTS_OPT_S8B_FOLLOW           = 1
+# MTS_OPT_S8B_ORDERS           = 1
+# MTS_OPT_S8B_HULL_BALANCE     = 1
+# MTS_OPT_S8C_POP_DAILY        = 1
+# MTS_OPT_S8C_SERIAL           = 1
+# MTS_OPT_S8C_PREPASS2         = 1
+# MTS_OPT_S8D_STORM_VIS        = 1
+# MTS_OPT_S9A_PHASE4           = 1
+MTS_OPT_S9A_P4_CRITICAL      = 1  # Default 0. Lock-free Dekker S9A worker pool + exact div memo + Phase-2 upper-bound RNG pruning (v4.6.2 only).
+MTS_OPT_S9A_P4_SCORE_CACHE  = 1  # Reuse pre-jitter scores only inside the same fleet pass. Requires P4_CRITICAL.
+# MTS_OPT_S9A_P4_CRITICAL_VERIFY = 0 # Default 0. Shadow-verify S9A5a target & RNG counter against vanilla.
+# MTS_OPT_S9B_WEAPON_TARGET    = 1
+# MTS_OPT_S9C_SHIP_DMGMATH     = 1
+# MTS_OPT_S9D_SYS3D_RENDER     = 1
+MTS_OPT_S9D_SUBTICK_DEDUP    = 0  # Set to 1 to suppress repeat 3D renders within a sub-tick. May increase stutter during monthly updates.
+# MTS_OPT_DYNFLAG_SHORTSTR_VERIFY = 0 # Single-evaluation post-resolve format + LookupRO parity check (0 double eval)
+# Optional Windows v4.6.2 optimizations. New modules are disabled unless requested.
+# Sub-options take their documented defaults only when the parent module is enabled.
+MTS_OPT_TRAIL_VB = 1  # Stream ship trails through one dynamic vertex buffer, retaining draw order.
+MTS_OPT_PARTICLE_VB_STREAM = 1  # Batch particle vertex uploads on the verified D3D11 backend.
+MTS_OPT_TRAIL_SEG_SUBMIT = 1  # Combine adjacent trails with matching draw state. Requires TRAIL_VB.
+MTS_OPT_PARTICLE_SEG_SUBMIT = 1  # Submit ordered particle batches. Requires PARTICLE_VB_STREAM.
+MTS_OPT_PARTICLE_FAST_PREP = 1  # Prepare constants and textures once per particle segment.
+MTS_OPT_PARTICLE_FAST_APPEND = 1  # Append particle instances using the verified v4.6.2 layout.
+MTS_OPT_PARTICLE_UPDATE = 1     # Tune Phase 1/2 particle chunks and accelerate exact depth sort (v4.6.2 only).
+# MTS_OPT_PARTICLE_P1_CHUNK = 64  # Phase 1 chunk ceiling (0 disables override; default 64).
+# MTS_OPT_PARTICLE_P2_CHUNK = 64  # Phase 2 chunk batch target (0 disables override; default 64).
+# MTS_OPT_PARTICLE_FAST_SORT = 1  # Replace SortParticlesByCameraDepth with exact SSE/GPR implementation.
+# MTS_OPT_PARTICLE_UPDATE_VERIFY = 0 # Shadow-verify particle sort bytes & dispatch invariants (slow diagnostic).
+MTS_OPT_PARTICLE_UPDATE_V2 = 1     # Phase 2 particle update fast paths (v4.6.2 only, independent default-off).
+# MTS_OPT_PARTICLE_FAST_APPLY_FORCES = 1 # Zero-force ApplyForces inline path (61% of 4.6.2 subsystems).
+# MTS_OPT_PARTICLE_SORT_KEYCACHE = 1 # 4-wide exact SSE mode-1 dot key cache (100% of live sorted emitters).
+# MTS_OPT_PARTICLE_UPDATE_V2_VERIFY = 0 # Shadow-verify ApplyForces and Sort (slow diagnostic).
+# Diagnostic GPU readbacks can be very slow. Leave both off in ordinary play.
+# MTS_OPT_PARTICLE_FAST_APPEND_VERIFY = 0  # Validate appended instances and transforms.
+# MTS_OPT_PARTICLE_SEG_VERIFY = 0  # Check GPU buffers during particle submission.
+# MTS_OPT_TRAIL_SEG_VERIFY = 0  # Check GPU buffers during trail submission.
+# MTS_OPT_TRAIL_VB_VERIFY = 0
+# MTS_OPT_PARTICLE_VB_VERIFY = 0
+MTS_OPT_J6_B38030 = 1  # Windows v4.6.2 only. Read faction demand modifiers without cloning.
+# MTS_OPT_J6_B38030_VERIFY = 0  # Compare the multiplier and fixed-point result with the engine.
+# MTS_MESH_DYN_CB_RING_MB         = 32 # v4.6.2 Mesh b1 dynamic CB ring capacity in MiB (1..128)
+# MTS_MESH_DYN_CB_MAX_DISCARDS    = 8  # Max segmented ring DISCARDs per frame before emergency DEFAULT CB fallback
+# MTS_MESH_DYN_CB_VERIFY          = 0  # Pre-draw VS/PSGetConstantBuffers1 + CPU shadow + GPU STAGING readback verifier
+MTS_OPT_MESH_PIPELINE           = 1  # Use the ordered v4.6.2 opaque mesh path. Requires MTS_OPT_MESH_DYN_CB.
+MTS_OPT_MESH_PIPELINE_MODE      = inorder  # Preserve the original draw order, including depth ties.
+MTS_OPT_MESH_PIPELINE_ALLOW_Z_EQUAL_REORDER = 0  # Leave off. Reordering equal-depth surfaces can change the image.
+MTS_OPT_MESH_PIPELINE_VERIFY    = 0  # Pre-draw CB1 + CPU shadow + GPU STAGING readback + conservation verifier
+MTS_OPT_MESH_INSTANCE           = 1  # Instance consecutive compatible draws using in-memory shader variants. Requires MESH_PIPELINE.
+MTS_OPT_MESH_INSTANCE_VERIFY    = 0  # Check vertex and pixel shader bindings and sample matrix uploads by GPU readback.
+# MTS_MESH_INSTANCE_RING_MB       = 16 # v4.6.2 instance matrix ring buffer capacity in MiB (1..64)
+# MTS_OPT_MESH_INSTANCE_MAX_BATCH = 1024 # Max instances per DrawIndexedInstanced call (2..1024)
+
+MTS_OPT_TRAIL_FRUSTUM_CULL = 0  # Draw all trails.
+
+[render_v2]
+# Render Pipeline V2 (Windows x64 Stellaris v4.6.2 9281 single-player only).
+# Multiplayer (player_count > 1) and Stellaris v3.14 (b9c5) automatically fall back with 0 RV2 hooks.
+# To disable Render Pipeline V2 immediately, set MTS_RV2_ENABLE = 0 or replace this file with stellaris_mt_off.ini.
+MTS_RV2_ENABLE        = 1  # Master Render Pipeline V2 switch (1 = enabled on v4.6.2 SP)
+MTS_RV2_GPUSCENE      = 1  # Cross-empire GPU pose/hierarchy/cull/bucket instancing (CUTSCENE)
+MTS_RV2_GPUFX         = 0  # Keep native particle, texture, lighting and trail draws.
+MTS_RV2_PIPELINE      = 1  # Triple-buffered TR_RENDER worker & same-frame CL overlap (CUTOVERLAP)
+MTS_RV2_MIDTICK_LIGHT = 1  # Interpolate cached scene poses between simulation updates.
+MTS_RV2_SHIP_PAR      = 1  # Parallelize eligible independent ships.
+MTS_RV2_DEFERRED_CTX  = 1  # D3D11 DeferredContext ID3D11CommandList recording (requires MTS_RV2_PIPELINE=1)
+MTS_RV2_VERIFY        = 0  # Diagnostic shadow/MSAA verification (keep 0 for gameplay)
+MTS_RV2_STAGE_TIMING  = 1  # Lightweight QPC stage & overlap summary in stellaris_mt.log
+# MTS_RV2_SHIP_PAR_THREADS = 0  # 0 = auto topology (up to 16 threads); 1..64 = manual override
+# MTS_RV2_SHIP_PAR_VERIFY  = 0  # 0 = off; N >= 1 = in-process 6-domain lockstep byte-exact verifier
+MTS_RV2_INTERPOLATION_LEAD_US = 4000  # 0 disables earlier rendering and easing. Maximum 4000 us.
+# MTS_RV2_POSE_TRACE = 1  # Diagnostic QPC and interpolated root position log.
+MTS_RV2_NATIVE_HITS = 1  # Step native shield and laser effects on every rendered frame.
+MTS_RV2_PARTICLE_STEP_MS = 160  # Flush accumulated native particle time during long simulation ticks.
+MTS_RV2_PARTICLE_REUSE = 1  # Reuse matching native draws within a particle update.
+# MTS_RV2_PARTICLE_REUSE_VERIFY = 1  # Compare native uploads instead of submitting cached draws.
+
+MTS_AI_ORDERED_ECONOMY = 1
+
+MTS_AI_ORDERED_DISPATCH = 1
+
+MTS_AI_FLEET_CLOAK_CONTEXT = 1

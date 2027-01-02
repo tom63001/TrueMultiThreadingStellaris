@@ -30,7 +30,7 @@ jobs:
         run: python -B mt/tools/test_offset_policy.py
 
   windows-x64:
-    name: Windows x64 (16 top-level / 25 v4.6.2 submodules + 9 v3.14 modules, 35 suites)
+    name: Windows x64 (v4.6.2 and v3.14)
     runs-on: windows-latest
     timeout-minutes: 60
     permissions:
@@ -94,7 +94,7 @@ jobs:
           python mt/tools/audit_raw_offsets.py --check
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Build, run 35-suite test matrix & verify PE64 forwarder contract
+      - name: Build, run the Windows test matrix & verify PE64 forwarder contract
         uses: ./.github/actions/windows-build-and-verify
         with:
           per_suite_timeout_sec: "120"

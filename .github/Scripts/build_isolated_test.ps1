@@ -341,6 +341,86 @@ $suiteTable = @{
         Defines  = @()
         Libs     = @("kernel32.lib", "user32.lib")
     }
+    "test_mesh_pipeline" = @{
+        TestSrc  = "test\test_mesh_pipeline.cpp"
+        Asm      = $false
+        Mimalloc = $false
+        Sources  = @("src\hook.cpp", "src\opt_mesh_dyn_cb.cpp", "src\opt_mesh_instance.cpp", "src\opt_mesh_pipeline.cpp")
+        Defines  = @()
+        Libs     = @("kernel32.lib", "user32.lib")
+    }
+    "test_mesh_instance" = @{
+        TestSrc  = "test\test_mesh_instance.cpp"
+        Asm      = $false
+        Mimalloc = $false
+        Sources  = @("src\hook.cpp", "src\opt_mesh_dyn_cb.cpp", "src\opt_mesh_instance.cpp", "src\opt_mesh_pipeline.cpp")
+        Defines  = @()
+        Libs     = @("kernel32.lib", "user32.lib")
+    }
+    "test_opt_j6_b38030_ro_mod_lookup" = @{
+        TestSrc  = "test\test_opt_j6_b38030_ro_mod_lookup.cpp"
+        Asm      = $false
+        Mimalloc = $false
+        Sources  = @("src\hook.cpp", "src\opt_j6_b38030_ro_mod_lookup.cpp")
+        Defines  = @()
+        Libs     = @("kernel32.lib", "user32.lib")
+    }
+    "test_trail_vb" = @{
+        TestSrc  = "test\test_trail_vb.cpp"
+        Asm      = $false
+        Mimalloc = $false
+        Sources  = @("src\hook.cpp", "src\opt_trail_vb.cpp")
+        Defines  = @()
+        Libs     = @("kernel32.lib", "user32.lib")
+    }
+    "test_particle_vb_stream" = @{
+        TestSrc  = "test\test_particle_vb_stream.cpp"
+        Asm      = $false
+        Mimalloc = $false
+        Sources  = @("src\hook.cpp", "src\opt_particle_vb_stream.cpp")
+        Defines  = @()
+        Libs     = @("kernel32.lib", "user32.lib")
+    }
+    "test_render_gpu" = @{
+        TestSrc  = "test\test_render_gpu.cpp"
+        Asm      = $false
+        Mimalloc = $false
+        Sources  = @()
+        Defines  = @()
+        Libs     = @("kernel32.lib", "d3d11.lib", "d3dcompiler.lib")
+    }
+    "test_rv2_gpu_scene" = @{
+        TestSrc  = "test\test_rv2_gpu_scene.cpp"
+        Asm      = $false
+        Mimalloc = $false
+        Sources  = @("src\render_v2\gpu_scene\rv2_gpu_scene.cpp")
+        Defines  = @()
+        Libs     = @("kernel32.lib", "user32.lib")
+    }
+    "test_rv2_gpu_fx" = @{
+        TestSrc  = "test\test_rv2_gpu_fx.cpp"
+        Asm      = $false
+        Mimalloc = $false
+        Sources  = @("src\render_v2\gpu_fx\rv2_gpu_fx.cpp")
+        Defines  = @()
+        Libs     = @("kernel32.lib", "user32.lib")
+    }
+    "test_rv2_pipeline" = @{
+        TestSrc  = "test\test_rv2_pipeline.cpp"
+        Asm      = $false
+        Mimalloc = $false
+        Sources  = @("src\render_v2\pipeline\rv2_midtick_scheduler.cpp", "src\render_v2\pipeline\rv2_pipeline_controller.cpp")
+        Defines  = @()
+        Libs     = @("kernel32.lib", "user32.lib")
+    }
+    "test_particle_update" = @{
+        TestSrc  = "test\test_particle_update.cpp"
+        Asm      = $false
+        Mimalloc = $false
+        Sources  = @("src\hook.cpp", "src\opt_particle_update.cpp")
+        Defines  = @()
+        Libs     = @("kernel32.lib", "user32.lib")
+    }
     "test_v314_alloc_math" = @{
         TestSrc  = "test\test_v314_alloc_math.cpp"
         Asm      = $false

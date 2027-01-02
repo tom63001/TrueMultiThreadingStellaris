@@ -649,6 +649,22 @@ void MeshDynCbCore::on_exit_mesh_draw_batch(DWORD caller_tid) noexcept {
     }
 }
 
+void MeshDynCbCore::on_exit_mesh_draw_batch_after_interceptor(DWORD caller_tid) noexcept {
+    const DWORD mtid = main_tid_.load(std::memory_order_acquire);
+    if (mtid == 0u || caller_tid != mtid) {
+        return;
+    }
+    // External mesh pipeline wrote slot b1 directly on its own ring buffer;
+    // drop cached b1 slot tracking so future ring discards never preserve a stale slot.
+    b1_latest_ = {};
+    static_assert(d3d_const::kCommonShaderCbSlotCount > 1u);
+    slot_vs_[1] = {};
+    slot_ps_[1] = {};
+    if (mesh_batch_depth_ > 0) {
+        --mesh_batch_depth_;
+    }
+}
+
 bool MeshDynCbCore::ensure_device_and_ring_ready(void* d3d_ctx) noexcept {
     if (d3d_ctx == nullptr) {
         return false;
@@ -1677,6 +1693,9 @@ struct LiveRuntime {
 };
 
 LiveRuntime g_rt{};
+std::atomic<FnMeshDrawBatchInterceptor> g_mesh_batch_interceptor{nullptr};
+std::atomic<FnMeshDrawBatchPostHook>    g_mesh_batch_post_hook{nullptr};
+std::atomic<FnMeshPresentPreHook>       g_mesh_present_pre_hook{nullptr};
 
 inline bool read_pe_identity(uintptr_t base, uint32_t* out_ts, uint32_t* out_img_sz) noexcept {
     if (!mts_is_readable_range(base, 0x400u)) {
@@ -1776,16 +1795,42 @@ void __fastcall hk_MeshDrawBatch(void* renderer, void* cam, int32_t pass, uint8_
     const DWORD mtid = g_rt.core.try_bind_authoritative_main_tid(tid);
     const bool  is_main = (mtid != 0u && tid == mtid);
 
+    void*   imm_ctx    = nullptr;
+    void*   dev        = nullptr;
+    void*   b1_cb      = nullptr;
+    int32_t viewed_sys = -1;
     if (is_main) {
-        void*   imm_ctx    = nullptr;
-        void*   dev        = nullptr;
-        void*   b1_cb      = nullptr;
-        int32_t viewed_sys = -1;
         read_live_v462_pointers(&imm_ctx, &dev, &b1_cb, &viewed_sys);
         g_rt.core.on_enter_mesh_draw_batch(tid, imm_ctx, dev, b1_cb, viewed_sys);
     }
 
+    if (is_main && pass == 1 && is_trans == 0u) {
+        const FnMeshDrawBatchInterceptor fn = g_mesh_batch_interceptor.load(std::memory_order_acquire);
+        if (fn != nullptr &&
+            fn(renderer, cam, pass, arg4, is_trans,
+               imm_ctx, dev, b1_cb,
+               reinterpret_cast<void*>(g_rt.orig_update_cb),
+               reinterpret_cast<void*>(g_rt.orig_set_cb),
+               reinterpret_cast<void*>(g_rt.fn_ensure_ctx_ready),
+               g_rt.core.is_enabled() ? reinterpret_cast<void*>(&hk_GfxSetCB) : nullptr,
+               g_rt.verify_mode)) {
+            const FnMeshDrawBatchPostHook post_fn = g_mesh_batch_post_hook.load(std::memory_order_acquire);
+            if (post_fn != nullptr) {
+                post_fn(renderer, cam, pass, is_trans, imm_ctx, dev);
+            }
+            g_rt.core.on_exit_mesh_draw_batch_after_interceptor(tid);
+            return;
+        }
+    }
+
     g_rt.orig_mesh_draw_batch(renderer, cam, pass, arg4, is_trans);
+
+    if (is_main && pass == 1 && is_trans == 0u) {
+        const FnMeshDrawBatchPostHook post_fn = g_mesh_batch_post_hook.load(std::memory_order_acquire);
+        if (post_fn != nullptr) {
+            post_fn(renderer, cam, pass, is_trans, imm_ctx, dev);
+        }
+    }
 
     if (is_main) {
         g_rt.core.on_exit_mesh_draw_batch(tid);
@@ -1814,6 +1859,14 @@ void __fastcall hk_GfxDrawIndexed(
 }
 
 uint8_t __fastcall hk_GfxPresent(void* master_dev) {
+    if (const FnMeshPresentPreHook pre_fn = g_mesh_present_pre_hook.load(std::memory_order_acquire)) {
+        void*   pre_imm_ctx = nullptr;
+        void*   pre_dev     = nullptr;
+        void*   pre_b1_cb   = nullptr;
+        int32_t pre_sys     = -1;
+        read_live_v462_pointers(&pre_imm_ctx, &pre_dev, &pre_b1_cb, &pre_sys);
+        pre_fn(master_dev, pre_imm_ctx, pre_dev);
+    }
     const uint8_t res = g_rt.orig_present(master_dev);
     const DWORD   tid = GetCurrentThreadId();
     void*   imm_ctx    = nullptr;
@@ -1839,6 +1892,141 @@ void set_opt_mesh_dyn_cb_runtime_enabled(bool enabled) noexcept {
 
 bool is_opt_mesh_dyn_cb_runtime_enabled() noexcept {
     return g_rt.installed && g_rt.core.is_enabled();
+}
+
+// Explicit internal layout of hook.cpp's raw FF25 entry stub + relocated trampoline slot
+// and the patched prologue bytes at target entry (5-byte rel32 jump or 14-byte indirect jump).
+#pragma pack(push, 1)
+struct RawIndirectJump {
+    uint8_t   opcode[6];
+    uintptr_t target;
+};
+struct RawRelJump {
+    uint8_t opcode;
+    int32_t rel;
+};
+struct RawRelJumpPrologue12 {
+    RawRelJump jump;
+    uint8_t    tail[7];
+};
+struct HookBridgeSlot {
+    RawIndirectJump stub;
+    uint8_t         pad[0x20u - sizeof(RawIndirectJump)];
+    uint8_t         trampoline[12];
+};
+struct Prologue12Bytes {
+    uint8_t head[5];
+    uint8_t tail[7];
+};
+#pragma pack(pop)
+static_assert(sizeof(RawIndirectJump) == 14u);
+static_assert(offsetof(RawIndirectJump, target) == 6u);
+static_assert(sizeof(RawRelJump) == 5u);
+static_assert(sizeof(RawRelJumpPrologue12) == 12u);
+static_assert(offsetof(RawRelJumpPrologue12, tail) == 5u);
+static_assert(sizeof(HookBridgeSlot) == 0x20u + 12u);
+static_assert(offsetof(HookBridgeSlot, stub) == 0u);
+static_assert(offsetof(HookBridgeSlot, trampoline) == 0x20u);
+static_assert(sizeof(Prologue12Bytes) == 12u);
+
+// Verify both the exact jump we installed and all original signature bytes.
+// hook.cpp places the raw FF25 stub at trampoline - offsetof(HookBridgeSlot, trampoline).
+// The first instruction here is five bytes, with no RIP-relative operands in the signature.
+bool verify_mesh_bridge_bytes(uintptr_t entry, uintptr_t trampoline, uintptr_t handler,
+                              const uint8_t (&signature)[12]) noexcept {
+    constexpr uintptr_t kStubLead = offsetof(HookBridgeSlot, trampoline);
+    if (!handler || trampoline < kStubLead ||
+        !mts_is_readable_range(entry, sizeof(RawIndirectJump)) ||
+        !mts_is_readable_range(trampoline - kStubLead, sizeof(HookBridgeSlot))) {
+        return false;
+    }
+
+    const uintptr_t stub_addr = trampoline - kStubLead;
+    HookBridgeSlot slot{};
+    std::memcpy(&slot, reinterpret_cast<const void*>(stub_addr), sizeof(slot));
+
+    constexpr uint8_t kIndirectOpcode[6] = { 0xff, 0x25, 0x00, 0x00, 0x00, 0x00 };
+    if (std::memcmp(slot.stub.opcode, kIndirectOpcode, sizeof(kIndirectOpcode)) != 0 ||
+        slot.stub.target != handler) {
+        return false;
+    }
+
+    Prologue12Bytes expected{};
+    std::memcpy(&expected, signature, sizeof(expected));
+
+    RawRelJumpPrologue12 rel_entry{};
+    std::memcpy(&rel_entry, reinterpret_cast<const void*>(entry), sizeof(rel_entry));
+    if (rel_entry.jump.opcode == 0xe9) {
+        const uintptr_t target = entry + sizeof(RawRelJump) + static_cast<uintptr_t>(rel_entry.jump.rel);
+        return target == stub_addr &&
+               std::memcmp(slot.trampoline, expected.head, sizeof(expected.head)) == 0 &&
+               std::memcmp(rel_entry.tail, expected.tail, sizeof(expected.tail)) == 0;
+    }
+
+    RawIndirectJump abs_entry{};
+    std::memcpy(&abs_entry, reinterpret_cast<const void*>(entry), sizeof(abs_entry));
+    return std::memcmp(abs_entry.opcode, kIndirectOpcode, sizeof(kIndirectOpcode)) == 0 &&
+           abs_entry.target == stub_addr &&
+           std::memcmp(slot.trampoline, signature, sizeof(slot.trampoline)) == 0;
+}
+
+bool verify_owned_mesh_draw_batch(uintptr_t base, const uint8_t (&signature)[12]) noexcept {
+    const uintptr_t addr = base + v462_rva::kMeshDrawBatch;
+    return g_rt.installed && base == g_rt.exe_base && g_rt.target_ver == 462u &&
+           g_rt.orig_mesh_draw_batch && mts_is_target_detoured(addr) &&
+           std::memcmp(signature, v462_rva::kSigMeshDrawBatch, 12) == 0 &&
+           verify_mesh_bridge_bytes(addr, reinterpret_cast<uintptr_t>(g_rt.orig_mesh_draw_batch),
+                                    reinterpret_cast<uintptr_t>(&hk_MeshDrawBatch), signature);
+}
+
+bool is_opt_mesh_dyn_cb_installed() noexcept {
+    return g_rt.installed;
+}
+
+void set_mesh_draw_batch_interceptor(FnMeshDrawBatchInterceptor fn) noexcept {
+    g_mesh_batch_interceptor.store(fn, std::memory_order_release);
+}
+
+void set_mesh_draw_batch_post_hook(FnMeshDrawBatchPostHook fn) noexcept {
+    g_mesh_batch_post_hook.store(fn, std::memory_order_release);
+}
+
+void set_mesh_present_pre_hook(FnMeshPresentPreHook fn) noexcept {
+    g_mesh_present_pre_hook.store(fn, std::memory_order_release);
+}
+
+bool install_mesh_draw_batch_bridge_only(const MtContext& ctx) noexcept {
+    if (g_rt.installed || g_rt.orig_mesh_draw_batch != nullptr) {
+        return true;
+    }
+    uint32_t ts = 0u, img_sz = 0u;
+    if (!read_pe_identity(ctx.exe_base, &ts, &img_sz)) {
+        return false;
+    }
+    if (ts != mts::sdk::gen::win64_v462_9281::kPeTimeDateStamp ||
+        img_sz != mts::sdk::gen::win64_v462_9281::kPeSizeOfImage) {
+        return false;
+    }
+    g_rt.exe_base = ctx.exe_base;
+    g_rt.log_fn   = ctx.log_fn;
+    g_rt.target_ver = 462u;
+    const HookTxMark tx = mts_hook_tx_begin();
+    if (!mts_install_detour(
+            "MeshDynCB_MeshDrawBatch",
+            ctx.exe_base + v462_rva::kMeshDrawBatch,
+            reinterpret_cast<void*>(&hk_MeshDrawBatch),
+            reinterpret_cast<void**>(&g_rt.orig_mesh_draw_batch),
+            v462_rva::kSigMeshDrawBatch,
+            sizeof(v462_rva::kSigMeshDrawBatch))) {
+        mts_hook_tx_rollback(tx);
+        return false;
+    }
+    g_rt.orig_update_cb      = reinterpret_cast<FnGfxUpdateCB>(ctx.exe_base + v462_rva::kGfxUpdateCB);
+    g_rt.orig_set_cb         = reinterpret_cast<FnGfxSetCB>(ctx.exe_base + v462_rva::kGfxSetCBTarget);
+    g_rt.fn_ensure_ctx_ready = reinterpret_cast<FnGfxEnsureCtxReady>(ctx.exe_base + v462_rva::kGfxEnsureCtxReady);
+    g_rt.hooks_ok            = 1u;
+    g_rt.installed           = true;
+    return true;
 }
 
 MeshDynCbStats get_opt_mesh_dyn_cb_stats() noexcept {

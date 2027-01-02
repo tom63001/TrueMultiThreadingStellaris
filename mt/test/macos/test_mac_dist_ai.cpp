@@ -1497,6 +1497,23 @@ void test_end_to_end_live_detours_and_shadow_verifiers() {
     shutdown_opt_mac_distmatrix();
     ::munmap(mapped, kImgSize);
 }
+
+// The shell build links this translation unit before the module objects, as
+// it does for mac_entry.cpp in the shipped dylib. Leave the mock AI active
+// through main's return to exercise the actual process-exit ordering.
+void prepare_ai_exit_test() {
+    MacContext ctx{};
+    ctx.install_detour = [](const char*, uintptr_t, const uint8_t*, void*, void**) {
+        return true;
+    };
+    const auto status = init_opt_mac_ai(ctx);
+    CHECK(status.enabled && status.installed && status.hooks_failed == 0u);
+}
+
+__attribute__((destructor))
+static void test_ai_exit_shutdown() noexcept {
+    shutdown_opt_mac_ai();
+}
 #endif
 
 } // namespace
@@ -1509,6 +1526,7 @@ int main() {
     test_fixed_point_and_lpt_ordering();
 #if defined(__APPLE__) && defined(__aarch64__)
     test_end_to_end_live_detours_and_shadow_verifiers();
+    prepare_ai_exit_test();
 #endif
 
     std::printf("\n=== Summary: %d passed, %d failed ===\n", g_passed, g_failed);

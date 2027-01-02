@@ -1,4 +1,5 @@
 #include "opt_s9b_weapon_target.h"
+#include "render_v2/schema/rv2_config.h"
 
 #include <algorithm>
 #include <atomic>
@@ -11,6 +12,7 @@
 #include <new>
 #include <xmmintrin.h>
 
+#include "mts_sdk/combat_target_view.h"
 #include "mts_sdk/fleet_view.h"
 #include "mts_sdk/missile_view.h"
 #include "mts_sdk/ref_database_view.h"
@@ -21,6 +23,37 @@
 namespace mts::s9 {
 
 namespace {
+
+__declspec(noinline) int64_t weapon_mul_large(int64_t a, int64_t b) noexcept {
+    constexpr int64_t kMagicDiv = 0x29f16b11c6d1e109LL;
+    const int64_t r8   = (a >= b) ? a : b;
+    const int64_t r9   = (a >= b) ? b : a;
+    const int64_t rdx1 = __mulh(r8, kMagicDiv);
+    const int64_t rcx  = (rdx1 >> 14) + static_cast<int64_t>(static_cast<uint64_t>(rdx1) >> 63u);
+    const int64_t rem  = static_cast<int64_t>(static_cast<uint64_t>(r8) - static_cast<uint64_t>(rcx) * 0x186a0ULL);
+
+    const int64_t rem_prod = static_cast<int64_t>(static_cast<uint64_t>(rem) * static_cast<uint64_t>(r9));
+    const int64_t q_prod   = static_cast<int64_t>(static_cast<uint64_t>(r9) * static_cast<uint64_t>(rcx));
+    const int64_t rdx2     = __mulh(rem_prod, kMagicDiv);
+    const int64_t d2       = (rdx2 >> 14) + static_cast<int64_t>(static_cast<uint64_t>(rdx2) >> 63u);
+    return static_cast<int64_t>(static_cast<uint64_t>(d2) + static_cast<uint64_t>(q_prod));
+}
+
+__forceinline int64_t weapon_mul(int64_t a, int64_t b) noexcept {
+    constexpr uint64_t kMulOff   = 0xb504f333ULL;
+    constexpr uint64_t kMulSpan  = 0x16a09e666ULL;
+    constexpr int64_t  kMagicDiv = 0x29f16b11c6d1e109LL;
+
+    if ((static_cast<uint64_t>(a) + kMulOff) <= kMulSpan &&
+        (static_cast<uint64_t>(b) + kMulOff) <= kMulSpan) {
+        const int64_t prod = static_cast<int64_t>(static_cast<uint64_t>(a) * static_cast<uint64_t>(b));
+        const int64_t rdx  = __mulh(prod, kMagicDiv);
+        return (rdx >> 14) + static_cast<int64_t>(static_cast<uint64_t>(rdx) >> 63u);
+    }
+
+    return weapon_mul_large(a, b);
+}
+
 
 using V462ShipConstView = ::mts::sdk::ShipConstView<::mts::sdk::gen::win64_v462_9281::CShipLayout>;
 using V462FleetConstView = ::mts::sdk::FleetConstView<::mts::sdk::gen::win64_v462_9281::CFleetLayout>;
@@ -154,6 +187,7 @@ constexpr uint32_t kHotSliceLruWays     = 4u;
 constexpr uint32_t kInitialHotSliceCap  = 1024u;
 constexpr uint32_t kWpnProfileCacheWays = 4u;
 constexpr uint32_t kInitialPdHotCap     = 256u;
+
 
 struct S9bPrecomputedWpnProfile {
     uint64_t key_mod_flags      = UINT64_MAX;
@@ -476,6 +510,10 @@ struct S9bGlobalState {
     uint64_t                verify_limit        = 0;
     std::atomic<uint64_t>   verify_checks{0};
     std::atomic<uint64_t>   verify_mismatches{0};
+    bool                     reuse_damage = false;
+    bool                     check_damage = false;
+    std::atomic<uint64_t>    damage_rechecks{0};
+    std::atomic<uint64_t>    damage_mismatches{0};
     std::atomic<uint32_t>   verify_logs_emitted{0};
 };
 #ifdef _MSC_VER
@@ -814,9 +852,74 @@ const S9bPrecomputedWpnProfile& get_or_build_wpn_profile(
         (stats.special_tmpl[s9b_rva::kTmplWeaponRoleTypeOff] == 4u);
 
     const int64_t avg_dmg = s9b_avg_weapon_dmg_exact(stats.min_dmg, stats.delta_dmg);
-    const int64_t scaled  = s9b_fixed_mul_exact(avg_dmg, s9b_rva::kFixedScale);
+    const int64_t scaled  = weapon_mul(avg_dmg, s9b_rva::kFixedScale);
     prof.initial_rem_dmg  = (scaled > 0) ? scaled : 0LL;
     return prof;
+}
+
+// Damage can be shared only while both targets take the exact same
+// absorption branches. A zero bound denotes the absent layer (<= 0).
+// A present layer must cover all raw damage, even if multipliers or
+// penetration yielded zero. Partial absorption always goes through the
+// original arithmetic. The caller recomputes hit chance, damage weights,
+// kill bonus, stickiness and spread for every target in original order.
+struct DamageBounds {
+    int64_t shield = 0, armor = 0, hull = 0, sum = 0;
+    bool accepts(const ShipTargetHotEntry& e) const noexcept {
+        return
+            (shield ? e.cur_shield >= shield : e.cur_shield <= 0) &&
+            (armor ? e.cur_armor >= armor : e.cur_armor <= 0);
+    }
+};
+
+__forceinline int64_t score_after_damage(int64_t total_expected_dmg, int64_t out_hull_dmg,
+    int64_t base_accuracy, int64_t base_tracking,
+    const uint8_t* size_weights_data, int32_t size_weights_cnt, int64_t no_shield_mult,
+    const void* tgt_ship_size, int64_t cur_hull, int64_t evasion, int64_t weight_mult,
+    bool le_zero_5e8) noexcept {
+    int64_t eff_evasion = static_cast<int64_t>(
+        static_cast<uint64_t>(evasion) - static_cast<uint64_t>(base_tracking));
+    if (eff_evasion < 0) {
+        eff_evasion = 0;
+    } else if (eff_evasion > s9b_rva::kFixedScale) {
+        eff_evasion = s9b_rva::kFixedScale;
+    }
+
+    int64_t hit_chance = static_cast<int64_t>(
+        static_cast<uint64_t>(base_accuracy) - static_cast<uint64_t>(eff_evasion));
+    if (hit_chance < 0) {
+        hit_chance = 0;
+    } else if (hit_chance > s9b_rva::kFixedScale) {
+        hit_chance = s9b_rva::kFixedScale;
+    }
+
+    int64_t score = weapon_mul(total_expected_dmg, hit_chance);
+    score = weapon_mul(score, weight_mult);
+
+    if (out_hull_dmg >= cur_hull) {
+        const int64_t kill_bonus = weapon_mul(score, s9b_rva::kFixedHalf);
+        score = static_cast<int64_t>(static_cast<uint64_t>(score) + static_cast<uint64_t>(kill_bonus));
+    }
+
+    if (le_zero_5e8) {
+        score = weapon_mul(score, no_shield_mult);
+    }
+
+    if (size_weights_cnt > 0 && size_weights_data != nullptr) {
+        using SizeWeightL = ::mts::sdk::gen::win64_v462_9281::SWeaponSizeWeightEntryLayout;
+        const uint8_t* p   = size_weights_data;
+        const uint8_t* end = size_weights_data + static_cast<size_t>(size_weights_cnt) * SizeWeightL::kKnownExactSize;
+        for (; p != end; p += SizeWeightL::kKnownExactSize) {
+            const auto sw = ::mts::sdk::WeaponSizeWeightEntryConstView<SizeWeightL>::from_raw(p);
+            if (sw.ship_size() == tgt_ship_size) {
+                const int64_t add_w = sw.weight_bonus();
+                score = static_cast<int64_t>(static_cast<uint64_t>(score) + static_cast<uint64_t>(add_w));
+                break;
+            }
+        }
+    }
+
+    return score;
 }
 
 inline int64_t eval_candidate_score_core(
@@ -836,10 +939,12 @@ inline int64_t eval_candidate_score_core(
     int64_t                         armor_hardening,
     int64_t                         evasion,
     int64_t                         weight_mult,
-    bool                            le_zero_5e8) noexcept
+    bool                            le_zero_5e8,
+    DamageBounds*                   out = nullptr) noexcept
 {
     int64_t out_hull_dmg       = 0;
     int64_t total_expected_dmg = 0;
+    if (out) *out = {};
 
     if (!prof.is_type4_zero_dmg) {
         int64_t rem_dmg = prof.initial_rem_dmg;
@@ -848,8 +953,8 @@ inline int64_t eval_candidate_score_core(
             int64_t sf = size_factor;
             if (sf < s9b_rva::kFixedScale) sf = s9b_rva::kFixedScale;
             if (sf > size_factor_cap)      sf = size_factor_cap;
-            const int64_t bonus = s9b_fixed_mul_exact(prof.size_damage_factor, sf);
-            rem_dmg = s9b_fixed_mul_exact(
+            const int64_t bonus = weapon_mul(prof.size_damage_factor, sf);
+            rem_dmg = weapon_mul(
                 rem_dmg,
                 static_cast<int64_t>(static_cast<uint64_t>(bonus) + static_cast<uint64_t>(s9b_rva::kFixedScale)));
         }
@@ -863,10 +968,11 @@ inline int64_t eval_candidate_score_core(
             } else if (pen > s9b_rva::kFixedScale) {
                 pen = s9b_rva::kFixedScale;
             }
-            const int64_t shield_raw = s9b_fixed_mul_exact(rem_dmg, s9b_rva::kFixedScale - pen);
+            const int64_t shield_raw = weapon_mul(rem_dmg, s9b_rva::kFixedScale - pen);
+            if (out) out->shield = std::max<int64_t>(1, shield_raw);
             const int64_t absorbed   = (shield_raw < cur_shield) ? shield_raw : cur_shield;
             rem_dmg = static_cast<int64_t>(static_cast<uint64_t>(rem_dmg) - static_cast<uint64_t>(absorbed));
-            out_shield_dmg = s9b_fixed_mul_exact(shield_raw, prof.shield_mult);
+            out_shield_dmg = weapon_mul(shield_raw, prof.shield_mult);
             if (out_shield_dmg <= 0) {
                 out_shield_dmg = 0;
             }
@@ -881,16 +987,17 @@ inline int64_t eval_candidate_score_core(
             } else if (pen > s9b_rva::kFixedScale) {
                 pen = s9b_rva::kFixedScale;
             }
-            const int64_t armor_raw = s9b_fixed_mul_exact(rem_dmg, s9b_rva::kFixedScale - pen);
+            const int64_t armor_raw = weapon_mul(rem_dmg, s9b_rva::kFixedScale - pen);
+            if (out) out->armor = std::max<int64_t>(1, armor_raw);
             const int64_t absorbed  = (armor_raw < cur_armor) ? armor_raw : cur_armor;
             rem_dmg = static_cast<int64_t>(static_cast<uint64_t>(rem_dmg) - static_cast<uint64_t>(absorbed));
-            out_armor_dmg = s9b_fixed_mul_exact(armor_raw, prof.armor_mult);
+            out_armor_dmg = weapon_mul(armor_raw, prof.armor_mult);
             if (out_armor_dmg <= 0) {
                 out_armor_dmg = 0;
             }
         }
 
-        out_hull_dmg = s9b_fixed_mul_exact(rem_dmg, prof.hull_mult);
+        out_hull_dmg = weapon_mul(rem_dmg, prof.hull_mult);
         if (out_hull_dmg <= 0) {
             out_hull_dmg = 0;
         }
@@ -901,57 +1008,29 @@ inline int64_t eval_candidate_score_core(
             static_cast<uint64_t>(out_hull_dmg));
     }
 
-    int64_t eff_evasion = static_cast<int64_t>(
-        static_cast<uint64_t>(evasion) - static_cast<uint64_t>(base_tracking));
-    if (eff_evasion < 0) {
-        eff_evasion = 0;
-    } else if (eff_evasion > s9b_rva::kFixedScale) {
-        eff_evasion = s9b_rva::kFixedScale;
-    }
-
-    int64_t hit_chance = static_cast<int64_t>(
-        static_cast<uint64_t>(base_accuracy) - static_cast<uint64_t>(eff_evasion));
-    if (hit_chance < 0) {
-        hit_chance = 0;
-    } else if (hit_chance > s9b_rva::kFixedScale) {
-        hit_chance = s9b_rva::kFixedScale;
-    }
-
-    int64_t score = s9b_fixed_mul_exact(total_expected_dmg, hit_chance);
-    score = s9b_fixed_mul_exact(score, weight_mult);
-
-    if (out_hull_dmg >= cur_hull) {
-        const int64_t kill_bonus = s9b_fixed_mul_exact(score, s9b_rva::kFixedHalf);
-        score = static_cast<int64_t>(static_cast<uint64_t>(score) + static_cast<uint64_t>(kill_bonus));
-    }
-
-    if (le_zero_5e8) {
-        score = s9b_fixed_mul_exact(score, no_shield_mult);
-    }
-
-    if (size_weights_cnt > 0 && size_weights_data != nullptr) {
-        const uint8_t* p   = size_weights_data;
-        const uint8_t* end = size_weights_data + static_cast<size_t>(size_weights_cnt) * 64u;
-        for (; p != end; p += 64u) {
-            if (*reinterpret_cast<const void* const*>(p + 0x30u) == tgt_ship_size) {
-                const int64_t add_w = *reinterpret_cast<const int64_t*>(p + 0x38u);
-                score = static_cast<int64_t>(static_cast<uint64_t>(score) + static_cast<uint64_t>(add_w));
-                break;
-            }
-        }
-    }
-
-    return score;
+    if (out) { out->hull = out_hull_dmg; out->sum = total_expected_dmg; }
+    return score_after_damage(total_expected_dmg, out_hull_dmg, base_accuracy, base_tracking, size_weights_data,
+        size_weights_cnt, no_shield_mult, tgt_ship_size, cur_hull, evasion, weight_mult, le_zero_5e8);
 }
 
 // ============================================================================
 // L2-Resident `TargetListHotSlice` Builder (On-Demand Per Sub-Tick)
 // ============================================================================
 
+// Compare the raw 64-bit size factor and both hardening values, plus
+// VS modifier and target flags. Evasion and weight are per-target terms.
+bool same_damage_inputs(const ShipTargetHotEntry& a, const ShipTargetHotEntry& b,
+                       const uint8_t* attr, const uint8_t* other) noexcept {
+    using TargetAttrL = ::mts::sdk::gen::win64_v462_9281::STargetAttrLayout;
+    return a.target_flags == b.target_flags &&
+        ::mts::sdk::TargetAttrConstView<TargetAttrL>::from_raw(attr).same_damage_fields(other);
+}
+
 S9bTargetListHotSlice* get_or_build_hot_slice(
     S9bThreadState*          ts,
     uint64_t                 epoch,
-    const S9bTargetListView* view) noexcept
+    const S9bTargetListView* view,
+    bool                     group_damage) noexcept
 {
     const int32_t* const idx_begin = view->idx_begin;
     const int32_t* const idx_end   = view->idx_end;
@@ -1011,6 +1090,8 @@ S9bTargetListHotSlice* get_or_build_hot_slice(
     int32_t  common_vs_mod = 0;
     bool     have_common   = false;
     uint32_t out_n         = 0;
+    uint32_t representatives[15];
+    unsigned classes = 0;
 
     for (size_t k = 0; k < idx_count; ++k) {
         if (k + 4u < idx_count) {
@@ -1089,6 +1170,21 @@ S9bTargetListHotSlice* get_or_build_hot_slice(
         dst.target_flags      = *reinterpret_cast<const uint16_t*>(attr + 0x3cu);
         dst.size_factor_units = sf_units;
         dst.hot_flags         = hflags;
+
+        // If a per-target term does not fit, the original 64-bit attribute
+        // load must still run. Class zero also covers group table overflow.
+        if (group_damage && ev_i32 == evasion && wm_i32 == weight_mult) {
+            unsigned id = 0;
+            for (; id < classes; ++id) {
+                const uint32_t rep = representatives[id];
+                const auto* other = attr_base + static_cast<size_t>(s.orig_indices[rep]) * 64u;
+                if (same_damage_inputs(dst, s.entries[rep], attr, other)) break;
+            }
+            if (id < 15u) {
+                if (id == classes) representatives[classes++] = out_n;
+                dst.hot_flags |= static_cast<uint8_t>((id + 1u) << 4u);
+            }
+        }
 
         s.orig_indices[out_n] = static_cast<uint32_t>(raw_idx);
         ++out_n;
@@ -1667,15 +1763,27 @@ S9bCombatTarget eval_select_weapon_target_fast(
     uint64_t local_rej_range     = 0;
     uint64_t local_rej_arc       = 0;
     uint64_t local_scored        = 0;
+    uint64_t damage_rechecks = 0;
 
     // 3D. Parallel L2-Resident `ShipTargetHotEntry` Fast Path (`g_bInParallelBlock == 1`)
-    S9bTargetListHotSlice* const hot_slice = in_par ? get_or_build_hot_slice(ts, epoch, view) : nullptr;
+    const auto* gs = (in_par && g_s9b.reuse_damage && ::mts::rv2::fleet_scene_enabled())
+        ? read_game_state() : nullptr;
+    using GameState = ::mts::sdk::gen::win64_v462_9281::CGameStateLayout;
+    const bool group_damage = gs && ::mts::sdk::read_field<int32_t>(gs, GameState::kPlayerCountOffset) <= 1;
+    S9bTargetListHotSlice* const hot_slice =
+        in_par ? get_or_build_hot_slice(ts, epoch, view, group_damage) : nullptr;
     if (hot_slice != nullptr) {
         ++ts->select_parallel_hot_runs;
         const ShipTargetHotEntry* const entries  = hot_slice->entries;
         const uint32_t* const           orig_idx = hot_slice->orig_indices;
         const uint32_t                  n_valid  = hot_slice->valid_count;
         const int32_t                   common_vs_mod = hot_slice->common_vs_mod_id;
+        // This stack cache is private to one weapon invocation. A nested
+        // profile lookup can replace a victim, so recheck its full key.
+        DamageBounds limits[16];
+        unsigned ready = 0;
+        const S9bPrecomputedWpnProfile* profiles[16]{};
+        uint64_t keys[16]{};
         const uint8_t* const            attr_base = view->attr_begin;
 
         for (uint32_t i = 0; i < n_valid; ++i) {
@@ -1711,47 +1819,58 @@ S9bCombatTarget eval_select_weapon_target_fast(
             }
 
             ++local_scored;
-            int32_t vs_mod_id        = common_vs_mod;
-            int64_t evasion          = static_cast<int64_t>(e.evasion_i32);
-            int64_t weight_mult      = static_cast<int64_t>(e.weight_mult_i32);
-            int64_t shield_hardening = 0;
-            int64_t armor_hardening  = 0;
-            int64_t size_factor      = ((e.hot_flags & kS9bHotFlagSizeFactorExact) != 0u)
-                ? (static_cast<int64_t>(e.size_factor_units) * s9b_rva::kFixedScale)
-                : 0LL;
-
-            if ((e.hot_flags & kS9bHotFlagFastAttrExact) == 0u ||
-                (e.hot_flags & kS9bHotFlagSizeFactorExact) == 0u) {
-                const uint8_t* const attr = attr_base + static_cast<size_t>(orig_idx[i]) * 64u;
-                vs_mod_id        = *reinterpret_cast<const int32_t*>(attr + 0x38u);
-                evasion          = *reinterpret_cast<const int64_t*>(attr + 0x28u);
-                weight_mult      = *reinterpret_cast<const int64_t*>(attr + 0x30u);
-                shield_hardening = *reinterpret_cast<const int64_t*>(attr + 0x18u);
-                armor_hardening  = *reinterpret_cast<const int64_t*>(attr + 0x20u);
-                size_factor      = *reinterpret_cast<const int64_t*>(attr + 0x10u);
+            int64_t score = 0;
+            const unsigned id = group_damage ? e.hot_flags >> 4u : 0u;
+            const bool cached = (ready & (1u << id)) && limits[id].accepts(e) &&
+                profiles[id]->valid && profiles[id]->key_mod_flags == keys[id];
+            if (cached) {
+                score = score_after_damage(limits[id].sum, limits[id].hull, base_accuracy,
+                    base_tracking, size_weights_data, size_weights_cnt, no_shield_mult, e.ship_size,
+                    e.cur_hull, e.evasion_i32, e.weight_mult_i32, (e.hot_flags & kS9bHotFlagLeZero5e8) != 0u);
+                if (g_s9b.check_damage) ++damage_rechecks;
+                else ++ts->wpn_profile_cache_hits;
             }
+            if (!cached || g_s9b.check_damage) {
+                int32_t vs_mod_id        = common_vs_mod;
+                int64_t evasion          = static_cast<int64_t>(e.evasion_i32);
+                int64_t weight_mult      = static_cast<int64_t>(e.weight_mult_i32);
+                int64_t shield_hardening = 0;
+                int64_t armor_hardening  = 0;
+                int64_t size_factor      = ((e.hot_flags & kS9bHotFlagSizeFactorExact) != 0u)
+                    ? (static_cast<int64_t>(e.size_factor_units) * s9b_rva::kFixedScale)
+                    : 0LL;
 
-            const S9bPrecomputedWpnProfile& prof = get_or_build_wpn_profile(
-                ts, *inv, attacker_ship, wctx, tmpl, vs_mod_id, e.target_flags);
+                if ((e.hot_flags & kS9bHotFlagFastAttrExact) == 0u ||
+                    (e.hot_flags & kS9bHotFlagSizeFactorExact) == 0u) {
+                    const uint8_t* const attr = attr_base + static_cast<size_t>(orig_idx[i]) * 64u;
+                    vs_mod_id        = *reinterpret_cast<const int32_t*>(attr + 0x38u);
+                    evasion          = *reinterpret_cast<const int64_t*>(attr + 0x28u);
+                    weight_mult      = *reinterpret_cast<const int64_t*>(attr + 0x30u);
+                    shield_hardening = *reinterpret_cast<const int64_t*>(attr + 0x18u);
+                    armor_hardening  = *reinterpret_cast<const int64_t*>(attr + 0x20u);
+                    size_factor      = *reinterpret_cast<const int64_t*>(attr + 0x10u);
+                }
 
-            int64_t score = eval_candidate_score_core(
-                prof,
-                base_accuracy,
-                base_tracking,
-                size_weights_data,
-                size_weights_cnt,
-                size_factor_cap,
-                no_shield_mult,
-                e.ship_size,
-                e.cur_hull,
-                e.cur_shield,
-                e.cur_armor,
-                size_factor,
-                shield_hardening,
-                armor_hardening,
-                evasion,
-                weight_mult,
-                (e.hot_flags & kS9bHotFlagLeZero5e8) != 0u);
+                const S9bPrecomputedWpnProfile& prof = get_or_build_wpn_profile(
+                    ts, *inv, attacker_ship, wctx, tmpl, vs_mod_id, e.target_flags);
+
+                DamageBounds bounds;
+                const int64_t ref = eval_candidate_score_core(
+                    prof, base_accuracy, base_tracking, size_weights_data, size_weights_cnt,
+                    size_factor_cap, no_shield_mult, e.ship_size, e.cur_hull, e.cur_shield,
+                    e.cur_armor, size_factor, shield_hardening, armor_hardening, evasion,
+                    weight_mult, (e.hot_flags & kS9bHotFlagLeZero5e8) != 0u, id ? &bounds : nullptr);
+                if (cached && score != ref) {
+                    g_s9b.damage_mismatches.fetch_add(1u, std::memory_order_relaxed);
+                }
+                score = ref;
+                if (!cached && id && bounds.accepts(e)) {
+                    limits[id] = bounds;
+                    profiles[id] = &prof;
+                    keys[id] = prof.key_mod_flags;
+                    ready |= 1u << id;
+                }
+            }
 
             if (sticky_can_match_ship) {
                 bool is_sticky_match = false;
@@ -1761,7 +1880,7 @@ S9bCombatTarget eval_select_weapon_target_fast(
                                       ((resolved + s9b_rva::kShipTargetableOff) == cur_target_obj);
                 }
                 if (is_sticky_match) {
-                    score = s9b_fixed_mul_exact(score, sticky_mult);
+                    score = weapon_mul(score, sticky_mult);
                 }
             }
 
@@ -1771,7 +1890,7 @@ S9bCombatTarget eval_select_weapon_target_fast(
 
             if (targeting_mode == 1 && prev_cnt > 0 &&
                 prev_targets_contains_ship(prev_arr, prev_cnt, e.ship_handle)) {
-                score = s9b_fixed_mul_exact(score, spread_mult);
+                score = weapon_mul(score, spread_mult);
                 if (score <= best_score) {
                     continue;
                 }
@@ -1864,7 +1983,7 @@ S9bCombatTarget eval_select_weapon_target_fast(
             if (check_sticky) {
                 const void* const cand_obj = tgt_ship ? (tgt_ship + s9b_rva::kShipTargetableOff) : nullptr;
                 if (cand_obj == cur_target_obj) {
-                    score = s9b_fixed_mul_exact(score, sticky_mult);
+                    score = weapon_mul(score, sticky_mult);
                 }
             }
 
@@ -1874,7 +1993,7 @@ S9bCombatTarget eval_select_weapon_target_fast(
 
             if (targeting_mode == 1 && prev_cnt > 0 &&
                 prev_targets_contains_ship(prev_arr, prev_cnt, tgt_handle)) {
-                score = s9b_fixed_mul_exact(score, spread_mult);
+                score = weapon_mul(score, spread_mult);
                 if (score <= best_score) {
                     continue;
                 }
@@ -1891,6 +2010,9 @@ S9bCombatTarget eval_select_weapon_target_fast(
     ts->rejected_range        += local_rej_range;
     ts->rejected_arc          += local_rej_arc;
     ts->candidates_scored     += local_scored;
+    if (damage_rechecks) {
+        g_s9b.damage_rechecks.fetch_add(damage_rechecks, std::memory_order_relaxed);
+    }
 
     // 4. Final `0x009b0730(best_type, best_handle)->vfn[15]()` validation (`0x00bb90a4..0x00bb90d9`)
     if (g_s9b.fn_resolve_target_obj) {
@@ -2095,28 +2217,7 @@ void populate_target_cache_entry_fast(
 // ============================================================================
 
 int64_t s9b_fixed_mul_exact(int64_t a, int64_t b) noexcept {
-    constexpr uint64_t kMulOff   = 0xb504f333ULL;
-    constexpr uint64_t kMulSpan  = 0x16a09e666ULL;
-    constexpr int64_t  kMagicDiv = 0x29f16b11c6d1e109LL;
-
-    if ((static_cast<uint64_t>(a) + kMulOff) <= kMulSpan &&
-        (static_cast<uint64_t>(b) + kMulOff) <= kMulSpan) {
-        const int64_t prod = static_cast<int64_t>(static_cast<uint64_t>(a) * static_cast<uint64_t>(b));
-        const int64_t rdx  = __mulh(prod, kMagicDiv);
-        return (rdx >> 14) + static_cast<int64_t>(static_cast<uint64_t>(rdx) >> 63u);
-    }
-
-    const int64_t r8   = (a >= b) ? a : b;
-    const int64_t r9   = (a >= b) ? b : a;
-    const int64_t rdx1 = __mulh(r8, kMagicDiv);
-    const int64_t rcx  = (rdx1 >> 14) + static_cast<int64_t>(static_cast<uint64_t>(rdx1) >> 63u);
-    const int64_t rem  = static_cast<int64_t>(static_cast<uint64_t>(r8) - static_cast<uint64_t>(rcx) * 0x186a0ULL);
-
-    const int64_t rem_prod = static_cast<int64_t>(static_cast<uint64_t>(rem) * static_cast<uint64_t>(r9));
-    const int64_t q_prod   = static_cast<int64_t>(static_cast<uint64_t>(r9) * static_cast<uint64_t>(rcx));
-    const int64_t rdx2     = __mulh(rem_prod, kMagicDiv);
-    const int64_t d2       = (rdx2 >> 14) + static_cast<int64_t>(static_cast<uint64_t>(rdx2) >> 63u);
-    return static_cast<int64_t>(static_cast<uint64_t>(d2) + static_cast<uint64_t>(q_prod));
+    return weapon_mul(a, b);
 }
 
 int64_t s9b_avg_weapon_dmg_exact(int64_t min_dmg, int64_t delta_dmg) noexcept {
@@ -2157,8 +2258,8 @@ int64_t s9b_avg_weapon_dmg_exact(int64_t min_dmg, int64_t delta_dmg) noexcept {
 
 int64_t s9b_euclid_dist_sq_exact(int64_t dx, int64_t dy) noexcept {
     // Exact replica of 0x003aa8f0
-    const int64_t x2 = s9b_fixed_mul_exact(dx, dx);
-    const int64_t y2 = s9b_fixed_mul_exact(dy, dy);
+    const int64_t x2 = weapon_mul(dx, dx);
+    const int64_t y2 = weapon_mul(dy, dy);
     return static_cast<int64_t>(static_cast<uint64_t>(y2) + static_cast<uint64_t>(x2));
 }
 
@@ -2420,6 +2521,8 @@ S9bWeaponTargetStatsSnapshot get_s9b_weapon_target_stats() noexcept {
 
     snap.verify_checks     = g_s9b.verify_checks.load(std::memory_order_relaxed);
     snap.verify_mismatches = g_s9b.verify_mismatches.load(std::memory_order_relaxed);
+    snap.damage_rechecks = g_s9b.damage_rechecks.load(std::memory_order_relaxed);
+    snap.damage_mismatches = g_s9b.damage_mismatches.load(std::memory_order_relaxed);
     return snap;
 }
 
@@ -2445,6 +2548,11 @@ OptModuleResult init_s9b_weapon_target(const MtContext& ctx) {
     }
 
     g_s9b.verify_limit = query_s9b_verify_limit();
+    g_s9b.reuse_damage = mts_env_bool(L"MTS_RV2_ENABLE", false) &&
+        mts_env_bool(L"MTS_RV2_PIPELINE", false) && mts_env_bool(L"MTS_RV2_MIDTICK_LIGHT", false);
+    g_s9b.check_damage = g_s9b.reuse_damage && mts_env_bool(L"MTS_RV2_DAMAGE_VERIFY", false);
+    g_s9b.damage_rechecks.store(0u, std::memory_order_relaxed);
+    g_s9b.damage_mismatches.store(0u, std::memory_order_relaxed);
     g_s9b.enabled      = true;
     res.enabled        = true;
 
@@ -2539,6 +2647,11 @@ OptModuleResult init_s9b_weapon_target(const MtContext& ctx) {
 }
 
 void shutdown_s9b_weapon_target(bool process_terminating) {
+    if (g_s9b.log_fn && g_s9b.check_damage) {
+        g_s9b.log_fn("S9B SCORE_REUSE tested=%llu mismatches=%llu",
+            g_s9b.damage_rechecks.load(std::memory_order_relaxed),
+            g_s9b.damage_mismatches.load(std::memory_order_relaxed));
+    }
     if (!g_s9b.enabled && !g_s9b.test_mode) {
         return;
     }
@@ -2650,6 +2763,10 @@ bool s9b_configure_test_harness(const S9bTestHarnessConfig& cfg) noexcept {
     g_s9b.hooks_ok               = 4u;
     g_s9b.hooks_failed           = 0u;
     g_s9b.test_cfg               = cfg;
+    g_s9b.reuse_damage = cfg.reuse_damage;
+    g_s9b.check_damage = cfg.check_damage;
+    g_s9b.damage_rechecks.store(0u, std::memory_order_relaxed);
+    g_s9b.damage_mismatches.store(0u, std::memory_order_relaxed);
 
     g_s9b.p_in_parallel_flag     = cfg.p_in_parallel_flag;
     g_s9b.p_rng_counter          = cfg.p_rng_counter;

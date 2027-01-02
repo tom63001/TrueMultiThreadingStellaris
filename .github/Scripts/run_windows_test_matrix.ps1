@@ -135,9 +135,9 @@ if ($VerifyRootBuildOutput) {
     $rootDll    = Join-Path $stageOutDir "version.dll"
     $rootIni    = Join-Path $stageOutDir "stellaris_mt.ini"
     $mtDll      = Join-Path $mtBuildDir "stellaris_mt.dll"
-    $exampleIni = Join-Path $mtRoot "dist\stellaris_mt.ini.example"
+    $releaseIni = Join-Path $mtRoot "dist\stellaris_mt.ini.release"
 
-    foreach ($reqFile in @($rootDll, $rootIni, $mtDll, $exampleIni)) {
+    foreach ($reqFile in @($rootDll, $rootIni, $mtDll, $releaseIni)) {
         if (-not (Test-Path -LiteralPath $reqFile)) {
             Write-Host "  [FAIL] Expected build output missing: $reqFile"
             $failures++
@@ -147,13 +147,13 @@ if ($VerifyRootBuildOutput) {
         $hRootDll = (Get-FileHash -Algorithm SHA256 -LiteralPath $rootDll).Hash.ToLowerInvariant()
         $hMtDll   = (Get-FileHash -Algorithm SHA256 -LiteralPath $mtDll).Hash.ToLowerInvariant()
         $hRootIni = (Get-FileHash -Algorithm SHA256 -LiteralPath $rootIni).Hash.ToLowerInvariant()
-        $hExIni   = (Get-FileHash -Algorithm SHA256 -LiteralPath $exampleIni).Hash.ToLowerInvariant()
+        $hReleaseIni   = (Get-FileHash -Algorithm SHA256 -LiteralPath $releaseIni).Hash.ToLowerInvariant()
         if ($hRootDll -ne $hMtDll) {
             Write-Host "  [FAIL] $rootDll SHA-256 ($hRootDll) != $mtDll ($hMtDll)"
             $failures++
         }
-        if ($hRootIni -ne $hExIni) {
-            Write-Host "  [FAIL] $rootIni SHA-256 ($hRootIni) != $exampleIni ($hExIni)"
+        if ($hRootIni -ne $hReleaseIni) {
+            Write-Host "  [FAIL] $rootIni SHA-256 ($hRootIni) != $releaseIni ($hReleaseIni)"
             $failures++
         }
         if ($failures -eq 0) {

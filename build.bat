@@ -35,7 +35,7 @@ if errorlevel 1 (
     exit /b 1
 )
 
-copy /Y "%~dp0mt\dist\stellaris_mt.ini.example" "%OUT%\stellaris_mt.ini" >nul
+copy /Y "%~dp0mt\dist\stellaris_mt.ini.release" "%OUT%\stellaris_mt.ini" >nul
 if errorlevel 1 (
     echo [ERROR] Failed to copy stellaris_mt.ini to "%OUT%\stellaris_mt.ini"
     if "%INTERACTIVE_PAUSE%"=="1" pause

@@ -88,6 +88,67 @@ static void append_v314_mesh_dyn_cb_passthrough_json(char* buf, size_t buf_cap, 
         req ? "true" : "false");
 }
 
+static void append_v314_mesh_pipeline_passthrough_json(char* buf, size_t buf_cap, size_t* pos) {
+    const bool req = mts::mts_env_bool(L"MTS_OPT_MESH_PIPELINE", false);
+    mts::mts_json_appendf(
+        buf, buf_cap, pos,
+        "{\"enabled\": false, \"installed\": false, \"target_version\": 314, "
+        "\"hooks_ok\": 0, \"hooks_failed\": 0, \"requested_env\": %s, "
+        "\"reason\": \"v462_only_zero_hook_passthrough\"}",
+        req ? "true" : "false");
+}
+
+static void append_v314_mesh_instance_passthrough_json(char* buf, size_t buf_cap, size_t* pos) {
+    const bool req = mts::mts_env_bool(L"MTS_OPT_MESH_INSTANCE", false);
+    mts::mts_json_appendf(
+        buf, buf_cap, pos,
+        "{\"enabled\": false, \"installed\": false, \"target_version\": 314, "
+        "\"hooks_ok\": 0, \"hooks_failed\": 0, \"requested_env\": %s, "
+        "\"reason\": \"v462_only_zero_hook_passthrough\"}",
+        req ? "true" : "false");
+}
+
+static void append_v314_j6_b38030_passthrough_json(char* buf, size_t buf_cap, size_t* pos) {
+    const bool req = mts::mts_env_bool(L"MTS_OPT_J6_B38030", false);
+    mts::mts_json_appendf(
+        buf, buf_cap, pos,
+        "{\"enabled\": false, \"installed\": false, \"target_version\": 314, "
+        "\"hooks_ok\": 0, \"hooks_failed\": 0, \"requested_env\": %s, "
+        "\"reason\": \"v462_only_zero_hook_passthrough\"}",
+        req ? "true" : "false");
+}
+
+static void append_v314_trail_vb_passthrough_json(char* buf, size_t buf_cap, size_t* pos) {
+    const bool req = mts::mts_env_bool(L"MTS_OPT_TRAIL_VB", false);
+    mts::mts_json_appendf(
+        buf, buf_cap, pos,
+        "{\"enabled\": false, \"installed\": false, \"target_version\": 314, "
+        "\"hooks_ok\": 0, \"hooks_failed\": 0, \"requested_env\": %s, "
+        "\"reason\": \"v462_only_zero_hook_passthrough\"}",
+        req ? "true" : "false");
+}
+
+static void append_v314_particle_vb_stream_passthrough_json(char* buf, size_t buf_cap, size_t* pos) {
+    const bool req = mts::mts_env_bool(L"MTS_OPT_PARTICLE_VB_STREAM", false);
+    mts::mts_json_appendf(
+        buf, buf_cap, pos,
+        "{\"enabled\": false, \"installed\": false, \"target_version\": 314, "
+        "\"hooks_ok\": 0, \"hooks_failed\": 0, \"requested_env\": %s, "
+        "\"reason\": \"v462_only_zero_hook_passthrough\"}",
+        req ? "true" : "false");
+}
+
+static void append_v314_particle_update_passthrough_json(char* buf, size_t buf_cap, size_t* pos) {
+    const bool req = mts::mts_env_bool(L"MTS_OPT_PARTICLE_UPDATE", false) ||
+                     mts::mts_env_bool(L"MTS_OPT_PARTICLE_UPDATE_V2", false);
+    mts::mts_json_appendf(
+        buf, buf_cap, pos,
+        "{\"enabled\": false, \"installed\": false, \"target_version\": 314, "
+        "\"hooks_ok\": 0, \"hooks_failed\": 0, \"requested_env\": %s, "
+        "\"reason\": \"v462_only_zero_hook_passthrough\"}",
+        req ? "true" : "false");
+}
+
 static void emit_v314_opt_modules_json(char* buf, size_t buf_cap, size_t* pos) {
     mts::mts_json_appendf(buf, buf_cap, pos, "{");
 #ifdef MTS_ENABLE_V314_DISTMATRIX
@@ -140,7 +201,13 @@ static void emit_v314_opt_modules_json(char* buf, size_t buf_cap, size_t* pos) {
 #else
     append_module_entry(buf, buf_cap, pos, "e11_dynflag_shortstr", nullptr,                      true);
 #endif
-    append_module_entry(buf, buf_cap, pos, "mesh_dyn_cb", &append_v314_mesh_dyn_cb_passthrough_json, false);
+    append_module_entry(buf, buf_cap, pos, "mesh_dyn_cb", &append_v314_mesh_dyn_cb_passthrough_json, true);
+    append_module_entry(buf, buf_cap, pos, "mesh_pipeline", &append_v314_mesh_pipeline_passthrough_json, true);
+    append_module_entry(buf, buf_cap, pos, "mesh_instance", &append_v314_mesh_instance_passthrough_json, true);
+    append_module_entry(buf, buf_cap, pos, "j6_b38030_ro_mod_lookup", &append_v314_j6_b38030_passthrough_json, true);
+    append_module_entry(buf, buf_cap, pos, "trail_vb",    &append_v314_trail_vb_passthrough_json,    true);
+    append_module_entry(buf, buf_cap, pos, "particle_vb_stream", &append_v314_particle_vb_stream_passthrough_json, true);
+    append_module_entry(buf, buf_cap, pos, "particle_update", &append_v314_particle_update_passthrough_json, false);
     mts::mts_json_appendf(buf, buf_cap, pos, "\n  }");
 }
 
@@ -209,6 +276,30 @@ void init_all(const MtContext& ctx, const ProbeConfig& cfg) {
     if (mts::mts_env_bool(L"MTS_OPT_MESH_DYN_CB", false)) {
         mts::probe_logf("OPT MODULE %-12s enabled=0 installed=0 hooks_ok=0 hooks_failed=0 | passthrough (v4.6.2-only; 0 mesh hooks installed on v3.14)",
                         "mesh_dyn_cb");
+    }
+    if (mts::mts_env_bool(L"MTS_OPT_MESH_PIPELINE", false)) {
+        mts::probe_logf("OPT MODULE %-12s enabled=0 installed=0 hooks_ok=0 hooks_failed=0 | passthrough (v4.6.2-only; 0 mesh pipeline hooks installed on v3.14)",
+                        "mesh_pipeline");
+    }
+    if (mts::mts_env_bool(L"MTS_OPT_J6_B38030", false)) {
+        mts::probe_logf("OPT MODULE %-12s enabled=0 installed=0 hooks_ok=0 hooks_failed=0 | passthrough (v4.6.2-only; 0 hooks installed on v3.14)",
+                        "j6_b38030_ro_mod_lookup");
+    }
+    if (mts::mts_env_bool(L"MTS_OPT_TRAIL_VB", false)) {
+        mts::probe_logf("OPT MODULE %-12s enabled=0 installed=0 hooks_ok=0 hooks_failed=0 | passthrough (v4.6.2-only; 0 trail hooks installed on v3.14)",
+                        "trail_vb");
+    }
+    if (mts::mts_env_bool(L"MTS_OPT_PARTICLE_VB_STREAM", false)) {
+        mts::probe_logf("OPT MODULE %-12s enabled=0 installed=0 hooks_ok=0 hooks_failed=0 | passthrough (v4.6.2-only; 0 particle VB hooks installed on v3.14)",
+                        "particle_vb_stream");
+    }
+
+    if (mts::mts_env_bool(L"MTS_OPT_MESH_INSTANCE", false)) {
+        mts::probe_logf("OPT MODULE mesh_instance enabled=0 installed=0 hooks_ok=0 hooks_failed=0 | v4.6.2 only");
+    }
+    if (mts::mts_env_bool(L"MTS_OPT_PARTICLE_UPDATE", false) ||
+        mts::mts_env_bool(L"MTS_OPT_PARTICLE_UPDATE_V2", false)) {
+        mts::probe_logf("OPT MODULE particle_update enabled=0 installed=0 hooks_ok=0 hooks_failed=0 | v4.6.2 only");
     }
 
     // 2. Install v3.14 probe timing hooks (after opt modules so double-hook protection is automatic)

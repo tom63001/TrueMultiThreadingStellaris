@@ -8,22 +8,23 @@
 
 Plug-and-play universal single-binary C++20 runtime performance & multi-threading optimizer for **Stellaris v4.6.2 "Corona Borealis" (checksum `9281`)** and **Stellaris v3.14.1592653 "Circinus" (checksum `b9c5`)** on **Windows x64** (`version.dll` + `stellaris_mt.ini`), plus a native **macOS Apple Silicon (`arm64`)** Mach-O port (`libstellaris_mt.dylib`, **exclusively for Stellaris v4.6.2 `9281`**).
 
-> **Known issue for multiplayer and upgrades**
-> Galaxy distance optimization now defaults to relaxed mode, including older INI files without the new key. **Before multiplayer**, each player using the plugin should set `MTS_DISTMATRIX_STRICT = 1` in `stellaris_mt.ini` and restart the game. The plugin does not detect lobbies. The same checksum does not guarantee sync.
+> **Distance matrix strict setting, upgrades & multiplayer caveats**
+> The packaged Windows **`stellaris_mt.ini`** in `v1.2.1` sets **`MTS_DISTMATRIX_STRICT = 1`** out of the box (strict fallback to the vanilla solver when A* equivalence is unproven). However, if `MTS_DISTMATRIX_STRICT` is omitted (older INI files during an upgrade) or set to `0` (as in **`stellaris_mt.ini.example`** and the macOS `stellaris_mt.ini`), the plugin defaults to relaxed mode (`0`). The plugin does not detect multiplayer lobbies automatically, matching checksums (`9281` / `b9c5`) do not guarantee sync, Render Pipeline V2 (`[render_v2]`) is single-player only (`num_players <= 1`), and `v1.2.1` was verified only in single-player. **Before multiplayer**, every player using the plugin must ensure `MTS_DISTMATRIX_STRICT = 1` in `stellaris_mt.ini` (or set `MTS_OPT_DISTMATRIX = 0`) and restart Stellaris.
 
 > [!IMPORTANT]
-> **Platform & Game-Version Support Matrix (`v1.2.0`)**:
-> - **Windows x64 (`stellaris_mt_universal_win64.zip` -> `version.dll` + `stellaris_mt.ini`)**: Universal single binary supporting **both Stellaris v4.6.2 (`9281`)** (**18 top-level modules** [27 optimization submodules, 210 verified sites]) **and Stellaris v3.14.1592653 (`b9c5`)** (**10 modules**, 103 verified sites).
-> - **macOS Apple Silicon `arm64` (`stellaris_mt_v462_macos_arm64.zip` -> `libstellaris_mt.dylib`)**: **Exclusively targets Stellaris v4.6.2 (`9281`)** (`LC_UUID = 7187791D-5227-3B7C-A4D1-E39760ED1DA2`, **6 modules**, 75 verified sites). **Stellaris v3.14 and Intel x86_64 Macs are NOT supported on macOS** (unrecognized binaries pass through cleanly with `0` hooks).
+> **Platform & Game-Version Support Matrix (`v1.2.1`)**:
+> - **Windows x64 (`stellaris_mt_universal_win64.zip` -> `version.dll` + `stellaris_mt.ini`, 7 flat archive entries)**: Universal single binary supporting **Stellaris v4.6.2 (`9281`)** (**27 top-level modules** [39 module translation units, **255 verified sites**]) and legacy **Stellaris v3.14.1592653 (`b9c5`)** (**10 modules**, **103 verified sites**).
+> - **macOS Apple Silicon `arm64` (`stellaris_mt_v462_macos_arm64.zip` -> `libstellaris_mt.dylib`)**: **Exclusively targets Stellaris v4.6.2 (`9281`)** (`LC_UUID = 7187791D-5227-3B7C-A4D1-E39760ED1DA2`, **6 modules**, **75 verified sites**; **Stellaris v3.14 and Intel x86_64 Macs are NOT supported on macOS**).
+> - **Unsupported Game Versions (Including Stellaris v4.2)**: Stellaris **v4.2** and any other game patch or executable outside `v4.6.2` (`9281`) and `v3.14.1592653` (`b9c5`) are **unsupported** and pass through cleanly with **`0` hooks installed**.
 
 > [!NOTE]
 > **Disclaimer**: This is an **unofficial, free, non-commercial, open-source** research & performance optimization project. It is **not affiliated with, endorsed by, or supported by Paradox Interactive**. It contains **zero** Paradox game assets, does not unlock DLCs, does not bypass DRM, and modifies no game files on disk. Every hook enforces strict x64 machine-code signature checks and safely refuses to patch on unsupported game versions.
 
 ---
 
-## Verified A/B Benchmark Highlights (`Vanilla` vs `v1.0.0` vs `v1.2.0`)
+## Verified A/B Benchmark Highlights
 
-> These are historical benchmarks. In the log, `relaxed mode: astar_consistency_unproven` allows the fast solver to continue. `fallback -> orig_fn` selects vanilla. Speedups depend on the graph and solver used.
+> Parts A–C below are historical `v1.0.0` and `v1.2.0` benchmarks measured with each release's `stellaris_mt.ini` prior to the `v1.2.1` Windows release profile (see **`B4`** below for `v1.2.1` single-player Render Pipeline V2 & `900`-ship threshold verification). In `stellaris_mt.log`, `relaxed mode: astar_consistency_unproven` allows the fast solver to continue when `MTS_DISTMATRIX_STRICT = 0`, whereas `fallback -> orig_fn` selects vanilla under strict mode (`MTS_DISTMATRIX_STRICT = 1`). Speedups depend on the graph and solver used.
 
 All primary v4.6.2 benchmarks below were measured back-to-back on **AMD Ryzen 7 5800X3D (8C/16T, 96 MB 3D V-Cache)** + **RTX 4080** in **`1920×1080` foreground visible D3D11 rendering (`ticks_per_turn=1`)** using each release's **untouched out-of-the-box `stellaris_mt.ini`** (unthrottled native FPS unless explicitly noted). To reflect both normal playthroughs and worst-case late-game bottlenecks, benchmarks are split into **Part A (Standard `1.0×` Hyperlane Playthroughs)** and **Part B (Extreme Stress Regimes: `2.5×` Hyperlanes + `695–1,257` Active Portals & `6,302`-Ship Single-System Doomstack Combat)**:
 
@@ -105,6 +106,19 @@ Stellaris **v4.6.2 (`9281`)**, 5,000-star mega-galaxy (`4,969` star systems, `52
 > 2. **`fleet_count < 128` Single-Thread Cliff $\rightarrow$ Ship-Weighted LPT & Stage 9 Combat (`opt_s4_micro` + `opt_s9_combat`)**: `v1.0.0` parallelized combat/micro batches only when `fleet_count >= 128`, scaling well across `8,365–15,139` distributed fleets (`4.64` effective cores in A1), **but** collapsing to `1` thread (`1.13` effective cores vs Vanilla's `6.40` task-pool cores) when `6,302` ships converged into `96 < 128` doomstack fleets inside one system (B3). `v1.2.0` eliminates the `128`-fleet cliff with ship-weighted dynamic work-stealing and adds **Stage 9 (`S9A`–`S9D`)** Phase-4 target-cache dedup, `<512 KB` 64B weapon target hot-tables, `_mul128` damage math, and frozen-subtick `MidTickRender` dedup (`222.70 s -> 16.30 s`, **`13.66×` faster**).
 > 3. **Eager `32 MiB` Segment Pre-Commit $\rightarrow$ Demand-Committed `64 KiB` Slices (`opt_allocator`)**: `v1.0.0` ran `mimalloc` with `eager_commit=1` (`+3.9–4.4 GB` extra virtual commit across every save, triggering OS `Memory Compression` CPU contention); `v1.2.0` switches to demand-committed 64 KiB slices + `MEM_DECOMMIT` + `<5 KB` static `.tls`, cutting commit by `3.8–4.1 GB` vs `v1.0.0`.
 
+#### B4. `v1.2.1` Windows x64 Single-Player Render Pipeline V2 & `900`-Ship Gate Verification (v4.6.2 `9281`, `1920×1080`, `8× MSAA`, `2048` Shadows, 20 Days)
+
+Paired single-player observer A/B comparisons on a single Windows x64 verification machine (`1920×1080`, `8× MSAA`, `2048` shadows, fixed solar-system camera & seed, `1` tick per turn, original native weapon/particle effects preserved, `20` in-game days timed excluding save load and exit, PresentMon main swap-chain display timestamps; each cell compares **RV2 disabled -> RV2 enabled** on the same binary with all other optimizations identical):
+
+| Game Speed | Initial Viewed-System Ships | Displayed FPS | Display Interval P95 (ms) | Display Interval P99 (ms) | 20-Day Wall Time (s) | Wall-Time Saved |
+|---:|---:|---:|---:|---:|---:|---:|
+| **Speed 3** | `1,024` | `65.2 -> 105.6` | `54.17 -> 41.04` | `62.48 -> 54.16` | `5.293 -> 4.592` | `13.24%` |
+| **Speed 2** | `1,024` | `82.5 -> 127.5` | `18.76 -> 12.51` | `58.35 -> 50.00` | `7.422 -> 7.415` | `0.10%` *(pace-capped / tied)* |
+| **Speed 3** | `6,302` | `10.9 -> 37.6` | `112.53 -> 41.70` | `120.84 -> 50.01` | `77.869 -> 64.177` | `17.58%` |
+| **Speed 2** | `6,302` | `10.9 -> 37.3` | `112.52 -> 41.70` | `120.83 -> 54.17` | `77.460 -> 65.050` | `16.02%` |
+
+- **Threshold Boundary & Post-SDK Checks**: Across 3 post-SDK Speed 2 runs at `6,302` ships using the packaged Windows `stellaris_mt.ini`, median displayed FPS was `38.25` and median display-interval P95 was `41.73 ms` (`62.19–64.77 s` for 20 days). Boundary runs at **`900 -> 884` ships** remained `100%` off (`0` RV2 draws), while **`901 -> 886` ships** started active and switched back to the original path upon dropping to `900` (`1/1` deferred time handoff repaid, `0` pending), with byte-identical end-of-window saves per ship-count group and `0` new normalized engine `error.log` entries. *Scope note: these numbers reflect 20-day single-player observations on one Windows x64 test machine; occasional long frames can still occur, `900` is a policy cutoff rather than a guarantee of a fixed speedup right at `901` ships, and viewed systems at `<= 900` ships retain native rendering behavior.*
+
 ---
 
 ### Part C — Modded 100-Year Endurance & Stellaris v3.14 (`b9c5`) Benchmarks
@@ -152,11 +166,11 @@ Download **`stellaris_mt_universal_win64.zip`** from [**GitHub Releases**](https
 Stellaris/
 ├── stellaris.exe              <-- Vanilla game executable (untouched)
 ├── version.dll                <-- Universal optimizer DLL (auto-detects v4.6.2 & v3.14)
-├── stellaris_mt.ini           <-- Ready-to-use configuration file (edit in Notepad if needed)
-└── stellaris_mt.ini.example   <-- Backup reference template
+├── stellaris_mt.ini           <-- Verified v1.2.1 Windows release profile (ready out of the box)
+└── stellaris_mt.ini.example   <-- Conservative reference template (new optional v4.6.2 paths & RV2 off)
 ```
 
-> *(Note: If you built from source or only extracted `stellaris_mt.ini.example`, rename/copy it to `stellaris_mt.ini`. If Windows File Explorer hides known file extensions, make sure the filename is `stellaris_mt.ini` and not `stellaris_mt.ini.txt` or `stellaris_mt.ini.example`.)*
+> *(Note: `stellaris_mt_universal_win64.zip` contains 7 flat files and already includes the verified `stellaris_mt.ini` built from `mt/dist/stellaris_mt.ini.release` alongside `stellaris_mt.ini.example`. If Windows File Explorer hides known file extensions, make sure your active configuration filename is `stellaris_mt.ini` and not `stellaris_mt.ini.txt` or `stellaris_mt.ini.example`.)*
 
 ### Step 3: (Optional) Tune `stellaris_mt.ini` for Your CPU
 The included `stellaris_mt.ini` works **out of the box**, or you can open it in Notepad to pick a hardware preset:
@@ -166,17 +180,24 @@ The included `stellaris_mt.ini` works **out of the box**, or you can open it in 
 ### Step 4: Launch Stellaris Normally & Verify It Is Active
 1. **Just click Play**: Launch Stellaris normally from Steam or the Paradox Launcher — **you do NOT need to enable any mod in the Paradox Launcher, and you do NOT need any Steam launch options** (Ironman, checksums `9281` / `b9c5`, existing saves, and mods all work seamlessly).
 2. **Verify it is working**: Once the game starts, **`stellaris_mt.log`** is created automatically next to `stellaris.exe`. Open it in Notepad and confirm:
-   - Line 1 shows `stellaris_mt v1.2.0 initialized (...)` and `TARGET: ...` matches your game version (`v4.6.2-9281` or `v3.14.1592653-b9c5`)
+   - Line 1 shows `stellaris_mt v1.2.1 initialized (...)` and `TARGET: ...` matches your game version (`v4.6.2-9281` or `v3.14.1592653-b9c5`)
    - `CONFIG: loaded ... keys from ...\stellaris_mt.ini`
    - Every enabled module reports `OPT MODULE ... enabled=1 installed=1 ... hooks_failed=0`
 
 > **Troubleshooting**: If **`stellaris_mt.log` does not appear** after launching Stellaris, verify that `version.dll` and `stellaris_mt.ini` sit directly next to `stellaris.exe` (not inside a subfolder).
 >
-> **Galaxy distance settings for Windows and macOS**
+> **Out-of-the-Box `v1.2.1` Behavior, `900`-Ship Render Pipeline V2 Gate, Overrides & Rollback**
 >
-> - `MTS_DISTMATRIX_STRICT = 0` (default, recommended only for single-player) allows Dijkstra when equivalence with vanilla A* is unproven. On a 4,971-system Windows save, distances matched and about 0.018% of system pairs differed in hop count. Other graphs may also differ in distance. Expansion costs, claims and AI decisions can change. The percentage describes matrix entries only.
-> - `MTS_DISTMATRIX_STRICT = 1` falls back to vanilla when the consistency check fails. Enabling `MTS_DISTMATRIX_VERIFY` forces strict mode for the entire process. To always use the original solver, set `MTS_OPT_DISTMATRIX = 0`.
-> - Edit `stellaris_mt.ini` beside the plugin and restart. Environment variables take precedence. Use strict mode or disable this module for multiplayer, especially in mixed lobbies.
+> - **Windows v4.6.2 (`9281`) Viewed-System `900`-Ship Gate**: Render Pipeline V2 (`[render_v2]`) is enabled in the packaged Windows `stellaris_mt.ini` for single-player v4.6.2 (`9281`) and counts live SDK-validated fleet ships in the **currently viewed solar system** at safe main-thread boundaries (ignoring other systems, dying ship visuals, and raw GPU node counts). At **`<= 900` ships** (or in Galaxy View), RV2 stays **off** (`active=0`) and Stellaris runs its **original rendering path** (`0` RV2 GPU ship draws, `0` interpolated lead frames, `0` parallel ship render passes). At **`>= 901` ships**, the system becomes **eligible** (`active=1`); if losses drop the system back to `<= 900`, RV2 drains cached draw queues, repays any deferred time to the native update, and returns to the original renderer. Check `RV2 FLEET sys=... ships=... cutoff=900 active=0|1` in `stellaris_mt.log` (`OPT MODULE` startup lines only indicate hook installation).
+> - **Original Visual Effects Preserved**: The Windows release profile sets `MTS_RV2_GPUFX = 0` and `MTS_OPT_TRAIL_FRUSTUM_CULL = 0` (with `MTS_RV2_NATIVE_HITS = 1`, `MTS_RV2_PARTICLE_STEP_MS = 160`, and `MTS_RV2_PARTICLE_REUSE = 1`), preserving original weapon effects, lasers, shield hits, particle textures, lighting, and all ship trails. `MTS_OPT_MICRO_SHIPSERIAL = 0` preserves original v4.6.2 ship serial combat order.
+> - **v3.14 Legacy & v4.2 Unsupported**: On **Stellaris v3.14.1592653 (`b9c5`)**, `version.dll` runs its 10 legacy compatibility modules and automatically ignores all v4.6.2-only render, mesh, particle, and dynamic-flag sub-options (`0` v4.6.2 render/camera hooks loaded). **Stellaris v4.2** and all other unrecognized patches/builds are **unsupported** and run as a `0`-hook pass-through. The Apple Silicon build uses its own OpenGL rendering path. Version `v1.2.1` fixes a shutdown crash that could occur when the AI mutexes were destroyed before the plugin finished cleaning up.
+> - **Overrides & Rollback**: Override the ship cutoff with **`MTS_RV2_SHIP_THRESHOLD`** (`900` default; `0` removes only the ship-count gate; any `MTS_*` environment variable overrides `stellaris_mt.ini`). To disable Render Pipeline V2 only, set **`MTS_RV2_ENABLE = 0`** and restart *(if an INI comment mentions `stellaris_mt_off.ini`, use the packaged `stellaris_mt.ini.example` or `MTS_RV2_ENABLE = 0`)*. To revert all optional `v1.2.1` Windows paths to the conservative baseline, copy **`stellaris_mt.ini.example`** over **`stellaris_mt.ini`** (setting `MTS_DISTMATRIX_STRICT = 1` if strict fallback is required) and restart.
+>
+> **Galaxy distance settings & multiplayer caveats (Windows and macOS)**
+>
+> - **`MTS_DISTMATRIX_STRICT = 1` (packaged Windows `stellaris_mt.ini` default)** falls back to the vanilla solver whenever equivalence with vanilla A* is unproven. Enabling `MTS_DISTMATRIX_VERIFY` forces strict mode for the entire process; setting `MTS_OPT_DISTMATRIX = 0` always uses the original solver.
+> - **`MTS_DISTMATRIX_STRICT = 0` (DLL default when the key is absent, and default in `stellaris_mt.ini.example` and macOS `stellaris_mt.ini`; single-player only)** allows parallel Dijkstra when equivalence with vanilla A* is unproven. On a 4,971-system Windows save, distances matched and about 0.018% of system pairs differed in hop count; other graphs may also differ in distance, changing expansion costs, claims, and AI decisions.
+> - **Multiplayer**: Edit `stellaris_mt.ini` beside the plugin and restart (environment variables take precedence). The plugin does not detect lobbies, matching checksums do not guarantee sync, RV2 is single-player only, and `v1.2.1` was verified only in single-player — always ensure `MTS_DISTMATRIX_STRICT = 1` or `MTS_OPT_DISTMATRIX = 0` on every player before multiplayer, especially in mixed lobbies.
 >
 > **16 GB RAM + Heavy Modpacks (`40+ Mods / 4+ GB Texture Packs + 600+ Stars`) & Commit Diagnostics**: `opt_allocator` uses demand-committed 64 KiB slices + `MEM_DECOMMIT` + abandoned-segment reclamation by default — saving `4–6 GB` of Commit Charge **relative to `v1.1.x`'s eager 32 MiB pre-commit policy and early/mid-game save commit baselines** — and automatically triggers an emergency purge (logging exact pre/post purge deltas) if system commit exceeds `85%`. **Important physical boundary**: under ultra-heavy modpacks (such as **`40+ mods / 4+ GB texture packs + 600+ stars`**), **even pure vanilla Stellaris without any plugin** reaches **`20–22 GB` of system-wide Commit Charge within 10 minutes**. Therefore, **16 GB physical RAM** machines **must**: (1) configure a **`>= 24–32 GB` Windows system Pagefile**, (2) close background commit consumers (**`WSL2` via `wsl --shutdown` and browser processes**) before launching the game, and (3) enable **`[preset_low_memory_16gb]` (`MTS_LOW_MEM_MODE = 1`)** in `stellaris_mt.ini`. Setting **`MTS_MEM_DIAG = 1`** logs exact `mi_arenas` (`mi_is_in_heap_region`), `gpu_wc` driver write-combine buffers, Top-4 `large>=16M` blocks, and `large16m_by_dll` caller-DLL `VirtualAlloc >= 16 MiB` attribution directly to `stellaris_mt.log`.
 >
@@ -185,13 +206,13 @@ The included `stellaris_mt.ini` works **out of the box**, or you can open it in 
 ### Uninstall
 Close Stellaris and delete `version.dll`, `stellaris_mt.ini`, and `stellaris_mt.log` (plus `stellaris_mt.ini.example`) from the Stellaris folder. Zero game files or saves are modified.
 
-*(See [mt/dist/README.md](mt/dist/README.md) and [mt/dist/stellaris_mt.ini.example](mt/dist/stellaris_mt.ini.example) for all fine-grained module and troubleshooting toggles.)*
+*(See [mt/dist/README.md](mt/dist/README.md), [mt/dist/stellaris_mt.ini.release](mt/dist/stellaris_mt.ini.release), and [mt/dist/stellaris_mt.ini.example](mt/dist/stellaris_mt.ini.example) for all fine-grained module and troubleshooting toggles.)*
 
 ---
 
 ## Architecture Overview
 
-### Stellaris v4.6.2 "Corona Borealis" (`9281`) — 18 Top-Level Modules (27 Optimization Submodules, 210 Verified Sites, Windows x64)
+### Stellaris v4.6.2 "Corona Borealis" (`9281`) — 27 Top-Level Modules (39 Module Translation Units, 255 Verified Sites, Windows x64)
 
 | Stage | Modules | Key Optimizations |
 |---|---|---|
@@ -202,8 +223,9 @@ Close Stellaris and delete `version.dll`, `stellaris_mt.ini`, and `stellaris_mt.
 | **Stage 6 & 6.5 — 2D GUI & Interactive Smoothness** | `opt_s6_render` | `S6R1v4` Adaptive Per-Parent Giant-Container Mirror (8T parallel visibility pre-scan, 99.6–99.99% hit rate, immune to HUD churn); zero-alloc `CullIcons`; `S6R3` 8T parallel 176k-widget `HandleInput` pre-filter (preserving hover tooltips & focused widgets across paced/mid-tick frames); `S6R6` `O(N)` solar-system-entry icon compaction (`~80 ms -> ~15 µs`) + 67% off-screen viewport gating; `S6R4` cached `GetDoubleClickTime`; `S6R7` smooth camera zoom/pan/system-entry 16 ms frame budget; `S6R5` Smart 30Hz Galaxy FF pacing + zero-syscall minimized skip. |
 | **Stage 7 — Monthly, Interior AI & Pop Modifiers** | `opt_s7_monthly` (+4 submodules), `opt_s7_interior`, `opt_s7_popmod` | Per-call species deduplication, first-match `CPopGroup` lookup, 128-bit ethic interner, defense-army skip + 1024-bit ordinal bitset, 2-stage OCC parallel colony precompute, multi-source CSR border distance table; O(N+E) civilian-ship reachable BFS + tooltip-free AI building prechecks; AVX2 256B `CModifier` clone + fused devirt children release. |
 | **Stage 8 — Lazy Pop Trees & Daily Fast-Gates** | `opt_s8_daily` (+4 submodules) | Demand-driven lazy `CPopGroup` tooltip `m_Children` construction + leaf skips; `CFleet::DailyUpdateSerial` & `CAutoFleetOrder` fast-gates; `CPopGroup::DailyUpdateSerial` & `PrePass2` fast-paths; `CCosmicStormManager` & Visibility Pass 6 acceleration. |
-| **Stage 9 — Massive Fleet Combat & 3D Battle Render** | `opt_s9_combat` (`S9A`–`S9D`), `opt_mesh_dyn_cb` | Phase-4 `SCombatTargetCache` prototype dedup (`93.75%` hit) + `98.78%` avg-range memo + 8T primary target scoring; `<512 KB` L2-resident 64B `ShipTargetHotEntry` table + `99.96%` weapon profile cache; `_mul128` 128-bit fixed-point damage math + single-pass AVX2 8-wide multi-ID modifier lookup; optional same-subtick `MidTickRender` suppression + `O(N)` `CTrailEffect` & `CShieldHitEffect` compaction (**`4.51×` Galaxy View / `2.24×` 3D System View** on 6,302-ship battles); pure-COM 32 MiB D3D11.1 `VS/PSSetConstantBuffers1` ring for Mesh `b1` 224B$\rightarrow$256B slices (`MTS_OPT_MESH_DYN_CB`, missing-key default `0`). |
-| **Wave 1.5 — Script Dynamic Flag Short-String Fast Path** | `opt_e11_dynflag_shortstr` | Stack `char[256]` zero-allocation dynamic flag formatting (`ResolveDynamicFlagId_RO` $\le 245\text{B}$ prefix + `uint32_t` target ID + `CFlagDatabase::LookupRO`, zero double evaluation, missing-key default `0`; `MTS_OPT_DYNFLAG_SHORTSTR`). |
+| **Stage 9 — Massive Fleet Combat & 3D Battle Render** | `opt_s9_combat` (`S9A`–`S9D`), `opt_mesh_dyn_cb`, `opt_mesh_pipeline`, `opt_mesh_instance`, `opt_trail_vb`, `opt_particle_vb_stream`, `opt_particle_update` | Phase-4 `SCombatTargetCache` prototype dedup (`93.75%` hit) + `98.78%` avg-range memo + 8T primary target scoring + critical Dekker worker pool & intra-pass score reuse; `<512 KB` L2-resident 64B `ShipTargetHotEntry` table + `99.96%` weapon profile cache; `_mul128` 128-bit fixed-point damage math + single-pass AVX2 8-wide multi-ID modifier lookup; optional same-subtick `MidTickRender` suppression + `O(N)` `CTrailEffect` & `CShieldHitEffect` compaction; pure-COM 32 MiB D3D11.1 Mesh `b1` dynamic CB ring, `inorder` opaque mesh pipeline & compatible draw instancing, dynamic ship-trail/particle VB streaming, and Phase 1/2 exact SSE particle depth-sort & update fast paths. |
+| **Wave 1.5 & Typed SDK — Script/Modifier Fast Paths** | `opt_e11_dynflag_shortstr`, `opt_j6_b38030_ro_mod_lookup` | Stack `char[256]` zero-allocation dynamic flag formatting (`ResolveDynamicFlagId_RO` + main-thread key reuse & verified terminal saved-species fast paths; `MTS_OPT_DYNFLAG_SHORTSTR`), read-only faction-demand modifier evaluation without cloning (`MTS_OPT_J6_B38030`), and compile-time-checked Win64 `mts::sdk` layout views (`2,046` verified AST references across `61/61` translation units). |
+| **Render Pipeline V2 — Single-Player 3D Fleet Battle Overlap** | `rv2_scene_bridge`, `rv2_fx_bridge`, `rv2_pipeline_bridge` | Windows x64 v4.6.2 (`9281`) single-player only (`[render_v2]`), gated dynamically by the viewed solar system's SDK-validated fleet ship count (**`<= 900` ships off / original draw path; `>= 901` ships eligible**): cross-empire GPU pose/cull/bucket scene instancing, triple-buffered `TR_RENDER` D3D11 `DeferredContext` command-list overlap, lightweight mid-tick pose interpolation, parallel independent ship updates, and native weapon/particle/trail preservation (`MTS_RV2_GPUFX = 0`). |
 
 ### Stellaris v3.14.1592653 "Circinus" (`b9c5`) — 10 Modules · 103 Verified Sites (`mt/src/v314/`, Windows x64)
 
@@ -240,11 +262,11 @@ Close Stellaris and delete `version.dll`, `stellaris_mt.ini`, and `stellaris_mt.
 
 - **Scope of parity testing**. The plugin preserves pops, AI, save formats and vanilla checksums. The historical checks below cover the tested scenarios. Relaxed distance matrices can differ from vanilla.
 - **Deterministic Parallel Reduction**: Parallel worker passes read immutable snapshot state, accumulate into thread-local or per-entity slots, and commit stateful mutations (PRNG draws, damage application, fleet sorting, colony modifiers) in canonical deterministic entity-ID order.
-- **Multiplayer coverage**. Previous Windows x64 and macOS arm64 sessions with `-deepsyncscan` recorded zero desyncs. These runs do not establish sync for arbitrary graphs in relaxed mode.
+- **Multiplayer coverage**. Previous `v1.2.0` Windows x64 and macOS arm64 sessions with `-deepsyncscan` recorded zero desyncs; `v1.2.1` was live-verified only in single-player. These runs do not establish sync for arbitrary graphs in relaxed mode (`MTS_DISTMATRIX_STRICT = 0`).
 - **4-Layer Verification Gate**:
-  1. **Static Disassembly & Binary Contract Audit**: `mt/verify_all.py` and `mt/verify_macos.py` audit all **210** v4.6.2 x64 verified sites (18 top-level modules / 27 optimization submodules), **103** v3.14 x64 verified sites (10 modules), and **75** macOS ARM64 verified sites (6 modules) via Capstone disassembly — enforcing **`0` RVA/byte overlaps**, `<5 KB` static PE `.tls`, strict OS import allowlists (`KERNEL32 / USER32 / ADVAPI32` on Windows), and `17/17` `version.dll` proxy exports.
-  2. **37 Windows + 6 macOS Automated C++20 Test Suites**: Every module is covered by dedicated CTest / isolated matrix suites validating Win64/ARM64 register preservation, `.rdata` vtable UAF trigger sanitizers, memory attribution diagnostics, boundary overflows, and randomized differential fuzzing.
-  3. **150M+ Live Runtime Shadow Checks (`MTS_*_VERIFY=1`)**: Runs the optimized path and the original vanilla function side-by-side inside live `stellaris.exe` sessions and asserts bit-identical outputs — **`149,704,259` checks** across a 100-year 10-mod v4.6 playthrough, **`3,846,550` checks** on v4.6.2 + **`15,011+` combat shadow checks** on 6,302-ship battles, and **`4,812,611` checks** across all 9 v3.14 modules, all with **`0` mismatches**.
+  1. **Static Disassembly, SDK Layout & Binary Contract Audit**: `mt/verify_all.py` and `mt/verify_macos.py` audit all **255** v4.6.2 x64 verified sites (27 top-level modules / 39 module translation units), **103** v3.14 x64 verified sites (10 modules), and **75** macOS ARM64 verified sites (6 modules) via Capstone disassembly plus Clang AST SDK reconciliation (`2,046` layout references across `61/61` production units) — enforcing **`0` RVA/byte overlaps**, `<5 KB` static PE `.tls`, strict OS import allowlists (`KERNEL32 / USER32 / ADVAPI32` on Windows), and `17/17` `version.dll` proxy exports.
+  2. **47 Windows + 6 macOS Automated C++20 Test Suites**: Every module is covered by dedicated CTest / isolated matrix suites validating Win64/ARM64 register preservation, `.rdata` vtable UAF trigger sanitizers, SDK view bounds, D3D11 WARP & Render Pipeline V2 state machines, memory attribution diagnostics, boundary overflows, and randomized differential fuzzing.
+  3. **Multi-Billion Live Runtime Shadow Checks (`MTS_*_VERIFY=1`)**: Runs the optimized path and the original vanilla function side-by-side inside live `stellaris.exe` sessions and asserts bit-identical outputs — including **`2.32B+` combat target-score**, **`58.5M+` weapon-target**, **`48.0M+` particle fast-append**, **`6.45M+` particle-buffer**, **`4.18M+` ship-pose**, and **`2.92M+` parallel-ship** checks in `v1.2.1` single-player v4.6.2 verification, a 90-day `v1.2.1` v3.14 compatibility shadow run, **`149,704,259` checks** across a historical 100-year 10-mod v4.6 playthrough, and **`4,812,611` checks** across v3.14 modules, all with **`0` mismatches**.
   4. **Byte-for-Byte `debug_dumpgamestate` SHA-256 Parity**: 30-day fixed-seed (`-rng_seed=42`) live runs match Vanilla's uncompressed gamestate **byte-for-byte** across **both** supported engines (**v4.6.2**: `9,529,518 bytes`, `0` diffs; **v4.6.1**: `9,660,596 bytes`, `674,562 / 674,562` lines, `0` diffs; **v3.14.1592653**: `11,859,109 bytes`, `random_count` delta `0`, identical SHA-256). *(Over multi-year runs or different frame-rate cadences, Stellaris's stock wall-clock AI budget timer naturally diverges even between two consecutive Vanilla runs.)*
 
 ---
@@ -264,7 +286,7 @@ ctest --preset windows-release --output-on-failure --no-tests=error
 cmake --install build/cmake/windows-release --prefix build/cmake/windows-release/stage
 ```
 
-Staged install outputs in `build\cmake\windows-release\stage\`: `version.dll` + `stellaris_mt.ini` (ready to copy next to `stellaris.exe`), plus `build\cmake\windows-release\tools\rip_profiler.exe` and `build\cmake\windows-release\tests\test_*.exe` (37 suites).
+Staged install outputs in `build\cmake\windows-release\stage\`: `version.dll` + `stellaris_mt.ini` (ready to copy next to `stellaris.exe`), plus `build\cmake\windows-release\tools\rip_profiler.exe` and `build\cmake\windows-release\tests\test_*.exe` (47 suites).
 
 ### Option B: Classic One-Click `build.bat`
 
@@ -272,9 +294,9 @@ Staged install outputs in `build\cmake\windows-release\stage\`: `version.dll` + 
 build.bat
 ```
 
-Outputs `build\version.dll` & `build\stellaris_mt.ini`, `mt\build\stellaris_mt.dll`, `mt\build\rip_profiler.exe`, and `mt\build\test_*.exe` (37 C++20 unit test suites).
+Outputs `build\version.dll` & `build\stellaris_mt.ini`, `mt\build\stellaris_mt.dll`, `mt\build\rip_profiler.exe`, and `mt\build\test_*.exe` (47 C++20 unit test suites).
 
-To run the full 37-suite timeout-enforced matrix & dual-target static binary verification:
+To run the full 47-suite timeout-enforced matrix & dual-target static binary verification:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .github\Scripts\run_windows_test_matrix.ps1 -VerifyRootBuildOutput
@@ -308,7 +330,7 @@ powershell -ExecutionPolicy Bypass -File .github\Scripts\verify_static.ps1
 Every official release candidate passes a multi-stage automated supply-chain gate before publication (`.github/workflows/ci.yml` & `.github/workflows/release.yml`):
 
 1. **Locked Third-Party Sources**: `security/dependencies.lock.json` locks every tracked file of statically linked `microsoft/mimalloc` (`v2.2.7`, commit `6a53d72d46a1`) by LF-normalized SHA-256 and Git blob OID (`verify_dependencies_lock.py`, read-only in CI).
-2. **Dual-Engine Malware Scanning**: Both raw release `.zip` archives and safely extracted binaries/scripts are scanned by **Microsoft Defender** (`scan_defender.ps1`, verifying engine freshness, threat-detection history, and pre/post-scan SHA-256 parity) and **ClamAV** (`verify_security_scans.py`).
+2. **Dual-Engine Malware Scanning**: Both raw release `.zip` archives and safely extracted binaries/scripts are scanned by **Microsoft Defender** (`scan_defender.ps1`, invoking `MpCmdRun.exe -Scan -ScanType 3 -File <Target> -DisableRemediation` and requiring explicit per-file clean confirmation across the candidate ZIP, standalone `version.dll`, and extracted `version.dll`, alongside engine freshness, threat-detection history, and pre/post-scan SHA-256 parity) and **ClamAV** (`verify_security_scans.py`).
 3. **CycloneDX 1.5 SBOM & Vulnerability Gating**: Per-platform SBOMs (`sbom-win64.cdx.json`, `sbom-macos-arm64.cdx.json` — explicitly including statically linked `mimalloc` PURL/CPE and root binary digests) and sanitized scan reports (`security-report-win64.json`, `security-report-macos-arm64.json`) are scanned with **Grype** + **`pip-audit`** (re-scanned weekly via `security-rescan.yml`) and attached directly to each GitHub Release.
 4. **Cryptographic Build Provenance (ZIPs & Extracted Binaries)**: Releases sign SLSA build provenance via `actions/attest-build-provenance` for **both** the `.zip` packages **and** the standalone `version.dll` / `libstellaris_mt.dylib` binaries, so you can verify an already-installed file in your game folder at any time using [GitHub CLI](https://cli.github.com/):
 
@@ -323,6 +345,6 @@ gh attestation verify libstellaris_mt.dylib --repo tom63001/TrueMultiThreadingSt
 
 ---
 
-## License
+## License & Acknowledgments
 
-Released under the [MIT License](LICENSE). Third-party notices (Microsoft `mimalloc`, MIT) are documented in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Released under the [MIT License](LICENSE). Third-party notices (Microsoft `mimalloc`, MIT) are documented in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Thanks to [`@La2o`](https://github.com/La2o) for SDK migration verifier, script replay envelope, namespace-macro audit, and `HIST-001` civilian job-type fixes (`#33`–`#36`).

@@ -84,6 +84,8 @@ struct E11SigVerifyEntry {
 //                  + precheck_fallback_calls (+ unwound_exceptions if ResolveEventTarget threw)
 //   post_resolve_orig_reentries is structurally 0 (zero code paths re-enter orig_fn after resolve).
 struct E11Stats {
+    uint64_t      saved_species_hits                = 0;
+    uint64_t      live_key_hits                     = 0; // v4.6.2, confirmed by comparing the current table entry
     E11TargetKind target_kind                       = E11TargetKind::Unknown;
     bool          enabled                           = false;
     bool          installed                         = false;
@@ -216,7 +218,7 @@ inline void append_e11_stats_json_body(
         "\"precheck_fallback_empty_or_bad\":%llu,\"precheck_fallback_circuit_open\":%llu,"
         "\"post_resolve_orig_reentries\":%llu,"
         "\"verify_checks\":%llu,\"verify_skipped_invalid\":%llu,\"verify_mismatches\":%llu,"
-        "\"circuit_breaker_tripped\":%s}",
+        "\"saved_species_hits\":%llu,\"live_key_hits\":%llu,\"circuit_breaker_tripped\":%s}",
         target_label ? target_label : "unknown",
         s.enabled ? "true" : "false",
         s.installed ? "true" : "false",
@@ -233,6 +235,8 @@ inline void append_e11_stats_json_body(
         static_cast<unsigned long long>(s.verify_checks),
         static_cast<unsigned long long>(s.verify_skipped_invalid),
         static_cast<unsigned long long>(s.verify_mismatches),
+        static_cast<unsigned long long>(s.saved_species_hits),
+        static_cast<unsigned long long>(s.live_key_hits),
         s.circuit_breaker_tripped ? "true" : "false");
 }
 

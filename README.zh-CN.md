@@ -8,22 +8,23 @@
 
 面向 **Windows x64** 下 **Stellaris《群星》v4.6.2 "Corona Borealis"（校验和 `9281`）** 与 **v3.14.1592653 "Circinus"（校验和 `b9c5`）** 的即插即用、单文件双版本通用原生 C++20 运行时性能与多线程优化插件（`version.dll` + `stellaris_mt.ini`），同时提供原生 **macOS Apple Silicon（`arm64`）** 移植支持（`libstellaris_mt.dylib`，**仅针对 Stellaris v4.6.2 `9281`**）。
 
-> **已知问题与联机设置**
-> 银河距离矩阵默认使用宽松加速，旧配置缺少新选项时也会启用。**联机前**，每位安装插件的玩家都应在 `stellaris_mt.ini` 中设置 `MTS_DISTMATRIX_STRICT = 1`，然后重启游戏。插件不会自动识别联机房间，校验和相同也可能失步。
+> **距离矩阵严格设置、旧版升级与联机注意事项**
+> `v1.2.1` Windows 随包默认 **`stellaris_mt.ini`** 已预设 **`MTS_DISTMATRIX_STRICT = 1`**（当无法证明与原版 A* 等价时自动回退原版求解器）；但若升级时沿用了缺少该键的旧 `stellaris_mt.ini`，或使用 **`stellaris_mt.ini.example`** 与 macOS 默认配置（`MTS_DISTMATRIX_STRICT = 0`），程序默认运行于宽松模式（`0`）。插件不会自动识别联机房间，校验和相同（`9281` / `b9c5`）不保证联机同步，Render Pipeline V2（`[render_v2]`）仅限单机生效（`num_players <= 1`），且 `v1.2.1` 仅完成了单机实测。**联机前**，每位安装插件的玩家都应确认 `stellaris_mt.ini` 中 `MTS_DISTMATRIX_STRICT = 1`（或设 `MTS_OPT_DISTMATRIX = 0`）并重启游戏。
 
 > [!IMPORTANT]
-> **平台与游戏版本适配范围（`v1.2.0`）**：
-> - **Windows x64（`stellaris_mt_universal_win64.zip` -> `version.dll` + `stellaris_mt.ini`）**：单文件通用支持 **Stellaris v4.6.2（`9281`）**（**18 个顶层模块**，含 3 个聚合模块下辖子模块共 **27 个优化子模块**、**210 个经过签名验证的位点**）与 **Stellaris v3.14.1592653（`b9c5`）**（**10 个模块**、**103 个验证位点**）。
-> - **macOS Apple Silicon `arm64`（`stellaris_mt_v462_macos_arm64.zip` -> `libstellaris_mt.dylib`）**：**仅针对并支持 Stellaris v4.6.2（`9281`）**（校验 Mach-O `LC_UUID = 7187791D-5227-3B7C-A4D1-E39760ED1DA2`，**6 个模块**、**75 个验证位点**）。**macOS 端不支持 v3.14 及 Intel Mac**（遇到未适配二进制自动 0 Hook 安全直通）。
+> **平台与游戏版本适配范围（`v1.2.1`）**：
+> - **Windows x64（`stellaris_mt_universal_win64.zip` -> `version.dll` + `stellaris_mt.ini`，固定 7 个平铺文件）**：单文件通用支持 **Stellaris v4.6.2（`9281`）**（**27 个顶层模块**［共 39 个模块编译单元、**255 个经过签名验证的位点**］）与旧版兼容路径 **Stellaris v3.14.1592653（`b9c5`）**（**10 个模块**、**103 个验证位点**）。
+> - **macOS Apple Silicon `arm64`（`stellaris_mt_v462_macos_arm64.zip` -> `libstellaris_mt.dylib`）**：**仅针对并支持 Stellaris v4.6.2（`9281`）**（校验 Mach-O `LC_UUID = 7187791D-5227-3B7C-A4D1-E39760ED1DA2`，**6 个模块**、**75 个验证位点**；**macOS 端不支持 v3.14 及 Intel Mac**）。
+> - **不支持的游戏版本（含 Stellaris v4.2）**：Stellaris **v4.2** 以及除 `v4.6.2`（`9281`）与 `v3.14.1592653`（`b9c5`）以外的任何补丁或可执行文件**均不支持**，启动时自动 **`0` Hook 安全直通**。
 
 > [!NOTE]
 > **免责声明**：本项目为**非官方、免费、非商业、开源**的性能研究与底层优化项目，**与 Paradox Interactive 无任何隶属、背书或官方支持关系**。项目**不包含任何** Paradox 游戏资源，不解锁 DLC，不绕过 DRM，也不修改磁盘上的任何游戏原始文件。所有 Hook 与补丁在安装前均执行严格的 x64 机器码特征校验，在不支持的游戏版本上会自动安全跳过，不会强行写入内存。
 
 ---
 
-## 实测 A/B 基准数据亮点（`原版` vs `v1.0.0` vs `v1.2.0`）
+## 实测 A/B 基准数据亮点
 
-> 下表为历史测试结果。日志中的 `relaxed mode: astar_consistency_unproven` 表示继续快算，`fallback -> orig_fn` 表示改用原版。加速幅度取决于星图和实际执行路径。
+> 场景 A–C 下方表格为 `v1.2.1` Windows 新默认配置引入前按各版本对应 `stellaris_mt.ini` 测得的 `v1.0.0` 与 `v1.2.0` 历史基准（`v1.2.1` 单机 Render Pipeline V2 与 `900` 艘门槛实测见下方 **`B4`**）。日志中 `relaxed mode: astar_consistency_unproven` 表示在 `MTS_DISTMATRIX_STRICT = 0` 下继续快算，`fallback -> orig_fn` 表示严格模式（`MTS_DISTMATRIX_STRICT = 1`）回退原版。加速幅度取决于星图和实际执行路径。
 
 以下 v4.6.2 核心对比均在 **AMD Ryzen 7 5800X3D（8 核 16 线程，96 MB 3D V-Cache）** + **RTX 4080** 上顺序连续实测，统一开启 **`1920×1080` 前台可见 D3D11 渲染（`ticks_per_turn=1`）** 并使用各版本**未经修改的开箱默认 `stellaris_mt.ini`**（除单独标注外均为原生不锁帧 FPS）。为同时呈现**常规玩家默认设置局**与**极端后期高压瓶颈局**的真实表现，以下按 **场景 A（标准 `1.0×` 超空间航道常规存档）** 与 **场景 B（`2.5×` 高密度航道 + `695–1,257` 传送节点及 `6,302` 舰单星系决战极端高压环境）** 分类展示：
 
@@ -105,6 +106,19 @@ Stellaris **v4.6.2（`9281`）**，5,000 星大后期银河（`4,969` 个星系�
 > 2. **`舰队数 < 128` 单核退化悬崖 $\rightarrow$ 按船数加权动态窃取与 Stage 9 海战引擎（`opt_s4_micro` + `opt_s9_combat`）**：`v1.0.0` 仅在 `fleet_count >= 128` 时启用并行批处理——在舰队分散全图的常规局（A1/A2：`8,365–15,139` 支舰队）可跑满 `4.64` 有效核并大幅快于原版；**但**当 `6,302` 艘主力舰合并为 `96 < 128` 支主力舰队挤进**同一个星系（B3）**决战时，`v1.0.0` 直接退化回单线程串行（有效核仅 `1.13` 核 vs 原版任务池 `6.40` 核，导致 `222.70 秒` vs 原版 `73.53 秒`）。`v1.2.0` 废除了 `128` 舰队硬门槛（改为按舰船数动态工作窃取），并新增专门针对巨型海战的 **Stage 9（`S9A`–`S9D`）** 同阵营索敌去重、`<512 KB` 64B 武器热表、`_mul128` 定点伤害核与冻结 sub-tick 重复渲染去重（`222.70 秒 -> 16.30 秒`，**提速 `13.66×`**）。
 > 3. **预提交 `32 MiB` 内存段 $\rightarrow$ `64 KiB` 按需提交切片（`opt_allocator`）**：`v1.0.0` 开启了 `mimalloc` `eager_commit=1`（导致所有场景虚拟提交内存普遍多占 `+3.9–4.4 GB` 并触发系统 `Memory Compression` 压缩争用）；`v1.2.0` 改为 64 KiB 按需提交 + `MEM_DECOMMIT` + `<5 KB` 静态 `.tls`，在保留低缺页优势的同时直降 `3.8–4.1 GB` 提交内存。
 
+#### B4. `v1.2.1` Windows x64 单机 Render Pipeline V2 与 `900` 艘舰船门槛实测（v4.6.2 `9281`，`1920×1080`，`8× MSAA`，`2048` 阴影，20 天）
+
+在同一台 Windows x64 验证机上进行的单人观察者配对开关对照（`1920×1080`、`8× MSAA`、`2048` 阴影、固定星系镜头与种子、每回合 1 刻、保留原版武器与粒子特效，按 `20` 个游戏日计分并排除读档与退出，实显 FPS 与显示间隔 P95/P99 取自 PresentMon 主交换链真实显示时间戳；每格为同一 DLL 下**关闭 RV2 -> 开启 RV2**，其余优化设置完全一致）：
+
+| 游戏速度 | 当前星系初始舰船数 | 实显 FPS | 显示间隔 P95（毫秒） | 显示间隔 P99（毫秒） | 推进 20 天耗时（秒） | 节省墙钟用时 |
+|---:|---:|---:|---:|---:|---:|---:|
+| **3 速** | `1,024` | `65.2 -> 105.6` | `54.17 -> 41.04` | `62.48 -> 54.16` | `5.293 -> 4.592` | `13.24%` |
+| **2 速** | `1,024` | `82.5 -> 127.5` | `18.76 -> 12.51` | `58.35 -> 50.00` | `7.422 -> 7.415` | `0.10%` *（受档位限速，按持平理解）* |
+| **3 速** | `6,302` | `10.9 -> 37.6` | `112.53 -> 41.70` | `120.84 -> 50.01` | `77.869 -> 64.177` | `17.58%` |
+| **2 速** | `6,302` | `10.9 -> 37.3` | `112.52 -> 41.70` | `120.83 -> 54.17` | `77.460 -> 65.050` | `16.02%` |
+
+- **门槛边界与 SDK 迁移后复核**：使用随包 Windows 默认 `stellaris_mt.ini` 在 `6,302` 艘会战 2 速下连续复测 3 局，实显 FPS 中位数为 `38.25`，显示间隔 P95 中位数为 `41.73 ms`（20 天耗时 `62.19–64.77 秒`）。门槛检查中，**`900 -> 884` 艘**全程关闭（`0` 次 RV2 绘制）；**`901 -> 886` 艘**起始启用，减员降至 `900` 艘时在主线程安全点关闭并完成 `1/1` 次延后时间补齐（未决为 `0`），各初始船数分组的末档 SHA-256 逐字节相同，无新增归一化引擎错误日志。*范围说明：上表仅代表单台 Windows x64 验证机在 20 天窗口内的单机观测结果；实显 FPS 提升时仍可能存在少量长帧，`900` 为策略门槛值（不保证刚跨过 `901` 艘即可获得固定比例提速），`<= 900` 艘星系保持原版渲染路径及其波动。*
+
 ---
 
 ### 场景 C — 重度 Mod 100 年长跑与 Stellaris v3.14（`b9c5`）实测基准
@@ -152,11 +166,11 @@ Stellaris **v4.6.1（`25d2`）**，`-rng_seed=42`，`2200 -> 2300` 年，1080p �
 Stellaris/
 ├── stellaris.exe              <-- 游戏主程序（原文件不动）
 ├── version.dll                <-- 通用版多线程优化核心（自动识别 v4.6.2 与 v3.14）
-├── stellaris_mt.ini           <-- 插件配置文件（开箱即用，可用记事本打开微调）
-└── stellaris_mt.ini.example   <-- 默认配置备份模板
+├── stellaris_mt.ini           <-- 经实机验证的 v1.2.1 Windows 发布配置（开箱即用）
+└── stellaris_mt.ini.example   <-- 保守基线参考模板（新增可选 4.6.2 路径与 RV2 默认关闭）
 ```
 
-> *(注：如果你是从旧版或源码手动复制，没有 `stellaris_mt.ini`，只需把 `stellaris_mt.ini.example` 复制/重命名为 `stellaris_mt.ini` 即可；注意 Windows 资源管理器若开启了“隐藏已知文件类型的扩展名”，请确认最终文件名不是 `stellaris_mt.ini.txt` 或 `stellaris_mt.ini.example`。)*
+> *(注：`stellaris_mt_universal_win64.zip` 固定包含 7 个平铺文件，其中 `stellaris_mt.ini` 直接由 `mt/dist/stellaris_mt.ini.release` 生成开箱可用，`stellaris_mt.ini.example` 作为保守基线模板保留。若 Windows 资源管理器开启了“隐藏已知文件类型的扩展名”，请确认生效文件名是 `stellaris_mt.ini` 而非 `stellaris_mt.ini.txt` 或 `stellaris_mt.ini.example`。)*
 
 ### 第三步：（可选）按你的 CPU 用记事本微调 `stellaris_mt.ini`
 压缩包自带的 `stellaris_mt.ini` **开箱即用**，你也可以用记事本打开它，根据自己的 CPU 选择预设：
@@ -166,17 +180,24 @@ Stellaris/
 ### 第四步：正常启动游戏 & 确认插件已生效
 1. **直接正常开始游戏**：像平时一样通过 Steam 或 Paradox 启动器点击「开始游戏」即可——**不需要在启动器里添加或勾选任何 Mod，也不需要填写任何 Steam 启动项**（铁人模式与原版校验和 `9281` / `b9c5` 均不受影响，旧档/新档/Mod 档均直接生效）。
 2. **确认加速已生效**：游戏启动后，`stellaris.exe` 同级目录下会自动生成日志文件 **`stellaris_mt.log`**。用记事本打开它，看到如下内容即代表挂载成功：
-   - 第 1 行显示 `stellaris_mt v1.2.0 initialized (...)` 且 `TARGET:` 显示当前版本（`v4.6.2-9281` 或 `v3.14.1592653-b9c5`）
+   - 第 1 行显示 `stellaris_mt v1.2.1 initialized (...)` 且 `TARGET:` 显示当前版本（`v4.6.2-9281` 或 `v3.14.1592653-b9c5`）
    - `CONFIG: loaded ... keys from ...\stellaris_mt.ini`
    - 所有已启用模块均显示 `OPT MODULE ... enabled=1 installed=1 ... hooks_failed=0`
 
 > **常见问题**：如果启动游戏后**没有生成 `stellaris_mt.log`**，99% 是因为解压时多套了一层子文件夹，请确认 `version.dll` 和 `stellaris_mt.ini` 就躺在 `stellaris.exe` 旁边。
 >
-> **距离矩阵设置（Windows 两版和 macOS）**
+> **`v1.2.1` 开箱行为、`900` 艘舰船 Render Pipeline V2 门槛、覆盖与回滚说明**
 >
-> - `MTS_DISTMATRIX_STRICT = 0`（默认，建议仅用于单机）允许在无法证明原版 A* 与 Dijkstra 等价的星图上继续快算。4,971 星 Windows 样本中，距离相同，约 0.018% 的星系对跳数不同。其他星图的距离也可能不同，进而影响扩张、宣称费用或 AI 决策。这个比例只描述矩阵条目。
-> - `MTS_DISTMATRIX_STRICT = 1` 在无法证明一致性时回退原版。开启 `MTS_DISTMATRIX_VERIFY` 会在整个进程中强制严格模式。要始终使用原版距离矩阵，设 `MTS_OPT_DISTMATRIX = 0`。
-> - 编辑插件旁的 `stellaris_mt.ini` 后重启。环境变量优先。联机时请使用严格模式或关闭该模块，尤其是与原版玩家混用时。
+> - **Windows v4.6.2（`9281`）当前星系 `900` 艘舰船门槛**：Windows 随包 `stellaris_mt.ini` 默认在单机 v4.6.2（`9281`）下开启 Render Pipeline V2（`[render_v2]`），并在主线程安全边界通过 SDK 校验**当前查看恒星系**内的舰队成员数相加（不计其他星系舰船、死亡动画或 GPU 节点数）。**`<= 900` 艘**（或处于银河全图视角）时保持**关闭**（`active=0`），全程走**原版绘制路径**（`0` 次 GPU 舰船接管提交、`0` 次提前插值帧、`0` 次舰船并行渲染）；**`>= 901` 艘**时进入**允许启用**区间（`active=1`），减员回落至 `<= 900` 艘时清空旧绘制队列、将已延后时间交还原版更新并切回原路径。请查看 `stellaris_mt.log` 中 `RV2 FLEET sys=... ships=... cutoff=900 active=0|1` 确认实时状态（启动时 `OPT MODULE` 仅代表挂钩安装）。
+> - **完整保留原版特效与串行战斗顺序**：默认设置 `MTS_RV2_GPUFX = 0` 与 `MTS_OPT_TRAIL_FRUSTUM_CULL = 0`（配合 `MTS_RV2_NATIVE_HITS = 1`、`MTS_RV2_PARTICLE_STEP_MS = 160`、`MTS_RV2_PARTICLE_REUSE = 1`），保留原版武器光束、护盾受击、粒子材质、光照与全部尾迹；`MTS_OPT_MICRO_SHIPSERIAL = 0` 保留原版 4.6.2 舰船串行战斗顺序。
+> - **v3.14 旧版兼容与 v4.2 不支持说明**：在 **Stellaris v3.14.1592653（`b9c5`）** 上，`version.dll` 仅启用 10 个旧版兼容模块，所有仅限 v4.6.2 的渲染、网格、粒子与动态标记子选项自动忽略（`0` 个 v4.6.2 渲染/镜头钩子被加载）。**Stellaris v4.2** 及其他未验证补丁**均不支持**，自动 `0` Hook 安全直通。Apple Silicon 版本使用独立的 OpenGL 渲染路径。`v1.2.1` 修复了 AI 互斥锁过早析构可能导致游戏退出时崩溃的问题。
+> - **门槛覆盖与回滚方法**：可通过 **`MTS_RV2_SHIP_THRESHOLD`** 覆盖舰船门槛（默认 `900`；`0` 仅取消船数限制，任何 `MTS_*` 环境变量优先于 `stellaris_mt.ini`）。若需单独关闭 Render Pipeline V2，将 **`MTS_RV2_ENABLE = 0`** 并重启*（若配置注释提及 `stellaris_mt_off.ini`，请使用压缩包自带的 `stellaris_mt.ini.example` 或设 `MTS_RV2_ENABLE = 0`）*；若需回退全部 `v1.2.1` 新增可选路径，用 **`stellaris_mt.ini.example`** 覆盖 **`stellaris_mt.ini`**（如需严格 A* 回退请同时设 `MTS_DISTMATRIX_STRICT = 1`）并重启。
+>
+> **距离矩阵设置与多人联机注意事项（Windows 两版和 macOS）**
+>
+> - **`MTS_DISTMATRIX_STRICT = 1`（Windows 随包 `stellaris_mt.ini` 默认值）**在无法证明一致性时回退原版求解器。开启 `MTS_DISTMATRIX_VERIFY` 会在整个进程强制严格模式；设 `MTS_OPT_DISTMATRIX = 0` 则始终使用原版距离矩阵。
+> - **`MTS_DISTMATRIX_STRICT = 0`（缺少该键时的 DLL 默认值，以及 `stellaris_mt.ini.example` 和 macOS `stellaris_mt.ini` 的默认值；仅建议单机）**允许在无法证明原版 A* 与 Dijkstra 等价的星图上继续快算。4,971 星 Windows 样本中距离相同、约 0.018% 的星系对跳数不同；其他星图距离也可能不同，进而影响扩张、宣称费用或 AI 决策。
+> - **联机提示**：编辑插件旁的 `stellaris_mt.ini` 后需重启（环境变量优先）。插件不会自动识别联机房间，校验和相同不保证同步，RV2 仅限单机，且 `v1.2.1` 仅完成了单机实测——联机前（尤其是与原版玩家混用时）请确保所有插件玩家设置 `MTS_DISTMATRIX_STRICT = 1` 或 `MTS_OPT_DISTMATRIX = 0`。
 >
 > **16 GB 内存 + 重度 Mod（`40+ Mod / 4+ GB 贴图包 + 600+ 星`）与虚拟内存诊断（`MTS_MEM_DIAG`）**：现版 `opt_allocator` 默认采用 64 KiB 按需提交（`eager_commit=0`）+ 真实反提交（`MEM_DECOMMIT`）+ 退出线程孤儿段即时回收——其中“节省 `4–6 GB` 提交量”为**相对 `v1.1.x` 预提交 32 MiB 段策略及存档前中期提交量的实测节省**，并在系统总提交率超过 `85%` 时自动触发紧急回收与回收前/后精确差值日志。**重要物理边界说明**：在超重度 Mod 组合（如 **`40+ Mod / 4+ GB 贴图包 + 600+ 星`**）下，**即便纯原版无插件**也会在开局 10 分钟内达到 **`20–22 GB` 系统提交量（Commit Charge）**；因此 **16 GB 物理内存**机器**必须**：(1) 配置 **`>= 24–32 GB` Windows 系统页面文件**；(2) 在启动游戏前关闭 `WSL2`（执行 `wsl --shutdown` 释放 `vmmemWSL`）及浏览器等后台大内存进程；(3) 在 `stellaris_mt.ini` 中取消注释 **`[preset_low_memory_16gb]`（`MTS_LOW_MEM_MODE = 1`）**。排查提交占用时可开启 **`MTS_MEM_DIAG = 1`**，直接在 `stellaris_mt.log` 中输出精确 `mi_arenas`（`mi_is_in_heap_region` 位图归因）、`gpu_wc` 显卡驱动写合并缓冲拆分、Top-4 大块与 `large16m_by_dll`（`>= 16 MiB` `VirtualAlloc` 调用方 DLL 归因）。
 >
@@ -185,13 +206,13 @@ Stellaris/
 ### 卸载方法
 关闭游戏后，直接删除游戏根目录下的 `version.dll`、`stellaris_mt.ini`（以及 `stellaris_mt.log`、`stellaris_mt.ini.example`）即可**完全无痕还原**，本插件不会修改任何游戏本体文件或存档格式。
 
-*（全部细粒度模块开关与排障说明，详见 [mt/dist/README.md](mt/dist/README.md) 与 [mt/dist/stellaris_mt.ini.example](mt/dist/stellaris_mt.ini.example)。）*
+*（全部细粒度模块开关与排障说明，详见 [mt/dist/README.md](mt/dist/README.md)、[mt/dist/stellaris_mt.ini.release](mt/dist/stellaris_mt.ini.release) 与 [mt/dist/stellaris_mt.ini.example](mt/dist/stellaris_mt.ini.example)。）*
 
 ---
 
 ## 架构总览
 
-### Stellaris v4.6.2 "Corona Borealis"（`9281`）— 18 个顶层模块（含 27 个优化子模块 · 210 个经过签名验证的位点，Windows x64）
+### Stellaris v4.6.2 "Corona Borealis"（`9281`）— 27 个顶层模块（共 39 个模块编译单元 · 255 个经过签名验证的位点，Windows x64）
 
 | 优化阶段 | 包含模块 | 核心优化技术 |
 |---|---|---|
@@ -202,8 +223,9 @@ Stellaris/
 | **Stage 6 & 6.5 — 2D GUI 与交互流畅度** | `opt_s6_render` | `S6R1v4` 自适应父容器巨型列表镜像（8 线程并行可见性预扫描，命中率 99.6–99.99%，免疫 HUD 抖动）；零分配 `CullIcons`；`S6R3` 8 线程并行 17.6 万控件 `HandleInput` 预过滤（完整保留快进与日内悬停 Tooltip / 聚焦状态）；`S6R6` `O(N)` 切入星系图标压缩（`~80 ms -> ~15 µs`）+ 67% 屏外视口剔除；`S6R4` 缓存 `GetDoubleClickTime`；`S6R7` 平滑缩放/平移/进星系 `16 ms` 帧预算；`S6R5` 智能 30Hz 银河极速推演节流 + 零系统调用最小化渲染跳过。 |
 | **Stage 7 — 月结算、内政 AI 与人口修正** | `opt_s7_monthly`（+4 子模块）、`opt_s7_interior`、`opt_s7_popmod` | 单次调用内的物种去重、按数组顺序查找首个匹配的 `CPopGroup`、128 位思潮驻留、防御部队快速跳过 + 1024 位位集、两阶段 OCC 并行殖民地预计算、多源 CSR 边境距离表；O(N+E) 民用船可达性 BFS + 免 Tooltip 建筑预检；AVX2 256B `CModifier` 克隆与子节点快速释放。 |
 | **Stage 8 — 惰性人口修正树与日结算门控** | `opt_s8_daily`（+4 子模块） | 按需惰性构建 `CPopGroup` Tooltip `m_Children` 子节点与叶节点跳过；`CFleet::DailyUpdateSerial` / `CAutoFleetOrder` 快速门控；`CPopGroup::DailyUpdateSerial` & `PrePass2` 快速路径；`CCosmicStormManager` 与视野 Pass 6 加速。 |
-| **Stage 9 — 大规模舰队决战与 3D 海战渲染** | `opt_s9_combat`（`S9A`–`S9D`）、`opt_mesh_dyn_cb` | Phase-4 同阵营 `SCombatTargetCache` 原型去重（`93.75%` 命中）+ `98.78%` 射程记忆化 + `8T` 并行主目标评分；`<512 KB` L2 驻留 64B `ShipTargetHotEntry` 热表 + `99.96%` 武器画像缓存；`_mul128` 128 位定点伤害核 + 单遍 AVX2 8 路多 ID 修正扫描；可选的同 sub-tick `MidTickRender` 去重 + `O(N)` 尾迹与护盾受击特效紧缩（6,302 船决战 **银河视角提速 `4.51×` / 星系内 3D 视角提速 `2.24×`**）；纯 COM 虚表 32 MiB D3D11.1 `VS/PSSetConstantBuffers1` 网格 `b1`（`224B -> 256B`）动态常量缓冲环（`MTS_OPT_MESH_DYN_CB`，缺键默认 `0`）。 |
-| **Wave 1.5 — 动态标记栈短串快速路径** | `opt_e11_dynflag_shortstr` | `ResolveDynamicFlagId_RO` 栈内 `char[256]` 零堆分配动态标记格式化查询（前缀 $\le 245\text{B}$ + `uint32_t` 目标 ID + `CFlagDatabase::LookupRO`，零二次求值，缺键默认 `0`；`MTS_OPT_DYNFLAG_SHORTSTR`）。 |
+| **Stage 9 — 大规模舰队决战与 3D 海战渲染** | `opt_s9_combat`（`S9A`–`S9D`）、`opt_mesh_dyn_cb`、`opt_mesh_pipeline`、`opt_mesh_instance`、`opt_trail_vb`、`opt_particle_vb_stream`、`opt_particle_update` | Phase-4 同阵营 `SCombatTargetCache` 原型去重（`93.75%` 命中）+ `98.78%` 射程记忆化 + `8T` 并行主目标评分 + Dekker 工作池与单轮分数复用；`<512 KB` L2 驻留 64B `ShipTargetHotEntry` 热表 + `99.96%` 武器画像缓存；`_mul128` 128 位定点伤害核 + 单遍 AVX2 8 路多 ID 修正扫描；可选同 sub-tick `MidTickRender` 去重 + `O(N)` 尾迹与护盾受击特效紧缩；纯 COM 32 MiB D3D11.1 网格 `b1` 动态常量缓冲环、`inorder` 保序不透明网格管线与相邻兼容绘制实例化、舰船尾迹/粒子动态顶点流式提交及 Phase 1/2 精确 SSE 粒子深度排序与更新快路径。 |
+| **Wave 1.5 与类型化 SDK — 脚本与修正快路径** | `opt_e11_dynflag_shortstr`、`opt_j6_b38030_ro_mod_lookup` | `ResolveDynamicFlagId_RO` 栈内 `char[256]` 零堆分配动态标记格式化查询（含主线程键复用与已校验物种句柄快路径；`MTS_OPT_DYNFLAG_SHORTSTR`）、免拷贝派系诉求修正只读查询（`MTS_OPT_J6_B38030`），以及带编译期只读保护的 Win64 `mts::sdk` 类型化布局视图（Clang AST 对账覆盖 `61/61` 个生产编译单元与 `2,046` 处布局引用）。 |
+| **Render Pipeline V2 — 单机 3D 海战渲染重叠管线** | `rv2_scene_bridge`、`rv2_fx_bridge`、`rv2_pipeline_bridge` | 仅限 Windows x64 v4.6.2（`9281`）单机模式（`[render_v2]`），按当前查看星系经 SDK 校验的舰船数动态门控（**`<= 900` 艘关闭走原绘制路径；`>= 901` 艘允许启用**）：跨帝国 GPU 姿态/剔除/分桶场景实例化、三缓冲 `TR_RENDER` D3D11 `DeferredContext` 命令列表重叠录制、轻量日内姿态插值、独立舰船并行更新，以及原版武器/粒子/尾迹保留（`MTS_RV2_GPUFX = 0`）。 |
 
 ### Stellaris v3.14.1592653 "Circinus"（`b9c5`）— 10 个优化模块 · 103 个已验证位点（`mt/src/v314/`，Windows x64）
 
@@ -240,11 +262,11 @@ Stellaris/
 
 - **等价性范围**。插件不删人口、不禁用 AI、不改动存档格式或原版校验和。下列历史验证结果只覆盖当时测试的场景。默认宽松模式不保证距离矩阵与原版逐项相同。
 - **确定性并行归约**：多线程工作阶段仅读取不可变快照并写入线程私有或实体独立槽位，所有有状态副作用（随机数抽取、伤害结算、舰队排序、殖民地修正）均按规范实体 ID 顺序确定性提交，杜绝线程调度顺序改变游戏结果。
-- **联机验证范围**。以往 Windows x64 与 macOS arm64 的 `-deepsyncscan` 实测记录到零失步。该结果不覆盖默认宽松模式下的所有星图。
+- **联机验证范围**。以往 `v1.2.0` Windows x64 与 macOS arm64 的 `-deepsyncscan` 实测记录到零失步；`v1.2.1` 仅完成了单机实测。该结果不覆盖宽松模式（`MTS_DISTMATRIX_STRICT = 0`）下的所有星图。
 - **四层硬核验证体系**：
-  1. **静态反汇编与二进制契约审计**：`mt/verify_all.py` 与 `mt/verify_macos.py` 基于 Capstone 对全部 **210 个** v4.6.2 x64 验证位点（18 个顶层模块 / 27 个优化子模块）、**103 个** v3.14 x64 验证位点（10 个模块）和 **75 个** macOS ARM64 验证位点（6 个模块）做指令级审计——强制 **`0` 地址重叠**、静态 PE `.tls` `< 5 KB`、Windows 导入表严格限定于 `KERNEL32 / USER32 / ADVAPI32` 且完整转发 `17/17` 个 `version.dll` 导出符号。
-  2. **37 套 Windows + 6 套 macOS C++20 自动化单元测试**：通过 CTest 与隔离测试矩阵逐模块覆盖 Win64/ARM64 寄存器保护、`.rdata` 虚表悬垂触发器自愈、内存精确归因诊断、数值溢出边界与随机差分模糊测试。
-  3. **1.5 亿+ 次实机运行时影子对拍（`MTS_*_VERIFY=1`）**：在真实游戏进程内同时执行优化快路径与原版函数并逐位比对返回值——在 10 个大型 Mod 同开的 100 年实机演化中累计通过 **`149,704,259` 次检查**，v4.6.2 实机与 6,302 舰大会战通过 **`3,846,550 + 15,011+` 次检查**，v3.14 全部 9 模块通过 **`4,812,611` 次检查**，全程 **`0` 偏差**。
+  1. **静态反汇编、SDK 布局对账与二进制契约审计**：`mt/verify_all.py` 与 `mt/verify_macos.py` 基于 Capstone 对全部 **255 个** v4.6.2 x64 验证位点（27 个顶层模块 / 39 个模块编译单元）、**103 个** v3.14 x64 验证位点（10 个模块）和 **75 个** macOS ARM64 验证位点（6 个模块）做指令级审计，并结合 Clang AST 完成 `61/61` 个生产单元 `2,046` 处 SDK 布局对账——强制 **`0` 地址重叠**、静态 PE `.tls` `< 5 KB`、Windows 导入表严格限定于 `KERNEL32 / USER32 / ADVAPI32` 且完整转发 `17/17` 个 `version.dll` 导出符号。
+  2. **47 套 Windows + 6 套 macOS C++20 自动化单元测试**：通过 CTest 与隔离测试矩阵逐模块覆盖 Win64/ARM64 寄存器保护、`.rdata` 虚表悬垂触发器自愈、SDK 视图边界、D3D11 WARP 与 Render Pipeline V2 状态机、内存精确归因诊断、数值溢出边界与随机差分模糊测试。
+  3. **二十亿+ 次实机运行时影子对拍（`MTS_*_VERIFY=1`）**：在真实游戏进程内同时执行优化快路径与原版函数并逐位比对返回值——含 `v1.2.1` 单机 v4.6.2 实测中的目标评分 **`23.26 亿+` 次**、武器目标 **`5,855 万+` 次**、粒子快速追加 **`4,801 万+` 次**、粒子缓冲 **`645 万+` 次**、姿态 **`418 万+` 次**与并行舰船 **`292 万+` 次**检查，`v1.2.1` 下 v3.14 90 天兼容影子校验，历史 10 个大型 Mod 同开 100 年演化的 **`149,704,259` 次检查**，以及 v3.14 历史全模块 **`4,812,611` 次检查**，全程 **`0` 偏差**。
   4. **30 天固定种子 `debug_dumpgamestate` 逐字节 SHA-256 一致性**：两大适配引擎在 `-rng_seed=42` 下的 30 天短窗未压缩全量游戏状态转储均与原版**逐字节 100% 一致**（**v4.6.2**：`9,529,518 字节`，`0` 差异；**v4.6.1**：`9,660,596 字节`，`674,562 / 674,562` 行，`0` 差异；**v3.14.1592653**：`11,859,109 字节`，`random_count` 差值 `0`，SHA-256 完全相同）。*（注：跨多年的超长周期或不同帧率节奏下，群星原版基于真实挂钟时间的 AI 预算计时器在两次连续纯原版运行间本身也会产生自然分叉。）*
 
 ---
@@ -264,7 +286,7 @@ ctest --preset windows-release --output-on-failure --no-tests=error
 cmake --install build/cmake/windows-release --prefix build/cmake/windows-release/stage
 ```
 
-安装目录 `build\cmake\windows-release\stage\` 下即生成可直接放入游戏根目录的 `version.dll` 与 `stellaris_mt.ini`（同时生成 `build\cmake\windows-release\tools\rip_profiler.exe` 与 37 套 `tests\test_*.exe`）。
+安装目录 `build\cmake\windows-release\stage\` 下即生成可直接放入游戏根目录的 `version.dll` 与 `stellaris_mt.ini`（同时生成 `build\cmake\windows-release\tools\rip_profiler.exe` 与 47 套 `tests\test_*.exe`）。
 
 ### 方式二：传统一键脚本 `build.bat`
 
@@ -272,9 +294,9 @@ cmake --install build/cmake/windows-release --prefix build/cmake/windows-release
 build.bat
 ```
 
-生成 `build\version.dll` 与 `build\stellaris_mt.ini`、`mt\build\stellaris_mt.dll`、`mt\build\rip_profiler.exe` 以及 `mt\build\test_*.exe`（37 组 C++20 单元测试套件）。
+生成 `build\version.dll` 与 `build\stellaris_mt.ini`、`mt\build\stellaris_mt.dll`、`mt\build\rip_profiler.exe` 以及 `mt\build\test_*.exe`（47 组 C++20 单元测试套件）。
 
-运行全部 37 套带超时保护的 Windows 单元测试矩阵与双版本静态二进制审计：
+运行全部 47 套带超时保护的 Windows 单元测试矩阵与双版本静态二进制审计：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .github\Scripts\run_windows_test_matrix.ps1 -VerifyRootBuildOutput
@@ -308,7 +330,7 @@ powershell -ExecutionPolicy Bypass -File .github\Scripts\verify_static.ps1
 每个正式候选发布包在上线前均经过自动化供应链安全门禁校验（`.github/workflows/ci.yml` 与 `.github/workflows/release.yml`）：
 
 1. **第三方源码哈希锁定**：`security/dependencies.lock.json` 对静态编译进 `version.dll` 的 `microsoft/mimalloc`（`v2.2.7`，上游提交 `6a53d72d46a1`）全部 63 个跟踪文件锁定 LF 归一化 SHA-256 与 Git Blob OID，任何未授权字节改动在构建前即被拦截。
-2. **双引擎恶意软件扫描**：对候选 `.zip` 压缩包与经路径安全提取的二进制/脚本同时执行 **Microsoft Defender**（`scan_defender.ps1`，核查病毒库时效、时间窗威胁记录与扫描前后 SHA-256 一致性）与 **ClamAV**（`verify_security_scans.py`）扫描。
+2. **双引擎恶意软件扫描**：对候选 `.zip` 压缩包与经路径安全提取的二进制/脚本同时执行 **Microsoft Defender**（`scan_defender.ps1`，调用 `MpCmdRun.exe -Scan -ScanType 3 -File <Target> -DisableRemediation` 并强制核验候选 ZIP、独立 `version.dll` 与解包 `version.dll` 的逐文件无威胁确认输出、病毒库时效、时间窗威胁记录及扫描前后 SHA-256 一致性）与 **ClamAV**（`verify_security_scans.py`）扫描。
 3. **分平台 CycloneDX 1.5 SBOM 与已知漏洞门禁**：每次发布均独立附带 `sbom-win64.cdx.json`、`sbom-macos-arm64.cdx.json`（显式包含静态链接的 `mimalloc` PURL/CPE 与根二进制哈希）及脱敏安全报告 `security-report-win64.json`、`security-report-macos-arm64.json`，经 **Grype** + **`pip-audit`** 阻断高危漏洞并由 `security-rescan.yml` 每周用新漏洞库复扫。
 4. **单文件与压缩包双重构建来源证明（Attestation）**：Release 同时为 `.zip` 压缩包**以及解压后的独立 `version.dll` 与 `libstellaris_mt.dylib`** 签发 GitHub 构建来源证明，你可随时在游戏目录下通过 [GitHub CLI](https://cli.github.com/) 一键核验文件是否由官方受保护流水线构建且未被篡改：
 
@@ -323,6 +345,6 @@ gh attestation verify libstellaris_mt.dylib --repo tom63001/TrueMultiThreadingSt
 
 ---
 
-## 开源协议与第三方声明
+## 开源协议、致谢与第三方声明
 
-本项目基于 [MIT License](LICENSE) 开源发布。第三方组件声明（Microsoft `mimalloc`，MIT 协议）详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+本项目基于 [MIT License](LICENSE) 开源发布。第三方组件声明（Microsoft `mimalloc`，MIT 协议）详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。感谢 [`@La2o`](https://github.com/La2o) 贡献的 SDK 迁移校验器、脚本回放流包络、命名空间宏检测及 `HIST-001` 平民岗位匹配修复（`#33`–`#36`）。

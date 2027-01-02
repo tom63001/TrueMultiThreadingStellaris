@@ -994,7 +994,7 @@ struct alignas(kAppleCacheLine) MacSchedulerState {
     ThrowBadFnCallFn         fn_throw_bad_fn         = nullptr;
 };
 
-MacSchedulerState g_sched{};
+MTS_MAC_PROCESS_STATE MacSchedulerState g_sched{};
 
 inline SchedThreadState* get_sched_tls_fast() noexcept {
     if (!g_sched.tls_key_ok || !g_sched.threads) {

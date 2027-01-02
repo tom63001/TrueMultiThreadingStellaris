@@ -54,7 +54,7 @@ MTS_SMT_THREADS    = 0     # 0 = auto-detect sweet spot per CPU topology (set 4.
 [simulation_stage3b]
 MTS_OPT_AI         = 1     # UpdateAI: L2 sparse CSR + Bidir/Resumable Dijkstra (no 512 cap), LPT + tpt=1 freeze shield, TLS fix
 MTS_OPT_DAILY      = 1     # DailyUpdate: sector BFS, parallel ship recalc, AVX2 mod scan, access cache
-MTS_OPT_MICRO      = 1     # MicroUpdate: parallel ShipMicroSerial, sin LUT, zero-copy ship batches, aura/map
+MTS_OPT_MICRO      = 1     # MicroUpdate: sin LUT, zero-copy ship batches, aura/map. Use the original ship serial pass.
 
 [simulation_stage4]
 MTS_OPT_S4_DAILY   = 1     # Stage 4 Daily: parallel any_relation, empty-bucket skip, sensor/vis, sector cache, AVX2 ship regen
@@ -194,6 +194,14 @@ MTS_MT_LOG         = stellaris_mt.log
 # MTS_BELOWNORMAL_LOWEST    = 0   # 1 = demote BelowNormal workers to THREAD_PRIORITY_LOWEST (-2) on single-CCD
 
 # Individual sub-feature troubleshooting toggles (all default to 1 when parent MTS_OPT_*=1, unless noted):
+# 4.6.2 only. Use original inline jobs for one country's shared economic AI random stream.
+# Also order daily country power updates to avoid stale federation victory scores.
+# MTS_AI_ORDERED_ECONOMY     = 1
+# Use the engine's original country list order at ticks_per_turn=1. For parity
+# runs enable both options with MTS_DISTMATRIX_STRICT = 1.
+# MTS_AI_ORDERED_DISPATCH    = 1
+# Carry the source fleet cloak into the fallback path search (9281).
+# MTS_AI_FLEET_CLOAK_CONTEXT = 1
 # MTS_OPT_AI_BYPASSDIST      = 1
 # MTS_OPT_AI_LPT             = 1
 # MTS_OPT_AI_OPINIONTLS      = 1
@@ -203,7 +211,7 @@ MTS_MT_LOG         = stellaris_mt.log
 # MTS_OPT_DAILY_MODMTX       = 1   # v3.14 CModifierNode mutex fast-path
 # MTS_OPT_DAILY_ACCESS       = 1
 # MTS_OPT_DAILY_FOCUS        = 1
-# MTS_OPT_MICRO_SHIPSERIAL   = 1
+# MTS_OPT_MICRO_SHIPSERIAL   = 0   # 4.6.2. Keep off. The split pass can change combat outcomes.
 # MTS_OPT_MICRO_MOVE         = 1
 # MTS_OPT_MICRO_FORMSNAP     = 1
 # MTS_OPT_MICRO_SERIALPOST   = 1
@@ -272,11 +280,69 @@ MTS_MT_LOG         = stellaris_mt.log
 # MTS_OPT_S8C_PREPASS2         = 1
 # MTS_OPT_S8D_STORM_VIS        = 1
 # MTS_OPT_S9A_PHASE4           = 1
+# MTS_OPT_S9A_P4_CRITICAL      = 0  # Default 0. Lock-free Dekker S9A worker pool + exact div memo + Phase-2 upper-bound RNG pruning (v4.6.2 only).
+# MTS_OPT_S9A_P4_SCORE_CACHE  = 0  # Reuse pre-jitter scores only inside the same fleet pass. Requires P4_CRITICAL.
+# MTS_OPT_S9A_P4_CRITICAL_VERIFY = 0 # Default 0. Shadow-verify S9A5a target & RNG counter against vanilla.
 # MTS_OPT_S9B_WEAPON_TARGET    = 1
 # MTS_OPT_S9C_SHIP_DMGMATH     = 1
 # MTS_OPT_S9D_SYS3D_RENDER     = 1
 # MTS_OPT_S9D_SUBTICK_DEDUP    = 0  # Set to 1 to suppress repeat 3D renders within a sub-tick. May increase stutter during monthly updates.
+# MTS_OPT_DYNFLAG_KEY_REUSE = 0  # Windows 4.6.2, reuse formatted keys and read live values. Requires DYNFLAG_SHORTSTR.
+# MTS_OPT_DYNFLAG_SAVED_SPECIES = 0  # Verify terminal species bindings without copying a scope. Requires KEY_REUSE.
 # MTS_OPT_DYNFLAG_SHORTSTR_VERIFY = 0 # Single-evaluation post-resolve format + LookupRO parity check (0 double eval)
+# Optional Windows v4.6.2 optimizations. New modules are disabled unless requested.
+# Sub-options take their documented defaults only when the parent module is enabled.
+# MTS_OPT_TRAIL_VB = 0  # Stream ship trails through one dynamic vertex buffer, retaining draw order.
+# MTS_OPT_PARTICLE_VB_STREAM = 0  # Batch particle vertex uploads on the verified D3D11 backend.
+# MTS_OPT_TRAIL_SEG_SUBMIT = 0  # Combine adjacent trails with matching draw state. Requires TRAIL_VB.
+# MTS_OPT_PARTICLE_SEG_SUBMIT = 0  # Submit ordered particle batches. Requires PARTICLE_VB_STREAM.
+# MTS_OPT_PARTICLE_FAST_PREP = 0  # Prepare constants and textures once per particle segment.
+# MTS_OPT_PARTICLE_FAST_APPEND = 0  # Append particle instances using the verified v4.6.2 layout.
+# MTS_OPT_PARTICLE_UPDATE = 0     # Tune Phase 1/2 particle chunks and accelerate exact depth sort (v4.6.2 only).
+# MTS_OPT_PARTICLE_P1_CHUNK = 64  # Phase 1 chunk ceiling (0 disables override; default 64).
+# MTS_OPT_PARTICLE_P2_CHUNK = 64  # Phase 2 chunk batch target (0 disables override; default 64).
+# MTS_OPT_PARTICLE_FAST_SORT = 1  # Replace SortParticlesByCameraDepth with exact SSE/GPR implementation.
+# MTS_OPT_PARTICLE_UPDATE_VERIFY = 0 # Shadow-verify particle sort bytes & dispatch invariants (slow diagnostic).
+# MTS_OPT_PARTICLE_UPDATE_V2 = 0     # Phase 2 particle update fast paths (v4.6.2 only, independent default-off).
+# MTS_OPT_PARTICLE_FAST_APPLY_FORCES = 1 # Zero-force ApplyForces inline path (61% of 4.6.2 subsystems).
+# MTS_OPT_PARTICLE_SORT_KEYCACHE = 1 # 4-wide exact SSE mode-1 dot key cache (100% of live sorted emitters).
+# MTS_OPT_PARTICLE_UPDATE_V2_VERIFY = 0 # Shadow-verify ApplyForces and Sort (slow diagnostic).
+# Diagnostic GPU readbacks can be very slow. Leave both off in ordinary play.
+# MTS_OPT_PARTICLE_FAST_APPEND_VERIFY = 0  # Validate appended instances and transforms.
+# MTS_OPT_PARTICLE_SEG_VERIFY = 0  # Check GPU buffers during particle submission.
+# MTS_OPT_TRAIL_SEG_VERIFY = 0  # Check GPU buffers during trail submission.
+# MTS_OPT_TRAIL_VB_VERIFY = 0
+# MTS_OPT_PARTICLE_VB_VERIFY = 0
+# MTS_OPT_J6_B38030 = 0  # Windows v4.6.2 only. Read faction demand modifiers without cloning.
+# MTS_OPT_J6_B38030_VERIFY = 0  # Compare the multiplier and fixed-point result with the engine.
 # MTS_MESH_DYN_CB_RING_MB         = 32 # v4.6.2 Mesh b1 dynamic CB ring capacity in MiB (1..128)
 # MTS_MESH_DYN_CB_MAX_DISCARDS    = 8  # Max segmented ring DISCARDs per frame before emergency DEFAULT CB fallback
 # MTS_MESH_DYN_CB_VERIFY          = 0  # Pre-draw VS/PSGetConstantBuffers1 + CPU shadow + GPU STAGING readback verifier
+# MTS_OPT_MESH_PIPELINE           = 0  # Use the ordered v4.6.2 opaque mesh path. Requires MTS_OPT_MESH_DYN_CB.
+# MTS_OPT_MESH_PIPELINE_MODE      = inorder  # Preserve the original draw order, including depth ties.
+# MTS_OPT_MESH_PIPELINE_ALLOW_Z_EQUAL_REORDER = 0  # Leave off. Reordering equal-depth surfaces can change the image.
+# MTS_OPT_MESH_PIPELINE_VERIFY    = 0  # Pre-draw CB1 + CPU shadow + GPU STAGING readback + conservation verifier
+# MTS_OPT_MESH_INSTANCE           = 0  # Instance consecutive compatible draws using in-memory shader variants. Requires MESH_PIPELINE.
+# MTS_OPT_MESH_INSTANCE_VERIFY    = 0  # Check vertex and pixel shader bindings and sample matrix uploads by GPU readback.
+# MTS_MESH_INSTANCE_RING_MB       = 16 # v4.6.2 instance matrix ring buffer capacity in MiB (1..64)
+# MTS_OPT_MESH_INSTANCE_MAX_BATCH = 1024 # Max instances per DrawIndexedInstanced call (2..1024)
+# Render Pipeline V2 (Windows x64 Stellaris v4.6.2 9281 single-player only; ALL default 0 / OFF):
+# MTS_RV2_ENABLE                  = 0  # Master Render Pipeline V2 switch (0 = off / 0 hooks)
+# MTS_RV2_GPUSCENE                = 0  # Cross-empire GPU pose/hierarchy/cull/bucket instancing (CUTSCENE)
+# MTS_RV2_GPUFX                   = 0  # >=1.5M VRAM-resident GPU particle compute pool (CUTFX)
+# MTS_RV2_PIPELINE                = 0  # Triple-buffered TR_RENDER worker + Sim||Render overlap (CUTOVERLAP)
+# MTS_RV2_MIDTICK_LIGHT           = 0  # Lightweight MidTickRender pose interpolation (requires MTS_RV2_PIPELINE=1)
+# MTS_RV2_DEFERRED_CTX            = 0  # D3D11 DeferredContext ID3D11CommandList recording (requires MTS_RV2_PIPELINE=1)
+# MTS_RV2_SHIP_PAR                = 0  # V2.2 deterministic multi-core Phase 4 ship update & 16-emitter stamping
+# MTS_RV2_SHIP_PAR_THREADS        = 0  # 0 = auto topology (up to 16 threads); 1..64 = manual override
+# MTS_RV2_SHIP_PAR_VERIFY         = 0  # 0 = off; N >= 1 = in-process 6-domain lockstep byte-exact verifier
+# MTS_RV2_DAMAGE_VERIFY           = 0  # SP only. Recompute the full score for each damage cache hit.
+# MTS_RV2_PARTICLE_REUSE_VERIFY   = 0  # Compare gathered P40 vertices and retained native draws.
+# MTS_RV2_VERIFY                  = 0  # Diagnostic shadow/MSAA parity verification
+# MTS_RV2_STAGE_TIMING            = 0  # QPC stage & Sim||Render overlap telemetry
+# MTS_RV2_MAX_SCENE_NODES         = 65536
+# MTS_RV2_MAX_SCENE_BUCKETS       = 2048
+# MTS_RV2_MAX_PARTICLES           = 1572864
+# MTS_RV2_MAX_SPAWN_EVENTS        = 65536
+# MTS_RV2_MAX_EMITTERS            = 16384
+# MTS_RV2_WORKER_AFFINITY         = 0

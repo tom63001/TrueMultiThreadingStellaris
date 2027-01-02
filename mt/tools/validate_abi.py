@@ -711,7 +711,11 @@ def _consumer_module_exists(src_dir: Path, platform: str, target_id: str, mod_na
     elif (src_dir / target_id).is_dir():
         lane_dirs = [src_dir / target_id]
     else:
-        lane_dirs = [src_dir]
+        lane_dirs = [
+            src_dir,
+            src_dir / "render_v2" / "bridge",
+            src_dir / "render_v2" / "pipeline",
+        ]
 
     for d in lane_dirs:
         for ext in (".cpp", ".h", ".hpp"):
@@ -954,6 +958,8 @@ def _classify_source_lane_and_module(
         return "macos_arm64_v462_9281", mod_stem
     if top_sub in known_target_ids:
         return top_sub, mod_stem
+    if top_sub == "render_v2" and len(parts) >= 3 and parts[1] in ("bridge", "pipeline"):
+        return "win64_v462_9281", mod_stem
     return f"subdir:{top_sub}", mod_stem
 
 

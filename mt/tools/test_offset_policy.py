@@ -41,8 +41,19 @@ CHECKER_PATH = TOOLS_DIR / "check_offset_policy.py"
 SCANNER_PATH = TOOLS_DIR / "audit_raw_offsets.py"
 
 EXPECTED_SELF_ALLOW = 6550
-EXPECTED_SELF_ACTUAL = 6003
-EXPECTED_SELF_SURPLUS = 547
+# RC11-G and its SDK migration retired idler, target-score, manager and
+# fleet-order accesses. Keep these source reductions independent of the
+# historical 5A-1 policy-only retirement.
+EXPECTED_EB66428_ACTUAL = 6003
+EXPECTED_SOURCE_REDUCTIONS = {
+    ("mt/src/opt_s5_daily.cpp", "named_offset_defs"): 1,
+    ("mt/src/opt_s5_daily.cpp", "inline_memory_reads"): 1,
+    ("mt/src/opt_s5_daily.cpp", "inline_memory_writes"): 6,
+    ("mt/src/opt_s9b_weapon_target.cpp", "inline_memory_reads"): 2,
+    ("mt/src/opt_s9d_sys3d_render.cpp", "inline_memory_reads"): 19,
+}
+EXPECTED_SELF_ACTUAL = EXPECTED_EB66428_ACTUAL - sum(EXPECTED_SOURCE_REDUCTIONS.values())
+EXPECTED_SELF_SURPLUS = EXPECTED_SELF_ALLOW - EXPECTED_SELF_ACTUAL
 EXPECTED_ENFORCED_SCOPES = 211
 EXPECTED_DEFERRED_OFFSETS = 3
 
@@ -428,7 +439,7 @@ def run_all_tests(skip_history: bool = False) -> Dict[str, Any]:
             "deferred_typed_offsets": t1["deferred_typed_offsets_cand"],
         })
 
-        # ---- POSITIVE 2: Real 5A-1 exact reduction (eb66428 -> current cfb9e50) ----
+        # ---- POSITIVE 2: Real 5A-1 policy retirement and subsequent source reductions ----
         if not skip_history:
             eb_dir = root / "eb66428_base"
             if export_git_commit(ANCHOR_S_COMMIT, eb_dir):
@@ -438,9 +449,18 @@ def run_all_tests(skip_history: bool = False) -> Dict[str, Any]:
                 th = doc_h["totals"]
                 require(th["old_allow"]["total"] == EXPECTED_EB66428_ALLOW, f"Expected old_allow {EXPECTED_EB66428_ALLOW}, got {th['old_allow']['total']}")
                 require(th["new_allow"]["total"] == EXPECTED_SELF_ALLOW, f"Expected new_allow {EXPECTED_SELF_ALLOW}, got {th['new_allow']['total']}")
-                require(th["base_actual"]["total"] == EXPECTED_SELF_ACTUAL and th["cand_actual"]["total"] == EXPECTED_SELF_ACTUAL, "Actual total must be 6003")
-                require(th["old_surplus"] == EXPECTED_EB66428_SURPLUS and th["new_surplus"] == EXPECTED_SELF_SURPLUS, "Surplus must be 559 -> 547")
-                require(th["surplus_delta"] == -EXPECTED_RETIRED_TOTAL, f"Surplus delta must be -12, got {th['surplus_delta']}")
+                require(th["base_actual"]["total"] == EXPECTED_EB66428_ACTUAL, "Historical actual total changed")
+                require(th["cand_actual"]["total"] == EXPECTED_SELF_ACTUAL, "Candidate actual total changed")
+                changes = doc_h["actual_scan_delta"]
+                require(not changes["increased"], "No new raw access is permitted")
+                removed = Counter()
+                for change in changes["decreased"]:
+                    removed[(change["file"], change["category"])] += change["base_actual"] - change["cand_actual"]
+                require(dict(removed) == EXPECTED_SOURCE_REDUCTIONS, f"Source reductions changed: {removed}")
+                require(th["old_surplus"] == EXPECTED_EB66428_SURPLUS and th["new_surplus"] == EXPECTED_SELF_SURPLUS,
+                        f"Wrong surplus: {th['old_surplus']} -> {th['new_surplus']}")
+                require(th["surplus_delta"] == sum(removed.values()) - EXPECTED_RETIRED_TOTAL,
+                        f"Unexpected surplus delta: {th['surplus_delta']}")
                 rs = doc_h["policy_delta"]["reduction_summary"]
                 require(rs["migrated_surplus_retirement"] == EXPECTED_RETIRED_TOTAL, f"Expected 12 migrated_surplus_retirement, got {rs}")
                 per_file_ret = Counter(r["file"] for r in doc_h["policy_delta"]["reduced"])

@@ -306,6 +306,7 @@ struct S6RenderRuntime {
     int64_t cam_input_grace_qpc          = 0;
 
     // Original trampolines
+    S6Rv2PipelineHooks     rv2_hooks{};
     CollectRenderObjectsFn orig_collect_render  = nullptr;
     GuiObjDtorFn           orig_gui_dtor        = nullptr;
     GuiObjUnlinkFn         orig_gui_unlink      = nullptr;
@@ -1700,6 +1701,9 @@ void __fastcall detour_cull_icons(void* mgr) {
     auto* const* const icons = *reinterpret_cast<uint8_t* const* const*>(m + 0x40u);
     if (!icons) return;
 
+    if (g_s6.rv2_hooks.on_map_icons) {
+        g_s6.rv2_hooks.on_map_icons(g_s6.exe_base, icons, count);
+    }
     S6CullIconsMetrics met{};
     s6_cull_icons_core(icons, count, g_s6.cull_scratch, g_s6.cull_cb, &met);
     g_s6.cull_icons_scanned     += met.icons_scanned;
@@ -1972,6 +1976,11 @@ void __fastcall detour_gui_handle_input(void* gui, void* mouse, void* arg3, void
         // Preserve m_pTopHoveredElement (+0x180), m_HoveredElements.m_nSize (+0x19c), and
         // m_pFocusedElement (+0x1f8) on visible windows so active hover tooltips & edit boxes
         // never strobe/flicker on MidTickRender or fast-forward paced frames (Issue #3).
+        if (g_s6.rv2_hooks.on_gui_handle_input_guard != nullptr &&
+            g_s6.rv2_hooks.on_gui_handle_input_guard(gui, true, 0u)) {
+            ++g_s6.handle_input_mid_skip;
+            return;
+        }
         const bool has_hover_or_focus =
             (*reinterpret_cast<const uint64_t*>(g + 0x180u) != 0u) ||
             (*reinterpret_cast<const uint32_t*>(g + 0x19cu) != 0u) ||
@@ -2093,7 +2102,13 @@ void __fastcall detour_app_update_one_frame(void* app, uint8_t b_outer_loop) {
     if (in_midtick) {
         g_s6.in_midtick_frame = true;
     }
+    if (g_s6.rv2_hooks.on_update_frame_begin != nullptr) {
+        g_s6.rv2_hooks.on_update_frame_begin(app, b_outer_loop, in_midtick);
+    }
     g_s6.orig_update_frame(app, b_outer_loop);
+    if (g_s6.rv2_hooks.on_update_frame_end != nullptr) {
+        g_s6.rv2_hooks.on_update_frame_end(app, b_outer_loop, in_midtick);
+    }
     g_s6.in_midtick_frame = prev_mid;
     if (in_midtick && g_s6.fast_hz >= 0) {
         g_s6.pregate_cache_tsc = 0u;
@@ -2138,7 +2153,14 @@ void __fastcall detour_ingame_idler_render(void* idler, uint8_t b_allow_throttle
     // frames so neither S5A7's 1ms RDTSC gate nor S6's mid-tick pre-gate can abort the drain.
     const uint8_t eff_throttle =
         (dec.is_minimized || (g_s6.fast_hz == 0 && dec.should_pace_ff)) ? 0u : b_allow_throttle;
+    const bool is_mandatory_drain = (dec.is_minimized || (g_s6.fast_hz == 0 && dec.should_pace_ff));
+    if (g_s6.rv2_hooks.on_idler_render_begin != nullptr) {
+        g_s6.rv2_hooks.on_idler_render_begin(idler, dec.is_minimized, is_mandatory_drain);
+    }
     g_s6.orig_ingame_render(idler, eff_throttle);
+    if (g_s6.rv2_hooks.on_idler_render_end != nullptr) {
+        g_s6.rv2_hooks.on_idler_render_end(idler);
+    }
     g_s6.in_outer_render  = prev_outer;
     g_s6.pace_state.last_rendered_qpc = s6_qpc_now();
     if (g_s6.fast_hz >= 0) {
@@ -2150,7 +2172,14 @@ void __fastcall detour_ingame_idler_render(void* idler, uint8_t b_allow_throttle
 // S6R7: CInGameIdler::UpdateTickSpeed (0x00a44a00) — cumulative per-frame simulation budget
 uint8_t __fastcall detour_update_tick_speed(void* idler_p, float dt) {
     if (!g_s6.enable_smooth_interact || idler_p == nullptr) {
-        return g_s6.orig_update_tick_spd(idler_p, dt);
+        if (g_s6.rv2_hooks.on_sim_tick_begin != nullptr) {
+            g_s6.rv2_hooks.on_sim_tick_begin();
+        }
+        const uint8_t ran = g_s6.orig_update_tick_spd(idler_p, dt);
+        if (g_s6.rv2_hooks.on_sim_tick_end != nullptr) {
+            g_s6.rv2_hooks.on_sim_tick_end(ran);
+        }
+        return ran;
     }
 
     auto* const idler = static_cast<const uint8_t*>(idler_p);
@@ -2191,7 +2220,13 @@ uint8_t __fastcall detour_update_tick_speed(void* idler_p, float dt) {
         g_s6.smooth_ticks_in_window   = 0u;
     }
 
+    if (g_s6.rv2_hooks.on_sim_tick_begin != nullptr) {
+        g_s6.rv2_hooks.on_sim_tick_begin();
+    }
     const uint8_t ran = g_s6.orig_update_tick_spd(idler_p, dt);
+    if (g_s6.rv2_hooks.on_sim_tick_end != nullptr) {
+        g_s6.rv2_hooks.on_sim_tick_end(ran);
+    }
     if (ran != 0u) {
         const int64_t t_end   = s6_qpc_now();
         const int64_t tick_dt = (t_end > t_start) ? (t_end - t_start) : 0;
@@ -2329,6 +2364,14 @@ static void s6_restore_dblclick_iat_hook() {
 
 bool s6_pregate_cache_hit(uint64_t now_tsc, uint64_t cache_tsc, uint64_t ttl_tsc) noexcept {
     return (cache_tsc != 0u) && (ttl_tsc > 0u) && ((now_tsc - cache_tsc) < ttl_tsc);
+}
+
+void set_s6_rv2_pipeline_hooks(const S6Rv2PipelineHooks* hooks) noexcept {
+    if (hooks != nullptr) {
+        g_s6.rv2_hooks = *hooks;
+    } else {
+        g_s6.rv2_hooks = S6Rv2PipelineHooks{};
+    }
 }
 
 bool s6_should_allow_midtick_render() noexcept {

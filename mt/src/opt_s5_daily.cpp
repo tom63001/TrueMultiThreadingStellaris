@@ -3,6 +3,7 @@
 #endif
 
 #include "opt_s5_daily.h"
+#include "render_v2/schema/rv2_config.h"
 
 #include <immintrin.h>
 #include <intrin.h>
@@ -23,6 +24,7 @@
 #include "mts_sdk/fleet_view.h"
 #include "mts_sdk/galactic_object_view.h"
 #include "mts_sdk/ref_database_view.h"
+#include "mts_sdk/render_pacing_view.h"
 #include "mts_sdk/ship_view.h"
 #include "mts_sdk/win64_v462_9281/s5_daily.h"
 #include "win64_v462_9281/layouts.g.h"
@@ -37,7 +39,10 @@ namespace {
 constexpr uint32_t kFleetDailyUpdateSerial       = 0x00d7f150u; // S5A8 detour: CFleet::DailyUpdateSerial(CFleet*)
 constexpr uint32_t kTryMidTickRender             = 0x002e8540u; // TryMidTickRender(CGameState*, uint8_t force)
 constexpr uint32_t kInGameIdlerPtr               = 0x0335a3d8u; // CInGameIdler* (+0x5d0 uint8_t in_midtick)
-constexpr size_t   kIdlerInMidTickOff            = 0x5d0u;
+// CInGameIdler (+0xe8 application, +0x5d0 in_midtick), CApplication (+0x70 gfx_settings),
+// and CGraphicsSettings (+0x134/+0x138 refresh_rate_a/b) are defined in win64_v462_9281/layouts.g.h
+// and accessed via mts::sdk::InGameIdlerView / ApplicationView / GraphicsSettingsView.
+// (Line count preserved so reviewed Phase 3I s5_daily SDK interface call coordinates remain invariant.)
 constexpr size_t   kGameStatePerfActiveOff       = 0x95cu;
 
 constexpr uint8_t kSigDelayedEventsDaily[12]      = { 0x48,0x89,0x5c,0x24,0x18,0x55,0x56,0x57,0x41,0x54,0x41,0x55 };
@@ -958,6 +963,28 @@ void __fastcall detour_ship_daily_regen(void* ship) {
     g_s5.orig_ship_daily_regen(ship);
 }
 
+// Exact reproduction of 0x00a4498e..0x00a449e1 engine base period `double(1.0f / float(eff_hz))`
+inline double s5_read_engine_midtick_base_period_sec(const void* app) noexcept {
+    int32_t eff_hz = 30;
+    using IdlerL = ::mts::sdk::gen::win64_v462_9281::CInGameIdlerLayout;
+    using AppL   = ::mts::sdk::gen::win64_v462_9281::CApplicationLayout;
+    using CfgL   = ::mts::sdk::gen::win64_v462_9281::CGraphicsSettingsLayout;
+    if (app != nullptr) {
+        const void* const capp = ::mts::sdk::InGameIdlerView<IdlerL>::from_const_raw(app).application_ptr();
+        if (capp != nullptr) {
+            const void* const cfg = ::mts::sdk::ApplicationView<AppL>::from_const_raw(capp).gfx_settings_ptr();
+            if (cfg != nullptr) {
+                const auto cfg_v = ::mts::sdk::GraphicsSettingsView<CfgL>::from_const_raw(cfg);
+                const int32_t edx = cfg_v.refresh_rate_a();
+                const int32_t ecx = cfg_v.refresh_rate_b();
+                eff_hz = std::min(std::max(30, ecx), std::max(30, edx));
+            }
+        }
+    }
+    const float period_f = 1.0f / static_cast<float>(eff_hz);
+    return static_cast<double>(period_f);
+}
+
 // S5A7: ShouldRenderMidTickQpc (0x00a44970) — 64-bit double arg1 in XMM1 + outer-render bypass.
 // Verified disassembly:
 //   - 0x002e83ba, 0x002e8587, 0x00a3b18c pass 64-bit double 0.001 via `movsd xmm1, [0x027a31f8]`
@@ -965,7 +992,8 @@ void __fastcall detour_ship_daily_regen(void* ship) {
 //   - Called BOTH during mid-tick (`[app + 0x5d0] != 0`, set @ 0x002ee319 / cleared @ 0x002eedcd)
 //     AND by outer `CInGameIdler::Render(1)` (`0x00a3b194`, where `[app + 0x5d0] == 0`).
 uint8_t __fastcall detour_should_render_midtick_qpc(void* app, double arg1) {
-    const bool in_midtick = (app != nullptr) && (static_cast<const uint8_t*>(app)[kIdlerInMidTickOff] != 0u);
+    using IdlerL = ::mts::sdk::gen::win64_v462_9281::CInGameIdlerLayout;
+    const bool in_midtick = (app != nullptr) && (::mts::sdk::InGameIdlerView<IdlerL>::from_const_raw(app).in_midtick() != 0u);
     if (!in_midtick) {
         return g_s5.orig_should_render(app, arg1);
     }
@@ -981,10 +1009,29 @@ uint8_t __fastcall detour_should_render_midtick_qpc(void* app, double arg1) {
         return 0u;
     }
     ++st->qpc_render_calls;
+
+    // 0x00a449e4 computes threshold = (double(1.0f / float(eff_hz)) - arg1) and compares <= elapsed_sec.
+    // On low-refresh displays (e.g. 30 Hz = 33.3 ms > 20.5 ms), raise arg1 to achieve the target
+    // active-battle yield period; on high-refresh displays (60/144/240 Hz) whose base period is
+    // ALREADY <= target_period_s, NEVER lower arg1 (or emit negative arg1) — preserve max(arg1, lead_s)!
+    if (arg1 == 0.001 && GetCurrentThreadId() == g_s5.main_tid) {
+        const uint32_t lead = rv2::active_interpolation_lead_us.load(std::memory_order_relaxed);
+        const double lead_s = (lead != 0u) ? (static_cast<double>(lead) / 1000000.0) : 0.0;
+        double desired_arg1 = std::max(arg1, lead_s);
+        const uint32_t target_us = rv2::active_midtick_target_period_us.load(std::memory_order_relaxed);
+        if (target_us >= 16000u && target_us <= 33333u) {
+            const double base_period_s   = s5_read_engine_midtick_base_period_sec(app);
+            const double target_period_s = static_cast<double>(target_us) / 1000000.0;
+            if (base_period_s > target_period_s) {
+                desired_arg1 = std::max(desired_arg1, base_period_s - target_period_s);
+            }
+        }
+        arg1 = desired_arg1;
+    }
     return g_s5.orig_should_render(app, arg1);
 }
 
-// S5A8: CFleet::DailyUpdateSerial (0x00d7f150) — sub-16ms TryMidTickRender checkpoint every 64th fleet.
+// S5A8: CFleet::DailyUpdateSerial (0x00d7f150) — sub-16ms TryMidTickRender checkpoint every 16th fleet.
 // Verified disassembly of DailyUpdate (0x002fc6bd..0x002fc78d) & 0x00d7f150..0x00d7f465:
 //   - 0x00d7f150 prologue is `48 89 5c 24 08` (5B), zero byte overlap with S4D4a @ 0x00d7f180 (+0x30)
 //     or S5A3 @ 0x00d7f309 (+0x1b9).
@@ -997,11 +1044,11 @@ void __fastcall detour_fleet_daily_update_serial(void* fleet) {
     g_s5.orig_fleet_daily_serial(fleet);
 
     if (g_s5.main_tid != 0u && GetCurrentThreadId() == g_s5.main_tid && !g_s5.in_fleet_midtick_render) {
-        if ((++g_s5.fleet_serial_render_tick & 63u) == 0u) {
+        if ((++g_s5.fleet_serial_render_tick & 15u) == 0u) {
             const uint8_t* const app = g_s5.mock_idler_slot
                 ? *reinterpret_cast<const uint8_t* const*>(g_s5.mock_idler_slot)
                 : (g_s5.exe_base ? read_gptr(kInGameIdlerPtr) : nullptr);
-            if (app != nullptr && app[kIdlerInMidTickOff] != 0u) {
+            if (app != nullptr && ::mts::sdk::InGameIdlerView<::mts::sdk::gen::win64_v462_9281::CInGameIdlerLayout>::from_const_raw(app).in_midtick() != 0u) {
                 uint8_t* const gs = g_s5.mock_gamestate_slot
                     ? *reinterpret_cast<uint8_t* const*>(g_s5.mock_gamestate_slot)
                     : (g_s5.exe_base ? read_gptr(s5_daily_rva::kGameStatePtr) : nullptr);
@@ -3754,6 +3801,7 @@ bool run_s5_daily_pool_selftest(uint32_t num_threads, uint32_t num_batches, uint
 }
 
 bool run_s5_pacing_fixes_selftest() {
+    using TestIdlerView = ::mts::sdk::InGameIdlerView<::mts::sdk::gen::win64_v462_9281::CInGameIdlerLayout>;
     static double  s_seen_double      = 0.0;
     static uint32_t s_orig_qpc_calls  = 0;
     static bool    s_pregate_allow    = true;
@@ -3805,7 +3853,7 @@ bool run_s5_pacing_fixes_selftest() {
     s_pregate_allow  = true;
 
     // Mid-tick call #1 ([app + 0x5d0] == 1): passes through and arms last_render_tsc
-    fake_app[kIdlerInMidTickOff] = 1u;
+    TestIdlerView::from_raw(fake_app).set_in_midtick(1u);
     const double kExpectedDouble = 0.001;
     uint8_t r1 = detour_should_render_midtick_qpc(fake_app, kExpectedDouble);
     uint64_t expected_bits = 0, seen_bits = 0;
@@ -3819,7 +3867,7 @@ bool run_s5_pacing_fixes_selftest() {
 
     // Outer render call ([app + 0x5d0] == 0) immediately (<1ms) AND even with pregate=false:
     // MUST NEVER be suppressed by mid-tick RDTSC throttle or mid-tick pregate!
-    fake_app[kIdlerInMidTickOff] = 0u;
+    TestIdlerView::from_raw(fake_app).set_in_midtick(0u);
     s_pregate_allow = false;
     s_seen_double   = 0.0;
     uint8_t r3 = detour_should_render_midtick_qpc(fake_app, kExpectedDouble);
@@ -3827,14 +3875,81 @@ bool run_s5_pacing_fixes_selftest() {
     if (r3 != 1u || s_orig_qpc_calls != 2u || seen_bits != expected_bits) ok = false;
 
     // Mid-tick call #3 with last_render_tsc reset & pregate=false: blocked by pregate!
-    fake_app[kIdlerInMidTickOff] = 1u;
+    TestIdlerView::from_raw(fake_app).set_in_midtick(1u);
     g_s5.last_render_tsc = 0ULL;
     uint8_t r4 = detour_should_render_midtick_qpc(fake_app, kExpectedDouble);
     if (r4 != 0u || s_orig_qpc_calls != 2u) ok = false;
 
     mts_set_midtick_pregate(nullptr);
 
-    // 2. Test S5A8: CFleet::DailyUpdateSerial 64-fleet TryMidTickRender checkpoint
+    // 1b. Test T5 refresh-rate adaptive `active_midtick_target_period_us = 20500` across 30 / 60 / 240 Hz
+    {
+        const uint32_t saved_target_us = rv2::active_midtick_target_period_us.load(std::memory_order_relaxed);
+        const uint32_t saved_lead_us   = rv2::active_interpolation_lead_us.load(std::memory_order_relaxed);
+        alignas(16) uint8_t fake_capp[0x100] = {};
+        alignas(16) uint8_t fake_cfg[0x180]  = {};
+        using AppL   = ::mts::sdk::gen::win64_v462_9281::CApplicationLayout;
+        using CfgL   = ::mts::sdk::gen::win64_v462_9281::CGraphicsSettingsLayout;
+        TestIdlerView::from_raw(fake_app).set_application_ptr(fake_capp);
+        ::mts::sdk::ApplicationView<AppL>::from_raw(fake_capp).set_gfx_settings_ptr(fake_cfg);
+
+        g_s5.main_tid         = GetCurrentThreadId();
+        g_s5.qpc_throttle_tsc = 0ULL;
+        rv2::active_midtick_target_period_us.store(20500u, std::memory_order_relaxed);
+        rv2::active_interpolation_lead_us.store(3450u, std::memory_order_relaxed);
+
+        const double kLeadSec = 3450.0 / 1000000.0;
+        const int32_t test_hz_list[3] = { 30, 60, 240 };
+        for (int32_t hz : test_hz_list) {
+            ::mts::sdk::GraphicsSettingsView<CfgL>::from_raw(fake_cfg).set_refresh_rate_a(hz);
+            ::mts::sdk::GraphicsSettingsView<CfgL>::from_raw(fake_cfg).set_refresh_rate_b(hz);
+            TestIdlerView::from_raw(fake_app).set_in_midtick(1u);
+            g_s5.last_render_tsc         = 0ULL;
+            s_seen_double                = 0.0;
+
+            const uint8_t rh = detour_should_render_midtick_qpc(fake_app, 0.001);
+            const double eng_base_s  = static_cast<double>(1.0f / static_cast<float>(hz));
+            const double exp_arg1    = (hz == 30) ? (eng_base_s - 0.0205) : std::max(0.001, kLeadSec);
+            uint64_t exp_arg1_bits = 0, got_arg1_bits = 0;
+            std::memcpy(&exp_arg1_bits, &exp_arg1, sizeof(double));
+            std::memcpy(&got_arg1_bits, &s_seen_double, sizeof(double));
+            if (rh != 1u || got_arg1_bits != exp_arg1_bits || s_seen_double < 0.001) ok = false;
+            if (hz == 30) {
+                const double threshold_s = eng_base_s - s_seen_double;
+                if (threshold_s < 0.0205 - 1e-12 || threshold_s > 0.0205 + 1e-12) ok = false;
+            }
+
+            // Outer render (`in_midtick == 0`) MUST pass 0.001 untouched even when target_us == 20500!
+            TestIdlerView::from_raw(fake_app).set_in_midtick(0u);
+            s_seen_double = 0.0;
+            const uint8_t ro = detour_should_render_midtick_qpc(fake_app, 0.001);
+            std::memcpy(&got_arg1_bits, &s_seen_double, sizeof(double));
+            if (ro != 1u || got_arg1_bits != expected_bits) ok = false;
+        }
+
+        // High-refresh (240 Hz) with lead == 0u MUST keep exact 0.001 (NEVER negative!)
+        rv2::active_interpolation_lead_us.store(0u, std::memory_order_relaxed);
+        TestIdlerView::from_raw(fake_app).set_in_midtick(1u);
+        s_seen_double = 0.0;
+        const uint8_t r240_nolead = detour_should_render_midtick_qpc(fake_app, 0.001);
+        std::memcpy(&seen_bits, &s_seen_double, sizeof(double));
+        if (r240_nolead != 1u || seen_bits != expected_bits) ok = false;
+        rv2::active_interpolation_lead_us.store(3450u, std::memory_order_relaxed);
+
+        // Off-thread call (`main_tid != cur_tid`) MUST pass 0.001 untouched
+        TestIdlerView::from_raw(fake_app).set_in_midtick(1u);
+        g_s5.main_tid = GetCurrentThreadId() ^ 0xFFFFu;
+        s_seen_double = 0.0;
+        const uint8_t roff = detour_should_render_midtick_qpc(fake_app, 0.001);
+        std::memcpy(&seen_bits, &s_seen_double, sizeof(double));
+        if (roff != 1u || seen_bits != expected_bits) ok = false;
+
+        rv2::active_midtick_target_period_us.store(saved_target_us, std::memory_order_relaxed);
+        rv2::active_interpolation_lead_us.store(saved_lead_us, std::memory_order_relaxed);
+        TestIdlerView::from_raw(fake_app).set_application_ptr(nullptr);
+    }
+
+    // 2. Test S5A8: CFleet::DailyUpdateSerial 16-fleet TryMidTickRender checkpoint
     alignas(16) uint8_t fake_gs[0xa00] = {};
     uint8_t* p_app = fake_app;
     uint8_t* p_gs  = fake_gs;
@@ -3850,15 +3965,15 @@ bool run_s5_pacing_fixes_selftest() {
     s_midtick_renders = 0;
     s_last_gs         = nullptr;
     s_last_force      = 0xFFu;
-    fake_app[kIdlerInMidTickOff]      = 1u;
+    TestIdlerView::from_raw(fake_app).set_in_midtick(1u);
     fake_gs[kGameStatePerfActiveOff]  = 0u;
 
-    for (int i = 1; i <= 130; ++i) {
+    for (int i = 1; i <= 40; ++i) {
         detour_fleet_daily_update_serial(nullptr);
-        const uint32_t exp_renders = static_cast<uint32_t>(i / 64);
+        const uint32_t exp_renders = static_cast<uint32_t>(i / 16);
         if (s_midtick_renders != exp_renders) ok = false;
     }
-    if (s_orig_fleet_runs != 130u || s_midtick_renders != 2u || s_last_gs != fake_gs || s_last_force != 0u) {
+    if (s_orig_fleet_runs != 40u || s_midtick_renders != 2u || s_last_gs != fake_gs || s_last_force != 0u) {
         ok = false;
     }
 
@@ -3872,7 +3987,7 @@ bool run_s5_pacing_fixes_selftest() {
 
     // When !in_midtick ([app + 0x5d0] == 0): ZERO extra render checks!
     fake_gs[kGameStatePerfActiveOff] = 0u;
-    fake_app[kIdlerInMidTickOff]     = 0u;
+    TestIdlerView::from_raw(fake_app).set_in_midtick(0u);
     g_s5.fleet_serial_render_tick    = 0u;
     for (int i = 0; i < 128; ++i) {
         detour_fleet_daily_update_serial(nullptr);
@@ -3880,7 +3995,7 @@ bool run_s5_pacing_fixes_selftest() {
     if (s_midtick_renders != 2u) ok = false;
 
     // When thread ID != main_tid: ZERO extra render checks!
-    fake_app[kIdlerInMidTickOff]  = 1u;
+    TestIdlerView::from_raw(fake_app).set_in_midtick(1u);
     g_s5.main_tid                 = GetCurrentThreadId() ^ 0xFFFFu;
     g_s5.fleet_serial_render_tick = 0u;
     for (int i = 0; i < 128; ++i) {

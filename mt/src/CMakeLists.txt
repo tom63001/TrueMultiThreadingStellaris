@@ -98,6 +98,21 @@ if(WIN32)
     mts_add_win_obj(mts_obj_opt_s9_combat         "opt_s9_combat.cpp")
     mts_add_win_obj(mts_obj_opt_e11_dynflag_shortstr "opt_e11_dynflag_shortstr.cpp")
     mts_add_win_obj(mts_obj_opt_mesh_dyn_cb       "opt_mesh_dyn_cb.cpp")
+    mts_add_win_obj(mts_obj_opt_mesh_pipeline     "opt_mesh_pipeline.cpp")
+    mts_add_win_obj(mts_obj_opt_mesh_instance     "opt_mesh_instance.cpp")
+    mts_add_win_obj(mts_obj_opt_j6_b38030_ro_mod_lookup "opt_j6_b38030_ro_mod_lookup.cpp")
+    mts_add_win_obj(mts_obj_opt_trail_vb          "opt_trail_vb.cpp")
+    mts_add_win_obj(mts_obj_opt_particle_vb_stream "opt_particle_vb_stream.cpp")
+    mts_add_win_obj(mts_obj_opt_particle_update   "opt_particle_update.cpp")
+
+    # Render Pipeline V2 modules (7 translation units, v4.6.2 9281 single-player gated)
+    mts_add_win_obj(mts_obj_rv2_gpu_scene          "render_v2/gpu_scene/rv2_gpu_scene.cpp")
+    mts_add_win_obj(mts_obj_rv2_gpu_fx             "render_v2/gpu_fx/rv2_gpu_fx.cpp")
+    mts_add_win_obj(mts_obj_rv2_midtick_scheduler  "render_v2/pipeline/rv2_midtick_scheduler.cpp")
+    mts_add_win_obj(mts_obj_rv2_pipeline_ctrl      "render_v2/pipeline/rv2_pipeline_controller.cpp")
+    mts_add_win_obj(mts_obj_rv2_scene_bridge       "render_v2/bridge/rv2_scene_bridge.cpp")
+    mts_add_win_obj(mts_obj_rv2_fx_bridge          "render_v2/bridge/rv2_fx_bridge.cpp")
+    mts_add_win_obj(mts_obj_rv2_pipeline_bridge    "render_v2/bridge/rv2_pipeline_bridge.cpp")
 
     # Stellaris v3.14.1592653 "Circinus" (b9c5) modules (10 translation units)
     mts_add_win_obj(mts_obj_v314_dispatch       "v314/v314_dispatch.cpp"       LINK mts_mimalloc_headers DEFS MTS_ENABLE_V314_MODULES)
@@ -115,10 +130,11 @@ if(WIN32)
     set(_mts_dllmain_cpp "${CMAKE_CURRENT_SOURCE_DIR}/dllmain.cpp")
     list(APPEND _mts_registered_win_srcs "${_mts_dllmain_cpp}")
 
-    # Verify no .cpp file in mt/src or mt/src/v314 was omitted from CMake
+    # Verify no .cpp file in mt/src, mt/src/v314, or mt/src/render_v2 was omitted from CMake
     file(GLOB _mts_disk_win_srcs CONFIGURE_DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/*.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/v314/*.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/render_v2/*/*.cpp"
     )
     foreach(_disk_src IN LISTS _mts_disk_win_srcs)
         if(NOT "${_disk_src}" IN_LIST _mts_registered_win_srcs)
@@ -146,6 +162,13 @@ if(WIN32)
         MTS_ENABLE_OPT_S9_COMBAT
         MTS_ENABLE_OPT_E11_DYNFLAG_SHORTSTR
         MTS_ENABLE_OPT_MESH_DYN_CB
+        MTS_ENABLE_OPT_MESH_PIPELINE
+        MTS_ENABLE_OPT_MESH_INSTANCE
+        MTS_ENABLE_OPT_J6_B38030_RO_MOD_LOOKUP
+        MTS_ENABLE_OPT_TRAIL_VB
+        MTS_ENABLE_OPT_PARTICLE_VB_STREAM
+        MTS_ENABLE_OPT_PARTICLE_UPDATE
+        MTS_ENABLE_RENDER_V2
         MTS_ENABLE_V314_MODULES
     )
     target_link_libraries(stellaris_mt PRIVATE

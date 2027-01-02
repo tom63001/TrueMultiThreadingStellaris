@@ -1,6 +1,6 @@
 # Build System, Parallel Agent Isolation & Windows Batch Guidelines
 
-This repository compiles `stellaris_mt.dll` (`version.dll`), `rip_profiler.exe`, and 19 standalone C++20 unit test suites directly with MSVC `cl.exe`, `ml64.exe`, and `link.exe` (`mt/build.bat` and root `build.bat`). Follow these operational rules to avoid `.pdb`/`.obj` races, `CP936` batch corruption, and CI failures.
+This repository compiles `stellaris_mt.dll` (`version.dll`), `rip_profiler.exe`, and the standalone C++20 test suites in `mt/test/windows_test_suites.txt` directly with MSVC `cl.exe`, `ml64.exe`, and `link.exe` (`mt/build.bat` and root `build.bat`). Follow these operational rules to avoid `.pdb`/`.obj` races, `CP936` batch corruption, and CI failures.
 
 ---
 
@@ -36,7 +36,7 @@ This repository compiles `stellaris_mt.dll` (`version.dll`), `rip_profiler.exe`,
 - Because `mt\build\test_hook.exe` lives in `mt\build\`, **placing a `stellaris_mt.ini` file inside `mt\build\` causes `test_hook.exe` to fail!**
 - Notice the strict separation between the two build directories:
   - `mt\build\` (internal developer/CI output of `mt\build.bat`): contains `stellaris_mt.dll`, `version.dll`, `rip_profiler.exe`, and `test_*.exe`. `mt\build.bat` explicitly deletes `%BUILD%\stellaris_mt.ini`.
-  - `<repo>\build\` (end-user staging output of root `build.bat`): contains ready-to-copy `version.dll` + `stellaris_mt.ini` (copied from `mt\dist\stellaris_mt.ini.example`).
+  - `<repo>\build\` (end-user staging output of root `build.bat`): contains ready-to-copy `version.dll` + `stellaris_mt.ini` (copied from `mt\dist\stellaris_mt.ini.release`).
 
 ---
 

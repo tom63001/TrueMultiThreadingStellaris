@@ -16,6 +16,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <random>
+#include <functional>
 #include <string>
 #include <vector>
 #include <windows.h>
@@ -2338,6 +2339,555 @@ void run_test_sdk_ship_fleet_handle_views() {
     SetEnvironmentVariableW(L"MTS_S9_COMBAT_VERIFY", nullptr);
 }
 
+// ============================================================================
+// [Test 5] MTS_OPT_S9A_P4_CRITICAL: Dekker Wakeup, Exact Div Memo & RNG Prune
+// ============================================================================
+
+// Route the synthetic fleet body through the real owner/epoch boundary.
+void __fastcall score_test_fleet_body(void* ctx, const mts::s9::S9aCombatTargetCache*) {
+    (*static_cast<std::function<void()>*>(ctx))();
+}
+
+void run_test_s9a_p4_critical_opt_and_dekker() {
+    std::printf("\n[Test 5] MTS_OPT_S9A_P4_CRITICAL (Dekker Pool, Div Memo & Upper-Bound RNG Pruning)\n");
+
+    // 5a. Pure exact jitter_max and prune cutoff math + tightness across extreme values
+    {
+        bool ok = false;
+        check_cond(mts::s9::s9a_compute_jitter_max_exact(-1LL, &ok) == 0LL && !ok,
+                   "P4C: negative jitter weight cleanly rejected");
+        check_cond(mts::s9::s9a_compute_jitter_max_exact(10000000001LL, &ok) == 0LL && !ok,
+                   "P4C: huge (>100000.0) jitter weight cleanly rejected");
+        check_cond(mts::s9::s9a_compute_jitter_max_exact(0LL, &ok) == 100000LL && ok,
+                   "P4C: zero jitter weight yields jitter_max=1.00000");
+        check_cond(mts::s9::s9a_compute_jitter_max_exact(300000LL, &ok) == 399997LL && ok,
+                   "P4C: vanilla RANDOM_TARGETING_WEIGHT=3.0 yields jitter_max=3.99997");
+        check_cond(mts::s9::s9a_compute_jitter_max_exact(10000000000LL, &ok) == 10000000000LL && ok,
+                   "P4C: max safe jitter weight 100000.0 yields jitter_max=100000.0");
+
+        const int64_t jweights[] = { 0LL, 1LL, 10000LL, 300000LL, 1234567LL, 10000000000LL };
+        const int64_t bests[]    = { -100000LL, -1LL, 0LL, 1LL, 99999LL, 100000LL, 123456789LL, 9876543210123LL, INT64_MAX };
+        bool all_bounds_exact = true;
+        for (int64_t jw : jweights) {
+            bool jok = false;
+            const int64_t jmax = mts::s9::s9a_compute_jitter_max_exact(jw, &jok);
+            if (!jok || jmax < 100000LL) { all_bounds_exact = false; break; }
+            const int64_t safe_cap = static_cast<int64_t>(static_cast<uint64_t>(INT64_MAX) / static_cast<uint64_t>(jmax));
+            for (int64_t best : bests) {
+                const int64_t c = mts::s9::s9a_compute_prune_cutoff_exact(best, jmax);
+                if (best < 0) {
+                    if (c != -1LL) all_bounds_exact = false;
+                    continue;
+                }
+                if (c < 0 || c > safe_cap) { all_bounds_exact = false; break; }
+                // Soundness: c * jmax / 100000 <= best
+                if (mts::s9::s9a_fixed_mul_exact(c, jmax) > best) {
+                    all_bounds_exact = false;
+                    break;
+                }
+                // Tightness: if c < safe_cap, (c + 1) * jmax / 100000 > best
+                if (c < safe_cap && mts::s9::s9a_fixed_mul_exact(c + 1LL, jmax) <= best) {
+                    all_bounds_exact = false;
+                    break;
+                }
+            }
+        }
+        check_cond(all_bounds_exact,
+                   "P4C: compute_prune_cutoff_exact is sound & tightest across all jitter weights and INT64_MAX");
+    }
+
+    // 5b. Lock-free seq_cst Dekker S9aWorkerPool stress tests (hot keep-warm & forced park/wake storm)
+    {
+        auto expected_sum = [](uint32_t thr, uint32_t iters) -> uint64_t {
+            uint64_t sum = 0u;
+            for (uint32_t i = 0u; i < iters; ++i) {
+                for (uint32_t w = 0u; w < thr; ++w) {
+                    sum += (static_cast<uint64_t>(i) + 1u) * (static_cast<uint64_t>(w) + 1u) + thr;
+                }
+            }
+            return sum;
+        };
+
+        uint64_t sum_hot = 0u, fast_hot = 0u, wake_hot = 0u;
+        mts::s9::s9a_run_dekker_pool_stress_test(8u, 4000u, 8192u, &sum_hot, &fast_hot, &wake_hot);
+        check_cond(sum_hot == expected_sum(8u, 4000u) && fast_hot > 0u,
+                   "P4C: Dekker 8T keep-warm=8192 stress test (4000 iters) exact sum & dekker_fast > 0");
+
+        uint64_t sum_cold = 0u, fast_cold = 0u, wake_cold = 0u;
+        mts::s9::s9a_run_dekker_pool_stress_test(8u, 1500u, 0u, &sum_cold, &fast_cold, &wake_cold);
+        check_cond(sum_cold == expected_sum(8u, 1500u) && (fast_cold + wake_cold) == 1500u,
+                   "P4C: Dekker 8T keep-warm=0 park/wake storm (1500 iters) zero lost wakeups");
+    }
+
+    // 5c. Default-off contract: MTS_OPT_S9A_P4_CRITICAL unset -> disabled
+    {
+        SetEnvironmentVariableW(L"MTS_OPT_S9A_PHASE4", L"1");
+        SetEnvironmentVariableW(L"MTS_OPT_S9A_P4_SCORE_CACHE", L"1");
+        SetEnvironmentVariableW(L"MTS_OPT_S9A_P4_CRITICAL", nullptr);
+        SetEnvironmentVariableW(L"MTS_OPT_S9A_P4_CRITICAL_VERIFY", nullptr);
+        SetEnvironmentVariableW(L"MTS_S9_COMBAT_VERIFY", nullptr);
+        mts::MtContext ctx{};
+        ctx.exe_base = 0u;
+        mts::s9::init_s9a_phase4_fleet(ctx);
+        const auto st = mts::s9::get_s9a_phase4_fleet_stats();
+        check_cond(!st.p4_score_cache_enabled, "P4: score cache requires the critical path");
+        check_cond(!st.p4_critical_enabled && st.p4_critical_verify_limit == 0u,
+                   "P4C: MTS_OPT_S9A_P4_CRITICAL defaults to OFF when unset");
+        mts::s9::shutdown_s9a_phase4_fleet(false);
+    }
+
+    // 5d. Live detour end-to-end shadow verification with MTS_OPT_S9A_P4_CRITICAL=1
+    //     across 1,024-ship mixed fleet, sticky extreme multipliers, retarget_mode=1,
+    //     negative jitter fallback, uniform 0%-prune case, and sentinel -1 div-memo values.
+    init_mock_vtables();
+    const mts::s9::S9aPhase4VerifyEntry* vtable = nullptr;
+    const size_t vcount = mts::s9::get_s9a_phase4_fleet_verify_table(&vtable);
+    check_cond(vtable != nullptr && vcount == 6u, "P4C: verify table intact");
+
+    uint8_t* const fake_exe = static_cast<uint8_t*>(
+        VirtualAlloc(nullptr, 0x01000000u, MEM_RESERVE, PAGE_NOACCESS));
+    check_cond(fake_exe != nullptr, "P4C: reserved fake_exe");
+    if (!fake_exe) return;
+    mts::hook_engine_init(reinterpret_cast<uintptr_t>(fake_exe));
+
+    auto world = std::make_unique<MockCombatWorld>();
+    g_world = world.get();
+    world->p_game_state        = world->game_state;
+    world->p_null_ship         = &world->null_ship;
+    world->p_null_fleet        = &world->null_fleet;
+    world->p_null_country      = &world->null_country;
+    world->p_null_galobj       = &world->null_galobj;
+    world->p_null_target_iface = world->null_ship.raw + 0x20u;
+
+    const uint8_t undo0[] = { 0x5Du };
+    const uint8_t undo1[] = { 0x4Cu, 0x24u, 0x20u };
+    const uint8_t undo2[] = { 0x41u, 0x5Du, 0x41u, 0x5Cu, 0x5Fu, 0x5Eu, 0x5Du };
+    const uint8_t undo3[] = { 0x5Fu, 0x5Eu };
+    const uint8_t undo4[] = { 0x5Fu, 0x5Du };
+    const uint8_t undo5[] = { 0x5Fu, 0x5Bu };
+
+    write_prologue_stub(fake_exe, vtable[0].rva, vtable[0].expected_bytes, undo0, sizeof(undo0), reinterpret_cast<void*>(&ref_build_combat_target_cache));
+    write_prologue_stub(fake_exe, vtable[1].rva, vtable[1].expected_bytes, undo1, sizeof(undo1), reinterpret_cast<void*>(&ref_target_cache_parallel_for));
+    write_prologue_stub(fake_exe, vtable[2].rva, vtable[2].expected_bytes, undo2, sizeof(undo2), reinterpret_cast<void*>(&score_test_fleet_body));
+    write_prologue_stub(fake_exe, vtable[3].rva, vtable[3].expected_bytes, undo3, sizeof(undo3), reinterpret_cast<void*>(&ref_get_avg_combat_range));
+    write_prologue_stub(fake_exe, vtable[4].rva, vtable[4].expected_bytes, undo4, sizeof(undo4), reinterpret_cast<void*>(&ref_pick_ship_primary_target));
+    write_prologue_stub(fake_exe, vtable[5].rva, vtable[5].expected_bytes, undo5, sizeof(undo5), reinterpret_cast<void*>(&ref_score_primary_target));
+
+    world->fn_build_cache  = reinterpret_cast<decltype(world->fn_build_cache)>(fake_exe + vtable[0].rva);
+    world->fn_par_for      = reinterpret_cast<decltype(world->fn_par_for)>(fake_exe + vtable[1].rva);
+    world->fn_fleet_micro  = reinterpret_cast<decltype(world->fn_fleet_micro)>(fake_exe + vtable[2].rva);
+    world->fn_avg_range    = reinterpret_cast<decltype(world->fn_avg_range)>(fake_exe + vtable[3].rva);
+    world->fn_pick_target  = reinterpret_cast<decltype(world->fn_pick_target)>(fake_exe + vtable[4].rva);
+    world->fn_score_target = reinterpret_cast<decltype(world->fn_score_target)>(fake_exe + vtable[5].rva);
+
+    constexpr uint32_t kSysH    = 0x01000010u;
+    constexpr uint32_t kNumShip = 1024u;
+    world->galobj_pool.init(64u);
+    MockGalObj sys{};
+    sys.init(kSysH);
+    world->galobj_pool.set(0x10u, sys.raw);
+
+    world->country_pool.init(16u);
+    MockCountry c0{}, c1{};
+    c0.init(0x02000001u, 100u);
+    c1.init(0x02000002u, 120u);
+    world->country_pool.set(1u, c0.raw);
+    world->country_pool.set(2u, c1.raw);
+
+    MockShipSize sz[4]{};
+    sz[0].set_val(100000LL);
+    sz[1].set_val(200000LL);
+    sz[2].set_val(400000LL);
+    sz[3].set_val(800000LL);
+    MockShipDesign dsn_m0[4]{};
+    MockShipDesign dsn_m1{};
+    for (int i = 0; i < 4; ++i) dsn_m0[i].init(&sz[i], 0);
+    dsn_m1.init(&sz[0], 1);
+
+    const uintptr_t* p_sv = g_mock_ship_vtbl;
+    const uintptr_t* p_tv = g_mock_ship_tgt_vtbl;
+    const uintptr_t* p_cv = g_mock_ship_comp_vtbl;
+    const uintptr_t* p_fv = g_mock_fleet_coord_vtbl;
+
+    auto init_ship = [&](MockShip& s, uint32_t handle, const MockShipDesign* dsn, uint32_t fh, int64_t val628, int64_t hull, int64_t shield) {
+        std::memcpy(s.raw + 0x00u, &p_sv, sizeof(void*));
+        std::memcpy(s.raw + 0x18u, &handle, sizeof(uint32_t));
+        std::memcpy(s.raw + 0x20u, &p_tv, sizeof(void*));
+        int32_t t0 = 0, neg1 = -1, t3 = 3;
+        uint32_t u_neg1 = 0xFFFFFFFFu;
+        std::memcpy(s.raw + 0x28u, &t0, sizeof(int32_t));
+        std::memcpy(s.raw + 0x518u, &p_cv, sizeof(void*));
+        std::memcpy(s.raw + 0x1078u, &neg1, sizeof(int32_t));
+        std::memcpy(s.raw + 0xF00u, &t3, sizeof(int32_t));
+        std::memcpy(s.raw + 0xF04u, &u_neg1, sizeof(uint32_t));
+        int64_t v8a8 = 100000LL, max_h = 10000000LL;
+        std::memcpy(s.raw + 0x628u, &val628, sizeof(int64_t));
+        std::memcpy(s.raw + 0x8A8u, &v8a8, sizeof(int64_t));
+        std::memcpy(s.raw + 0xA58u, &fh, sizeof(uint32_t));
+        std::memcpy(s.raw + 0xFB8u, &max_h, sizeof(int64_t));
+        std::memcpy(s.raw + 0xB00u, &hull, sizeof(int64_t));
+        std::memcpy(s.raw + 0x5E8u, &shield, sizeof(int64_t));
+        s.design = dsn;
+        s.valid_20 = true;
+        s.alive = true;
+        s.exists = true;
+        s.weapon_range = 5000000LL;
+        s.coord.gal_obj_handle = kSysH;
+    };
+
+    init_ship(world->null_ship, 0xFFFFFFFFu, &dsn_m0[0], 0xFFFFFFFFu, 0LL, 0LL, 0LL);
+    world->null_ship.valid_20 = false;
+    world->null_ship.alive    = false;
+    world->null_ship.exists   = false;
+    int32_t null_t3 = 3;
+    std::memcpy(world->null_ship.raw + 0x28u, &null_t3, sizeof(int32_t));
+    std::memcpy(world->null_fleet.raw + 0x38u, &p_fv, sizeof(void*));
+    uint32_t u_ff = 0xFFFFFFFFu;
+    std::memcpy(world->null_fleet.raw + 0x30u, &u_ff, sizeof(uint32_t));
+    world->null_country.init(0xFFFFFFFFu, 0u);
+    world->null_galobj.init(0xFFFFFFFFu);
+
+    world->fleet_pool.init(16u);
+    world->ship_pool.init(2048u);
+
+    MockFleet fl_atk{}, fl_tgt{};
+    const uint32_t fh_atk = 0x04000001u, fh_tgt = 0x04000002u;
+    std::memcpy(fl_atk.raw + 0x30u, &fh_atk, sizeof(uint32_t));
+    std::memcpy(fl_atk.raw + 0x38u, &p_fv, sizeof(void*));
+    std::memcpy(fl_tgt.raw + 0x30u, &fh_tgt, sizeof(uint32_t));
+    std::memcpy(fl_tgt.raw + 0x38u, &p_fv, sizeof(void*));
+    world->fleet_pool.set(1u, fl_atk.raw);
+    world->fleet_pool.set(2u, fl_tgt.raw);
+
+    std::vector<MockShip> enemies(kNumShip);
+    std::vector<uint32_t> idx(kNumShip);
+    std::vector<mts::s9::S9aTargetInfo64> infos(kNumShip);
+    std::vector<mts::s9::S9aTargetAttr64> attrs(kNumShip);
+
+    std::mt19937 rng(0xC0B4759Au);
+    for (uint32_t i = 0u; i < kNumShip; ++i) {
+        const uint32_t cls = i & 3u;
+        const uint32_t h = 0x10000000u | (i + 16u);
+        const int64_t val628 = static_cast<int64_t>(cls + 1u) * 15000000LL;
+        const int64_t hull   = (i % 5u == 0u) ? 2000000LL : 9000000LL;
+        const int64_t shield = (i % 3u == 0u) ? 0LL : 4000000LL;
+        init_ship(enemies[i], h, &dsn_m0[cls], fh_tgt, val628, hull, shield);
+        world->ship_pool.set(h & 0x00FFFFFFu, enemies[i].raw);
+        fl_tgt.ship_handles.push_back(h);
+
+        idx[i] = i;
+        infos[i].p_ship_size    = sz[cls].raw;
+        infos[i].coord_vtable   = 0x2534610ULL;
+        infos[i].gal_obj_handle = kSysH;
+        infos[i].manhattan_dist = 10000LL + static_cast<int64_t>(rng() % 900000u);
+        infos[i].ship_handle    = h;
+        attrs[i].attr_mult_30   = 100000LL;
+    }
+    const uint32_t* pt_ships = fl_tgt.ship_handles.data();
+    const int32_t   ct_ships = static_cast<int32_t>(fl_tgt.ship_handles.size());
+    std::memcpy(fl_tgt.raw + 0x320u, &pt_ships, sizeof(void*));
+    std::memcpy(fl_tgt.raw + 0x32Cu, &ct_ships, sizeof(int32_t));
+
+    MockShip atk_m0{}, atk_m1{};
+    const uint32_t h_atk0 = 0x20000001u, h_atk1 = 0x20000002u;
+    init_ship(atk_m0, h_atk0, &dsn_m0[0], fh_atk, 10000000LL, 9000000LL, 5000000LL);
+    init_ship(atk_m1, h_atk1, &dsn_m1,    fh_atk, 10000000LL, 9000000LL, 5000000LL);
+    world->ship_pool.set(1u, atk_m0.raw);
+    world->ship_pool.set(2u, atk_m1.raw);
+
+    world->p_ship_pool_raw    = reinterpret_cast<const uint8_t*>(&world->ship_pool);
+    world->p_fleet_pool_raw   = reinterpret_cast<const uint8_t*>(&world->fleet_pool);
+    world->p_country_pool_raw = reinterpret_cast<const uint8_t*>(&world->country_pool);
+    world->p_galobj_pool_raw  = reinterpret_cast<const uint8_t*>(&world->galobj_pool);
+
+    uint32_t subtick = 1u;
+    int32_t date_ticks = 99100;
+    uint32_t day_cnt = 100u;
+    std::memcpy(world->game_state + 0x08u, &subtick, sizeof(uint32_t));
+    std::memcpy(world->game_state + 0xC0u, &date_ticks, sizeof(int32_t));
+    std::memcpy(world->game_state + 0xC4u, &day_cnt, sizeof(uint32_t));
+
+    world->rng_allow_unsync = 1u;
+    world->def_rng_jitter_weight = 300000LL; // vanilla 3.0
+    world->def_sticky_target_mult = 110000LL;
+    world->def_history_target_mult = 30000LL;
+
+    SetEnvironmentVariableW(L"MTS_OPT_S9A_PHASE4", L"1");
+    SetEnvironmentVariableW(L"MTS_OPT_S9A_P4_SCORE_CACHE", L"1");
+    SetEnvironmentVariableW(L"MTS_OPT_S9A_P4_CRITICAL", L"1");
+    SetEnvironmentVariableW(L"MTS_OPT_S9A_P4_CRITICAL_VERIFY", L"all");
+    SetEnvironmentVariableW(L"MTS_S9_COMBAT_VERIFY", L"0");
+    SetEnvironmentVariableW(L"MTS_S9A_THREADS", L"8");
+    SetEnvironmentVariableW(L"MTS_S9A_PAR_MIN_TARGETS", L"256");
+
+    mts::MtContext ctx{};
+    ctx.exe_base           = reinterpret_cast<uintptr_t>(fake_exe);
+    ctx.physical_cores     = 8u;
+    ctx.logical_processors = 16u;
+    const auto ir = mts::s9::init_s9a_phase4_fleet(ctx);
+    check_cond(ir.installed && ir.hooks_ok == 6u, "P4C: 6/6 detours installed with MTS_OPT_S9A_P4_CRITICAL=1");
+
+    mts::s9::S9aTestMockEnv menv{};
+    menv.p_game_state              = &world->p_game_state;
+    menv.p_ship_pool               = &world->p_ship_pool_raw;
+    menv.p_null_ship               = &world->p_null_ship;
+    menv.p_fleet_pool              = &world->p_fleet_pool_raw;
+    menv.p_null_fleet              = &world->p_null_fleet;
+    menv.p_country_pool            = &world->p_country_pool_raw;
+    menv.p_null_country            = &world->p_null_country;
+    menv.p_galobj_pool             = &world->p_galobj_pool_raw;
+    menv.p_null_galobj             = &world->p_null_galobj;
+    menv.p_null_target_iface       = &world->p_null_target_iface;
+    menv.p_combat_buff_map         = world->combat_buff_map;
+    menv.p_in_parallel_block       = &world->in_parallel_block;
+    menv.p_attack_all_fleets       = &world->attack_all_fleets;
+    menv.p_rng_count               = &world->rng_count;
+    menv.p_rng_seed                = &world->rng_seed;
+    menv.p_rng_count_mirror        = &world->rng_count_mirror;
+    menv.p_rng_allow_unsync        = &world->rng_allow_unsync;
+    menv.p_rng_stack_log           = &world->rng_stack_log;
+    menv.p_rng_file_log            = &world->rng_file_log;
+    menv.p_rng_check_thread_sync   = &world->rng_chk_sync;
+    menv.p_def_escort_diff_min     = &world->def_escort_diff_min;
+    menv.p_def_escort_atk_min      = &world->def_escort_atk_min;
+    menv.p_def_no_shield_mult      = &world->def_no_shield_mult;
+    menv.p_def_shielded_spec_mult  = &world->def_shielded_spec_mult;
+    menv.p_def_low_hull_mult       = &world->def_low_hull_mult;
+    menv.p_def_dist_factor_floor   = &world->def_dist_factor_floor;
+    menv.p_def_dist_penalty_weight = &world->def_dist_penalty_weight;
+    menv.p_def_size_diff_weight    = &world->def_size_diff_weight;
+    menv.p_def_atk_size_scale      = &world->def_atk_size_scale;
+    menv.p_def_low_hull_thresh     = &world->def_low_hull_thresh;
+    menv.p_def_target_size_weight  = &world->def_target_size_weight;
+    menv.p_def_target_size_cap     = &world->def_target_size_cap;
+    menv.p_def_rng_jitter_weight   = &world->def_rng_jitter_weight;
+    menv.p_def_sticky_target_mult  = &world->def_sticky_target_mult;
+    menv.p_def_history_target_mult = &world->def_history_target_mult;
+    menv.va_vtbl_pdx_array_u32     = 0x24e8370ULL;
+    menv.va_vtbl_target_ref        = 0x2528b70ULL;
+    menv.va_vtbl_coordinate        = 0x2534610ULL;
+    menv.va_vtbl_pdx_array_info64  = 0x2537f10ULL;
+    menv.va_vtbl_pdx_array_attr64  = 0x2537ef0ULL;
+    menv.va_str_targeting_cpp      = "targeting.cpp";
+    menv.fn_operator_new           = reinterpret_cast<void*>(&mock_operator_new);
+    menv.fn_operator_delete        = reinterpret_cast<void*>(&mock_operator_delete);
+    menv.fn_combat_cache_dtor      = reinterpret_cast<void*>(&mock_combat_cache_dtor);
+    menv.fn_resolve_target_iface   = reinterpret_cast<void*>(&mock_resolve_target_iface);
+    menv.fn_ship_get_fleet         = reinterpret_cast<void*>(&mock_ship_get_fleet);
+    menv.fn_get_random_int         = reinterpret_cast<void*>(&mock_get_random_int);
+    mts::s9::configure_s9a_test_mock_env(&menv);
+
+    mts::s9::S9aCombatTargetSlice slice{};
+    slice.idx_begin   = idx.data();
+    slice.idx_end     = idx.data() + kNumShip;
+    slice.infos_begin = infos.data();
+    slice.infos_end   = infos.data() + kNumShip;
+    slice.attrs_begin = attrs.data();
+    slice.attrs_end   = attrs.data() + kNumShip;
+
+    // score test runner: standalone calls invalidate the dense array. Exercise real
+    // reuse through the same boundary used by a group of live attackers.
+    auto in_fleet = [&](std::function<void()> run) {
+        world->fn_fleet_micro(&run, nullptr);
+    };
+    auto pick = [&](MockShip& ship, const mts::s9::S9aCombatTargetSlice& ss) {
+        mts::s9::S9aCombatTargetRef out{};
+        world->fn_pick_target(nullptr, &out, ship.raw, &ss);
+    };
+    const auto all_sweeps = [](const auto& stats) {
+        return stats.pick_target_parallel_sweeps + stats.pick_target_serial_sweeps;
+    };
+    const auto before_reuse = mts::s9::get_s9a_phase4_fleet_stats();
+    const uint32_t replay_start = UINT32_MAX - 7u;
+    world->rng_count = replay_start;
+    in_fleet([&] {
+        for (int i=0; i<8; ++i) pick(atk_m0, slice);
+    });
+    const auto reused = mts::s9::get_s9a_phase4_fleet_stats();
+    check_cond(reused.p4_score_cache_enabled && reused.p4_score_rows_reused == before_reuse.p4_score_rows_reused + 7 &&
+               reused.p4_scores_reused == before_reuse.p4_scores_reused + 7 * kNumShip,
+               "P4 reuse: diagnostics count the seven complete rows");
+    check_cond(all_sweeps(reused) == all_sweeps(before_reuse) + 1 &&
+               reused.dense_slice_reuses >= before_reuse.dense_slice_reuses + 7,
+               "P4 reuse: eight requests obtain one score row and re-run ordered selection");
+    check_cond(reused.verify_checks == before_reuse.verify_checks + 8 && !reused.verify_mismatches &&
+               world->rng_count == replay_start + 8*kNumShip,
+               "P4 reuse: independent oracle matches repeated RNG advances, including wrap");
+    const int64_t original_weight = world->def_size_diff_weight;
+    in_fleet([&] {
+        pick(atk_m0, slice);
+        world->def_size_diff_weight = original_weight + 50000;
+        pick(atk_m0, slice);
+        world->def_size_diff_weight = original_weight;
+        pick(atk_m0, slice);
+    });
+    const auto changed = mts::s9::get_s9a_phase4_fleet_stats();
+    check_cond(all_sweeps(changed)==all_sweeps(reused)+2 &&
+               changed.verify_checks==reused.verify_checks+3 && !changed.verify_mismatches,
+               "P4 reuse: new fleet is cold and a changed coefficient requires another row");
+    auto tail = slice;
+    tail.idx_end -= 3;
+    in_fleet([&] {
+        pick(atk_m0,tail);
+        pick(enemies[17],tail);
+        pick(enemies[1010],tail);
+        pick(atk_m0,slice);
+        pick(atk_m0,tail);
+    });
+    auto mixed = mts::s9::get_s9a_phase4_fleet_stats();
+    check_cond(mixed.verify_checks==changed.verify_checks+5 && !mixed.verify_mismatches,
+               "P4 reuse: current attacker, short final block and slice size changes");
+    in_fleet([&] {
+        pick(enemies[17],tail);
+        pick(atk_m0,tail);
+        pick(atk_m0,tail);
+    });
+    auto excluded = mts::s9::get_s9a_phase4_fleet_stats();
+    check_cond(all_sweeps(excluded)==all_sweeps(mixed)+2 && !excluded.verify_mismatches,
+               "P4 reuse: do not publish a row that already excluded an attacker");
+    in_fleet([&] {
+        for(int i=0; i<12; ++i) {
+            world->def_size_diff_weight = original_weight + i*101;
+            pick(atk_m0,tail);
+            pick(atk_m0,tail);
+        }
+        world->def_size_diff_weight = original_weight;
+    });
+    auto rotated = mts::s9::get_s9a_phase4_fleet_stats();
+    check_cond(rotated.verify_checks==excluded.verify_checks+24 &&
+               all_sweeps(rotated)==all_sweeps(excluded)+12 && !rotated.verify_mismatches,
+               "P4 reuse: evictions cannot expose stale values across keys");
+    pick(atk_m0,tail);
+    pick(atk_m0,tail);
+    check_cond(all_sweeps(mts::s9::get_s9a_phase4_fleet_stats())==all_sweeps(rotated)+2,
+               "P4 reuse: out-of-phase requests read current state");
+    // 1) Mixed 1024-ship parallel sweeps with shadow-verify=all
+    for (int s = 0; s < 12; ++s) {
+        mts::s9::S9aCombatTargetRef out{};
+        world->fn_pick_target(nullptr, &out, atk_m0.raw, &slice);
+    }
+
+    // 2) Sticky target with extreme mod multipliers (positive huge & negative)
+    {
+        int32_t t0 = 0;
+        uint32_t sticky_h = fl_tgt.ship_handles[777];
+        std::memcpy(atk_m0.raw + 0xF00u, &t0, sizeof(int32_t));
+        std::memcpy(atk_m0.raw + 0xF04u, &sticky_h, sizeof(uint32_t));
+        world->def_sticky_target_mult = 10000000LL;
+        mts::s9::S9aCombatTargetRef out{};
+        world->fn_pick_target(nullptr, &out, atk_m0.raw, &slice);
+        world->def_sticky_target_mult = -500000LL;
+        world->fn_pick_target(nullptr, &out, atk_m0.raw, &slice);
+        world->def_sticky_target_mult = 110000LL;
+        int32_t t3 = 3;
+        uint32_t u_ff2 = 0xFFFFFFFFu;
+        std::memcpy(atk_m0.raw + 0xF00u, &t3, sizeof(int32_t));
+        std::memcpy(atk_m0.raw + 0xF04u, &u_ff2, sizeof(uint32_t));
+    }
+
+    // 3) retarget_mode=1 with normal penalty (0.3 -> pruned) & mod boost (2.0 -> fallback)
+    {
+        struct MockHist { uint8_t pad[0x20]; const void* data; int32_t cap; int32_t cnt; };
+        mts::s9::S9aCombatTargetRef h_entries[2]{};
+        h_entries[0].type = 0; h_entries[0].handle = fl_tgt.ship_handles[5];
+        h_entries[1].type = 0; h_entries[1].handle = fl_tgt.ship_handles[50];
+        MockHist hist{};
+        hist.data = h_entries; hist.cap = 2; hist.cnt = 2;
+
+        world->def_history_target_mult = 30000LL;
+        mts::s9::S9aCombatTargetRef out{};
+        world->fn_pick_target(&hist, &out, atk_m1.raw, &slice);
+
+        world->def_history_target_mult = 200000LL; // > 1.0 -> must disable pruning
+        world->fn_pick_target(&hist, &out, atk_m1.raw, &slice);
+        world->def_history_target_mult = 30000LL;
+    }
+
+    // 4) Negative jitter weight -> must cleanly fall back to unpruned exact path
+    {
+        world->def_rng_jitter_weight = -100000LL;
+        mts::s9::S9aCombatTargetRef out{};
+        world->fn_pick_target(nullptr, &out, atk_m0.raw, &slice);
+        world->def_rng_jitter_weight = 300000LL;
+    }
+
+    // Vary the per-call divisor and attacker across identical target lists.
+    // All valid candidates (including eliminated ties) must consume one RNG
+    // position even as the 32-bit counter wraps between successive sweeps.
+    {
+        const auto saved_weight = world->def_size_diff_weight;
+        const auto saved_jitter = world->def_rng_jitter_weight;
+        const auto prior = mts::s9::get_s9a_phase4_fleet_stats();
+        const uint32_t start = 0xfffffff0u;
+        world->rng_count = world->rng_count_mirror = start;
+        const int64_t jitter[] = {0LL, 10000000000LL, 10000000001LL, -1LL, 1LL, 300000LL};
+        for (int lap = 0; lap < 24; ++lap) {
+            world->def_size_diff_weight = (lap % 3 == 0) ? -50000LL : 25000LL * lap;
+            world->def_rng_jitter_weight = jitter[lap % 6];
+            mts::s9::S9aCombatTargetRef out{};
+            world->fn_pick_target(nullptr, &out, (lap & 1) ? atk_m0.raw : atk_m1.raw, &slice);
+        }
+        const auto after = mts::s9::get_s9a_phase4_fleet_stats();
+        const uint64_t consumed = (after.p4_crit_rng_pruned - prior.p4_crit_rng_pruned) +
+                                  (after.p4_crit_rng_evaled - prior.p4_crit_rng_evaled);
+        check_cond(after.verify_checks - prior.verify_checks == 24u && after.verify_mismatches == 0u,
+                   "P4C cross-sweep divisor, attacker, jitter and wrap shadow parity");
+        check_cond(consumed > 16 && world->rng_count == start + static_cast<uint32_t>(consumed) &&
+                   world->rng_count_mirror == world->rng_count, "P4C exact valid-candidate consume count and mirror");
+        world->def_size_diff_weight = saved_weight;
+        world->def_rng_jitter_weight = saved_jitter;
+    }
+
+    const auto st = mts::s9::get_s9a_phase4_fleet_stats();
+    check_cond(st.p4_critical_enabled, "P4C: enabled flag reported in stats");
+    check_cond(st.p4_critical_verify_limit == UINT64_MAX, "P4C: MTS_OPT_S9A_P4_CRITICAL_VERIFY=all honored");
+    check_cond(st.verify_checks >= 16u && st.verify_mismatches == 0u,
+               "P4C: 100% shadow-verify parity (0 mismatches on target handle & CRandom counter)");
+    check_cond(st.p4_crit_div_memo_hits > 0u && st.p4_crit_div_memo_misses > 0u,
+               "P4C: Phase-1 exact div memo recorded hits & misses");
+    check_cond(st.p4_crit_rng_pruned > 0u && st.p4_crit_rng_evaled > 0u,
+               "P4C: Phase-2 upper-bound RNG pruning pruned & evaluated candidates");
+    check_cond(st.p4_crit_rng_prune_fallbacks >= 2u,
+               "P4C: prune fallbacks triggered for history_mult>1.0 and negative jitter weight");
+    check_cond(st.p4_crit_pool_dekker_fast > 0u,
+               "P4C: Dekker fast-path dispatched without SRWLOCK/WakeAll");
+
+    char jbuf[4096]{};
+    size_t jpos = 0u;
+    mts::s9::append_s9a_phase4_fleet_json(jbuf, sizeof(jbuf), &jpos);
+    check_cond(std::strstr(jbuf, "\"p4_critical_enabled\": true") != nullptr &&
+               std::strstr(jbuf, "\"p4_crit_rng_pruned\":") != nullptr &&
+               std::strstr(jbuf, "\"p4_crit_pool_dekker_fast\":") != nullptr,
+               "P4C: JSON telemetry exports all new critical-path fields");
+
+    std::printf("  [P4C stats] sweeps=%llu dekker_fast=%llu wake_all=%llu yields=%llu div_hit=%llu/%llu rng_pruned=%llu/%llu fallbacks=%llu verify=%llu/%llu\n",
+                static_cast<unsigned long long>(st.pick_target_parallel_sweeps),
+                static_cast<unsigned long long>(st.p4_crit_pool_dekker_fast),
+                static_cast<unsigned long long>(st.p4_crit_pool_wake_all),
+                static_cast<unsigned long long>(st.p4_crit_pool_main_yields),
+                static_cast<unsigned long long>(st.p4_crit_div_memo_hits),
+                static_cast<unsigned long long>(st.p4_crit_div_memo_hits + st.p4_crit_div_memo_misses),
+                static_cast<unsigned long long>(st.p4_crit_rng_pruned),
+                static_cast<unsigned long long>(st.p4_crit_rng_pruned + st.p4_crit_rng_evaled),
+                static_cast<unsigned long long>(st.p4_crit_rng_prune_fallbacks),
+                static_cast<unsigned long long>(st.verify_checks),
+                static_cast<unsigned long long>(st.verify_mismatches));
+
+    mts::s9::configure_s9a_test_mock_env(nullptr);
+    mts::s9::shutdown_s9a_phase4_fleet(false);
+    mts::mts_uninstall_all_detours();
+    VirtualFree(fake_exe, 0, MEM_RELEASE);
+    g_world = nullptr;
+
+    SetEnvironmentVariableW(L"MTS_OPT_S9A_PHASE4", nullptr);
+    SetEnvironmentVariableW(L"MTS_OPT_S9A_P4_SCORE_CACHE", nullptr);
+    SetEnvironmentVariableW(L"MTS_OPT_S9A_P4_CRITICAL", nullptr);
+    SetEnvironmentVariableW(L"MTS_OPT_S9A_P4_CRITICAL_VERIFY", nullptr);
+    SetEnvironmentVariableW(L"MTS_S9_COMBAT_VERIFY", nullptr);
+    SetEnvironmentVariableW(L"MTS_S9A_THREADS", nullptr);
+    SetEnvironmentVariableW(L"MTS_S9A_PAR_MIN_TARGETS", nullptr);
+}
+
 } // namespace
 
 int main() {
@@ -2347,6 +2897,7 @@ int main() {
     run_test_pure_kernels_and_disabled_contract();
     run_test_live_detours_parallel_battle_and_verify();
     run_test_sdk_ship_fleet_handle_views();
+    run_test_s9a_p4_critical_opt_and_dekker();
 
     std::printf("\n=== Summary: %d passed, %d failed ===\n", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;

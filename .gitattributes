@@ -6,6 +6,9 @@
 *.cmd text eol=crlf
 *.def text eol=crlf
 
+# Preserve the tested Windows release profile byte for byte on checkout.
+mt/dist/stellaris_mt.ini.release text eol=crlf
+
 # POSIX shell scripts, Python, YAML, Markdown & C/C++/ASM source files use LF
 *.sh text eol=lf
 *.command text eol=lf

@@ -157,11 +157,80 @@ bool read_pe_rva(const char* exe_path, uint32_t rva, uint8_t* out_buf, size_t le
 }
 
 void test1_pe_signatures() {
-    std::printf("[Test 1] Verifying 7 opt_ai 12-byte prologues against stellaris.exe...\n");
+    std::printf("[Test 1] Verifying 7 opt_ai detours and 14 AI patches against stellaris.exe...\n");
     const char* exe_path = "D:\\SteamLibrary\\steamapps\\common\\Stellaris_4.6.2\\stellaris.exe";
-    const mts::AiHookVerifyEntry* entries = nullptr;
-    const size_t count = mts::get_ai_verify_table(&entries);
-    check_cond(count == 7u && entries != nullptr, "kAiVerifyTable has 7 entries");
+    const mts::AiHookVerifyEntry* hooks = nullptr;
+    const mts::AiEconomySite* sites = nullptr;
+    const size_t n = mts::get_ai_verify_table(&hooks);
+    const size_t m = mts::get_ai_economy_sites(&sites);
+    check_cond(n == 7u && hooks && m == 14u && sites, "7 detours and 14 AI patch sites");
+    if (!hooks || !sites || n != 7u || m != 14u) return;
+    std::vector<mts::AiHookVerifyEntry> entries(hooks, hooks + n);
+    for (size_t i = 0; i < m; ++i)
+        entries.push_back({sites[i].name, sites[i].rva, sites[i].expected, sites[i].len, true});
+    const size_t count = entries.size();
+    constexpr uint8_t tail[] = {
+        0x74,0x10,0x8b,0x81,0xc8,0x06,0,0,0x90,0x85,0xc0,0x7e,0x05,0x40,0xb6,0x01,0xeb,0x03,0x40,0x32,0xf6
+    };
+    check_cond(!mts::ai_economy_patch(m, tail, sizeof(tail)), "end of table is invalid");
+    for (size_t i = 0; i < count; ++i) {
+        const auto& site = entries[i];
+        const bool submit = i >= 7u && i < 15u;
+        const size_t span = site.len + (submit ? sizeof(tail) : 0u);
+        const size_t len = i == 20u ? 22u : (submit || i == 19u) ? 16u :
+                           (i < 7u || i == 15u ? 12u : 14u);
+        check_cond(site.len == len && site.is_code_patch == (i >= 7u), "site type and size");
+        for (size_t j = 0; j < i; ++j) {
+            const auto& prev = entries[j];
+            const size_t prev_span = prev.len + (j >= 7u && j < 15u ? sizeof(tail) : 0u);
+            check_cond(site.rva >= prev.rva + prev_span || prev.rva >= site.rva + span,
+                       "no overlap, including conditional branch guards");
+        }
+        std::vector<uint8_t> bytes(site.expected_bytes, site.expected_bytes + site.len);
+        if (submit) bytes.insert(bytes.end(), tail, tail + sizeof(tail));
+        if (i < n) continue;
+        const auto* patch = mts::ai_economy_patch(i - n, bytes.data(), span);
+        check_cond(patch && !mts::ai_economy_patch(i - n, nullptr, span), "valid site only");
+        if (patch && site.len == len) {
+            if (submit) {
+                check_cond(std::memcmp(patch, bytes.data(), 9) == 0 && patch[9] == 0x39 && patch[10] == 0xc0,
+                           "preserve TLS store and set ZF before original conditional jump");
+            } else if (i == 20u) {
+                constexpr uint8_t power[] = {0x48,0x8d,0x55,0x88,0x0f,0x1f,0x00};
+                constexpr uint8_t cloak[] = {0x8b,0x4c,0x24,0x20,0x89,0x4d,0x90};
+                check_cond(site.rva == mts::ai_rva::kFleetCloakContext &&
+                           std::memcmp(patch, power, 7) == 0 && std::memcmp(patch + 15, cloak, 7) == 0 &&
+                           std::memcmp(patch + 7, bytes.data() + 7, 8) == 0,
+                           "native power call stays fixed, signed cloak from fifth argument");
+            } else if (i == 15u || i == 19u) {
+                check_cond(bytes[2] == (i == 15u ? 1 : 3) && patch[2] == 4 &&
+                           std::memcmp(patch, bytes.data(), 2) == 0 &&
+                           std::memcmp(patch + 3, bytes.data() + 3, len - 3) == 0,
+                           "orbital and country power descriptors change only the native mode");
+            } else {
+                check_cond(patch[0] == 0x31 && patch[1] == 0xc9 &&
+                           std::memcmp(patch + 7, bytes.data() + 7, 7) == 0, "zero helpers, keep inc ecx and TLS index");
+            }
+        }
+        for (size_t j = 0; j < span; ++j) {
+            check_cond(!mts::ai_economy_patch(i - n, bytes.data(), j), "truncated economic site");
+            bytes[j] ^= 1;
+            check_cond(!mts::ai_economy_patch(i - n, bytes.data(), span), "reject altered signature or branch");
+            bytes[j] ^= 1;
+        }
+    }
+    uint8_t producer[] = {
+        0x44,0x89,0x44,0x24,0x20,0x4c,0x8d,0x8d,0x80,0x10,0,0,0x4c,0x8d,
+        0x45,0xa0,0x48,0x8d,0x55,0x80,0x48,0x8b,0xcb,0xe8,0x78,0xcb,0,0
+    };
+    check_cond(mts::ai_validate_cloak_source(producer, sizeof(producer)) &&
+               !mts::ai_validate_cloak_source(nullptr, sizeof(producer)), "cloak argument source");
+    for (size_t i = 0; i < sizeof(producer); ++i) {
+        check_cond(!mts::ai_validate_cloak_source(producer, i), "short producer signature");
+        producer[i] ^= 1;
+        check_cond(!mts::ai_validate_cloak_source(producer, sizeof(producer)), "altered producer");
+        producer[i] ^= 1;
+    }
     check_cond(mts::ai_rva::kExeTlsIndex == 0x0334f560u &&
                mts::ai_rva::kTlsOpinionInitFlag == 0x10620u &&
                mts::ai_rva::kTlsOpinionUseGlobal == 0x10624u,
@@ -202,8 +271,13 @@ void test1_pe_signatures() {
     }
 
     for (size_t i = 0; i < count; ++i) {
-        uint8_t actual[32] = {};
-        const bool ok_read = read_pe_rva(exe_path, entries[i].rva, actual, entries[i].len);
+        if (i == 20u)
+            check_cond(read_pe_rva(exe_path, mts::ai_rva::kFleetCloakArg, producer, sizeof(producer)) &&
+                       mts::ai_validate_cloak_source(producer, sizeof(producer)), "9281 cloak source PE");
+        uint8_t actual[64] = {};
+        const size_t span = entries[i].len + (i >= 7u && i < 15u ? sizeof(tail) : 0u);
+        const bool ok_read = span <= sizeof(actual) && read_pe_rva(exe_path, entries[i].rva, actual, span);
+        if (i >= 7u) check_cond(ok_read && mts::ai_economy_patch(i - n, actual, span), "9281 full economic site");
         const bool ok_cmp  = ok_read && (std::memcmp(actual, entries[i].expected_bytes, entries[i].len) == 0);
         if (!ok_cmp) {
             std::printf("  [FAIL] Sig mismatch for %s @ 0x%08x\n", entries[i].name, entries[i].rva);
@@ -861,6 +935,14 @@ void test7_lpt_tpt1_verify_and_json() {
     check_cond(ord[0] == 3 && ord[1] == 1 && ord[2] == 4 && ord[3] == 0 && ord[4] == 2 && ord[5] == 5,
                "LPT descending with stable original-index tie-break");
 
+    check_cond(mts::ai_use_ordered_tpt1(true, 0, 0, 48, 16), "ordered whole AI list");
+    check_cond(mts::ai_use_ordered_tpt1(true, 0, 0, 1, 1), "single-country AI list");
+    check_cond(!mts::ai_use_ordered_tpt1(false, 0, 0, 48, 16), "disabled preserves dispatch");
+    check_cond(!mts::ai_use_ordered_tpt1(true, 1, 0, 48, 16), "nested dispatch");
+    check_cond(!mts::ai_use_ordered_tpt1(true, 0, 2, 48, 16), "partial range");
+    check_cond(!mts::ai_use_ordered_tpt1(true, 0, 0, 0, 16), "empty list");
+    check_cond(!mts::ai_use_ordered_tpt1(true, 0, 0, 4097, 16), "invalid list");
+    check_cond(!mts::ai_use_ordered_tpt1(true, 0, 0, 48, 0), "invalid task count");
     int32_t tpt1_ord[6] = {};
     mts::compute_tpt1_interactive_order(w, 6, 2, tpt1_ord);
     // Lightest 2 items (5 with w=0, 2 with w=10) rotated to front [0..1], followed by descending [3(900), 1(500), 4(500), 0(10)]

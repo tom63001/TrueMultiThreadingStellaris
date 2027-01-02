@@ -54,6 +54,23 @@ inline constexpr uint32_t kAiParallelDispatchTptN = 0x00c9a600u; // CAICountry::
 inline constexpr uint32_t kAiParallelDispatchTpt1 = 0x00c9a6e0u; // CAICountry::UpdateParallel ParallelFor (tpt == 1)
 inline constexpr uint32_t kDiploParallelChunk     = 0x00ca0570u; // DiplomacyActionParallelChunk (TLS 0x10624 propagation)
 
+// Ordered economic planning. These are code patches, never detours.
+inline constexpr uint32_t kEconSubmit1          = 0x00c72833u;
+inline constexpr uint32_t kEconSubmit2          = 0x00c72a03u;
+inline constexpr uint32_t kEconSubmit3          = 0x00c72bd3u;
+inline constexpr uint32_t kEconSubmit4          = 0x00c72da3u;
+inline constexpr uint32_t kEconSubmit5          = 0x00c73163u;
+inline constexpr uint32_t kEconSubmit6          = 0x00c73613u;
+inline constexpr uint32_t kEconSubmit7          = 0x00c737e3u;
+inline constexpr uint32_t kEconSubmit8          = 0x00c739b3u;
+inline constexpr uint32_t kEconOrbital          = 0x00c67077u;
+inline constexpr uint32_t kEconBuilding         = 0x00c6847du;
+inline constexpr uint32_t kEconDistrict         = 0x00c6993du;
+inline constexpr uint32_t kEconZone             = 0x00c6c78du;
+inline constexpr uint32_t kEconCountryPower     = 0x0034a29cu;
+inline constexpr uint32_t kFleetCloakArg        = 0x00d2e51cu;
+inline constexpr uint32_t kFleetCloakContext    = 0x00d2e570u;
+
 // Verified Stellaris globals
 inline constexpr uint32_t kGalacticObjectPoolPtr  = 0x0335a398u; // CEntityPool<CGalacticObject>*
 inline constexpr uint32_t kNullGalacticObjectPtr  = 0x03359b80u; // CGalacticObject* null sentinel
@@ -133,6 +150,14 @@ struct AiHookVerifyEntry {
     const uint8_t* expected_bytes;
     size_t         len;
     bool           is_code_patch;
+};
+
+struct AiEconomySite {
+    const char*    name;
+    uint32_t       rva;
+    const uint8_t* expected;
+    const uint8_t* patched;
+    size_t         len;
 };
 
 struct AiStatsSnapshot {
@@ -401,6 +426,13 @@ void compute_lpt_order(
     int32_t         count,
     int32_t*        out_order);
 
+// Only the complete outer single-tick country list is eligible. Never change
+// partial ranges, recursive calls or invalid descriptors.
+constexpr bool ai_use_ordered_tpt1(bool enabled, uint32_t depth, int32_t begin,
+                                    int32_t end, int32_t max_tasks) noexcept {
+    return enabled && depth == 0 && begin == 0 && end > 0 && end <= 4096 && max_tasks > 0;
+}
+
 // Compute interactive-safe LPT permutation for tpt == 1 when `lead_light > 0`:
 // places the `lead_light` lightest indices first (so an immediate main-thread steal never
 // traps D3D11 MidTickRender inside a heavy war mega-empire), followed by descending LPT.
@@ -419,6 +451,11 @@ uint64_t parse_ai_verify_limit(const wchar_t* value);
 
 // Expose verified hook table for verify_all.py and test_ai.cpp.
 size_t get_ai_verify_table(const AiHookVerifyEntry** out_entries);
+size_t get_ai_economy_sites(const AiEconomySite** out_entries);
+// Check the producer of the fifth argument before reusing it in the path context.
+bool ai_validate_cloak_source(const uint8_t* bytes, size_t available) noexcept;
+// Index into the AI patch table only. Returns null on truncated or mismatched input.
+const uint8_t* ai_economy_patch(size_t index, const uint8_t* bytes, size_t available) noexcept;
 
 // Thread-safe telemetry snapshot.
 AiStatsSnapshot get_opt_ai_stats();

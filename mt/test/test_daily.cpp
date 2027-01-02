@@ -1783,6 +1783,21 @@ uint16_t __fastcall mock_p2c_orig_sector_strict(
     return 0xBEE2u;
 }
 
+// A weighted-route hop estimate can overestimate the remaining number of edges.
+// The native search can therefore finish on a longer route than FIFO BFS.
+static const mts::SectorBfsEnv* g_sector_astar_env = nullptr;
+template <bool AllowUnassigned>
+uint16_t __fastcall mock_sector_native_search(
+    void* src, void* dst, uint16_t* out_err, const uint32_t* country_id,
+    void* const* sector, const uint16_t* max_jumps)
+{
+    if constexpr (AllowUnassigned) ++g_p2c_d1_allow_fallbacks;
+    else ++g_p2c_d1_strict_fallbacks;
+    const auto* bytes = static_cast<const uint8_t*>(*sector);
+    return vanilla_sector_astar_ref(*g_sector_astar_env, src, dst, out_err, *country_id,
+        *reinterpret_cast<const uint32_t*>(bytes + 8), *max_jumps, AllowUnassigned);
+}
+
 uint8_t __fastcall mock_p2c_galobj_valid_true(void* /*sys*/) { return 1u; }
 uint8_t __fastcall mock_p2c_galobj_valid_false(void* /*sys*/) { return 0u; }
 uint8_t __fastcall mock_p2c_fleet_valid_true(void* /*iface*/) { return 1u; }
@@ -2434,6 +2449,108 @@ void test_phase2c_ref_database_view_and_daily_pools() {
         CHECK(mts::invoke_opt_daily_sector_hop_allow_for_test(&sys_a, &sys_a, &out_err, &country_id, &sector_ptr, &max_jumps) == 0xBEE1u &&
               g_p2c_d1_allow_fallbacks == 2u,
               "D1 detour_sector_hop: max_id == 32767 (num_sys == 32768 > 32767) falls back cleanly");
+        gal_pool.init(gal_slots.data(), 4u, INT32_MAX);
+        CHECK(mts::invoke_opt_daily_sector_hop_strict_for_test(&sys_a, &sys_b, &out_err, &country_id, &sector_ptr, &max_jumps) == 0xBEE2u &&
+              g_p2c_d1_strict_fallbacks == 2u, "D1 invalid pool high-water mark is checked before addition");
+        gal_pool.init(gal_slots.data(), 4u, 1);
+        *reinterpret_cast<void**>(mock_pe + mts::daily_rva::kNullGalObjPtr) = nullptr;
+        CHECK(mts::invoke_opt_daily_sector_hop_strict_for_test(&sys_a, &sys_b, &out_err, &country_id, &sector_ptr, &max_jumps) == 0xBEE2u &&
+              g_p2c_d1_strict_fallbacks == 3u, "D1 forwards if no invalid-system sentinel is available");
+    }
+
+    // D1 regression: paths of length four and five merge at node 3. A* sees
+    // the five-edge path first because h(1,7) is larger than its hop distance.
+    {
+        constexpr uint32_t n = 9, owner = 0x01000035u, sector_id = 42u;
+        std::vector<MockGalObj> sys(n);
+        std::vector<MockPoolSlot> slots(n);
+        std::vector<std::vector<MockHyperlane>> edges(n);
+        auto link = [&](uint32_t a, uint32_t b) {
+            MockHyperlane ab{}, ba{};
+            ab.target_handle = 0x01000000u | b;
+            ba.target_handle = 0x01000000u | a;
+            edges[a].push_back(ab);
+            edges[b].push_back(ba);
+        };
+        link(0, 1); link(1, 2); link(2, 3); link(3, 7);
+        link(0, 4); link(4, 5); link(5, 6); link(6, 3);
+        for (uint32_t i = 0; i < n; ++i) {
+            sys[i].init(0x01000000u | i, owner, sector_id);
+            sys[i].set_edges(edges[i].data(), static_cast<int32_t>(edges[i].size()));
+            slots[i].ptr = &sys[i];
+        }
+        uint32_t sector[3] = {0, 0, sector_id};
+        void* const sector_ptr = sector;
+        MockGalObj null_sys{};
+        null_sys.init(0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu);
+        MockEntityPool pool{};
+        pool.init(slots.data(), n, n - 1);
+        *reinterpret_cast<void**>(mock_pe + mts::daily_rva::kGalObjPoolPtr) = pool.bytes;
+        *reinterpret_cast<void**>(mock_pe + mts::daily_rva::kNullGalObjPtr) = &null_sys;
+        std::vector<uint32_t> rows(n - 1);
+        for (uint32_t i = 1; i < n - 1; ++i) rows[i] = rows[i - 1] + n - i;
+        std::vector<uint16_t> hops(n * (n - 1) / 2, 1u);
+        hops[rows[1] + 7 - 1 - 1] = 5;
+        hops[rows[4] + 7 - 4 - 1] = 4;
+        hops[rows[5] + 7 - 5 - 1] = 3;
+        hops[rows[6] + 7 - 6 - 1] = 2;
+        *reinterpret_cast<uint16_t**>(mock_pe + mts::daily_rva::kGlobalHopValuesPtr) = hops.data();
+        *reinterpret_cast<uint32_t**>(mock_pe + mts::daily_rva::kGlobalHopRowOffPtr) = rows.data();
+        *reinterpret_cast<int32_t*>(mock_pe + mts::daily_rva::kGlobalHopRowOffSize) = n - 1;
+        const mts::SectorBfsEnv env{pool.bytes, &null_sys, hops.data(), rows.data(), n - 1};
+        g_sector_astar_env = &env;
+        mts::configure_opt_daily_d1_for_test(mock_base, &mock_sector_native_search<true>, &mock_sector_native_search<false>);
+        g_p2c_d1_allow_fallbacks = g_p2c_d1_strict_fallbacks = 0;
+        uint16_t limit = 4, err = 19;
+        CHECK(mts::sector_hop_bfs_core(env, &sys[0], &sys[7], &err, owner, sector_id, limit, false) == 4 && err == 19,
+              "D1 constructed shortest route has four hops");
+        CHECK(vanilla_sector_astar_ref(env, &sys[0], &sys[7], &err, owner, sector_id, limit, false) == 5 && err == 19,
+              "D1 native reference can choose five hops with limit four");
+        CHECK(mts::invoke_opt_daily_sector_hop_strict_for_test(&sys[0], &sys[7], &err, &owner, &sector_ptr, &limit) == 5 &&
+              err == 19 && g_p2c_d1_strict_fallbacks == 1, "D1 strict uses native multi-hop result and preserves output");
+        CHECK(mts::invoke_opt_daily_sector_hop_allow_for_test(&sys[0], &sys[7], &err, &owner, &sector_ptr, &limit) == 5 &&
+              err == 19 && g_p2c_d1_allow_fallbacks == 1, "D1 allow uses the correct native variant");
+        limit = 3;
+        CHECK(mts::invoke_opt_daily_sector_hop_strict_for_test(&sys[0], &sys[7], &err, &owner, &sector_ptr, &limit) == 0xFFFFu &&
+              err == 0xFFFFu, "D1 closed intermediate node can prevent native reachability at a smaller bound");
+        const auto routed = mts::get_opt_daily_stats();
+        CHECK(routed.sector_native_calls == 3 && routed.sector_native_alternates == 3 && routed.sector_fast_verified == 0,
+              "D1 reports the three routes decided by native search even with the shadow verifier off");
+        limit = 4;
+        err = 17;
+        g_p2c_d1_allow_fallbacks = 0;
+        CHECK(mts::invoke_opt_daily_sector_hop_allow_for_test(&sys[0], &sys[8], &err, &owner, &sector_ptr, &limit) == 0xFFFFu &&
+              err == 0xFFFFu && g_p2c_d1_allow_fallbacks == 0, "D1 disconnected target stays on the fast path");
+        err = 27;
+        g_p2c_d1_allow_fallbacks = 0;
+        limit = 0;
+        CHECK(mts::invoke_opt_daily_sector_hop_allow_for_test(&sys[0], &sys[1], &err, &owner, &sector_ptr, &limit) == 1 &&
+              err == 27 && g_p2c_d1_allow_fallbacks == 0, "D1 direct neighbor remains fast even at zero limit");
+        // Check both wrappers for all ordered pairs, including a disconnected
+        // system and routes with limits either side of the path length.
+        uint32_t differences = 0;
+        for (bool allow : {false, true}) {
+            const auto call = allow ? &mts::invoke_opt_daily_sector_hop_allow_for_test
+                                    : &mts::invoke_opt_daily_sector_hop_strict_for_test;
+            for (limit = 0; limit <= 6; ++limit) {
+                for (auto& from : sys) for (auto& to : sys) {
+                    uint16_t expected_out = 27, actual_out = 27;
+                    const auto expected = vanilla_sector_astar_ref(env, &from, &to, &expected_out, owner, sector_id, limit, allow);
+                    const auto actual = call(&from, &to, &actual_out, &owner, &sector_ptr, &limit);
+                    if (actual != expected || actual_out != expected_out) ++differences;
+                }
+            }
+        }
+        CHECK(differences == 0, "D1 both production entry points agree with A* for all 1134 bounded queries");
+        hops[0] = 0xFFFFu; // Simulate a stale matrix during a topology change.
+        err = 73;
+        g_p2c_d1_strict_fallbacks = 0;
+        CHECK(mts::invoke_opt_daily_sector_hop_strict_for_test(&sys[0], &sys[1], &err, &owner, &sector_ptr, &limit) == 1 &&
+              err == 73 && g_p2c_d1_strict_fallbacks == 1, "D1 matrix alone cannot reject an existing route");
+        g_sector_astar_env = nullptr;
+        *reinterpret_cast<uint16_t**>(mock_pe + mts::daily_rva::kGlobalHopValuesPtr) = nullptr;
+        *reinterpret_cast<uint32_t**>(mock_pe + mts::daily_rva::kGlobalHopRowOffPtr) = nullptr;
+        *reinterpret_cast<int32_t*>(mock_pe + mts::daily_rva::kGlobalHopRowOffSize) = 0;
     }
 
     // 9B.2: Production D4 detour_country_sys_access covering CGalacticObject (+0x08),

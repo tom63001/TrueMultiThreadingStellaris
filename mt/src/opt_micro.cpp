@@ -1751,8 +1751,10 @@ OptModuleResult init_opt_micro(const MtContext& ctx) {
     g_micro.log_fn   = ctx.log_fn;
     g_micro.enabled  = true;
 
-    // Independent sub-toggles (default ON when MTS_OPT_MICRO=1)
-    g_micro.feat_shipserial = mts_env_bool(L"MTS_OPT_MICRO_SHIPSERIAL", true);
+    // The split serial pass checks later ships before earlier ships have fired.
+    // In the 6,302-ship replay this changes the battle and the global RNG count.
+    // Leave the engine's ordered pass intact, including on upgrades with old INIs.
+    g_micro.feat_shipserial = mts_env_bool(L"MTS_OPT_MICRO_SHIPSERIAL", false);
     g_micro.feat_move       = mts_env_bool(L"MTS_OPT_MICRO_MOVE",       true);
     g_micro.feat_shippar    = mts_env_bool(L"MTS_OPT_MICRO_SHIPPAR",    true);
     g_micro.feat_map        = mts_env_bool(L"MTS_OPT_MICRO_MAP",        true);

@@ -9,9 +9,13 @@
          and resolves `MpCmdRun.exe`.
       2. Snapshots pre-existing `Get-MpThreatDetection` IDs, pre-scan file existence, byte sizes,
          and SHA-256 digests BEFORE invoking any scan.
-      3. Runs `MpCmdRun.exe -Scan -ScanType 3 -File <Target>` on each required candidate target
-         (e.g. Windows candidate ZIP, standalone `version.dll`, and ZIP-extracted `version.dll`).
+      3. Runs `MpCmdRun.exe -Scan -ScanType 3 -File <Target> -DisableRemediation` on each required
+         candidate target (Windows candidate ZIP, standalone `version.dll`, and ZIP-extracted
+         `version.dll`). A custom scan with `-DisableRemediation` ignores file exclusions,
+         scans archives and reports detections without modifying inputs.
       4. NEVER trusts exit code `0` alone:
+         - Requires an explicit clean result bound to this exact file (`Scanning <Target> found no threats.`).
+           Skipped scans and uncertain or unknown output formats/locales fail closed.
          - Queries `Get-MpThreatDetection` for any newly created detection ID, any detection within
            the scan time window, OR any detection whose `Resources` references a scanned target path.
          - Verifies every target file still exists on disk after scanning (not quarantined/deleted)
@@ -90,9 +94,15 @@ function Resolve-MpCmdRunExecutable {
     return ""
 }
 
+if ([string]::IsNullOrWhiteSpace($CandidateDir) -xor [string]::IsNullOrWhiteSpace($ExtractedDir)) {
+    throw "scan_defender.ps1 requires -CandidateDir and -ExtractedDir together so candidate_zip, standalone_dll, and extracted_dll are all scanned."
+}
+
 $targets = New-Object System.Collections.Generic.List[object]
+$candAbs = ""
 if (-not [string]::IsNullOrWhiteSpace($CandidateDir)) {
     $candAbs = [System.IO.Path]::GetFullPath($CandidateDir)
+    $extAbs = [System.IO.Path]::GetFullPath($ExtractedDir)
     $targets.Add([PSCustomObject]@{
         Role = "candidate_zip"
         Path = (Join-Path $candAbs "stellaris_mt_universal_win64.zip")
@@ -101,13 +111,10 @@ if (-not [string]::IsNullOrWhiteSpace($CandidateDir)) {
         Role = "standalone_dll"
         Path = (Join-Path $candAbs "version.dll")
     })
-    if (-not [string]::IsNullOrWhiteSpace($ExtractedDir)) {
-        $extAbs = [System.IO.Path]::GetFullPath($ExtractedDir)
-        $targets.Add([PSCustomObject]@{
-            Role = "extracted_dll"
-            Path = (Join-Path $extAbs "version.dll")
-        })
-    }
+    $targets.Add([PSCustomObject]@{
+        Role = "extracted_dll"
+        Path = (Join-Path $extAbs "version.dll")
+    })
 }
 
 $idx = 0
@@ -123,7 +130,7 @@ foreach ($tf in $TargetFiles) {
 }
 
 if ($targets.Count -eq 0) {
-    throw "scan_defender.ps1 requires either -CandidateDir (with optional -ExtractedDir) or non-empty -TargetFiles."
+    throw "scan_defender.ps1 requires both -CandidateDir and -ExtractedDir, or non-empty -TargetFiles."
 }
 
 $allKnownPaths = @($targets | ForEach-Object { $_.Path })
@@ -220,18 +227,24 @@ foreach ($t in $targets) {
 
     $exitCode = -1
     $cmdOutput = ""
+    $scanConfirmed = $false
     if ($engineInfo.engine_available -and $preExists) {
         $prevEap = $ErrorActionPreference
         $ErrorActionPreference = "Continue"
         try {
-            $rawOut = (& $mpCmdRun -Scan -ScanType 3 -File $fullPath 2>&1 | Out-String)
+            $rawOut = (& $mpCmdRun -Scan -ScanType 3 -File $fullPath -DisableRemediation 2>&1 | Out-String)
             $exitCode = $LASTEXITCODE
-            $cmdOutput = Protect-SanitizedText $rawOut $allKnownPaths
+            # A skipped target can also return 0. Bind the result to this exact path before redaction.
+            $expected = "Scan starting...`nScan finished.`nScanning $fullPath found no threats."
+            $scanConfirmed = ($rawOut.Trim().Replace("`r`n", "`n") -ceq $expected)
+            $cmdOutput = Protect-SanitizedText $rawOut (@($fullPath) + $allKnownPaths)
         } finally {
             $ErrorActionPreference = $prevEap
         }
         if ($exitCode -ne 0) {
             $failures.Add("MpCmdRun.exe returned non-zero exit code ($exitCode) for '$fileName' ($role).")
+        } elseif (-not $scanConfirmed) {
+            $failures.Add("No explicit clean scan result for '$fileName' ($role). Check for skipped scans or unexpected output.")
         }
     }
 
@@ -310,6 +323,7 @@ foreach ($t in $targets) {
         $preExists -and
         $postExists -and
         ($exitCode -eq 0) -and
+        $scanConfirmed -and
         $shaUnchanged -and
         ($matchedThreats.Count -eq 0)
     ) { "clean" } else { "failed" }
@@ -329,6 +343,48 @@ foreach ($t in $targets) {
         threat_detections    = @($matchedThreats.ToArray())
         mpcmdrun_output      = $cmdOutput
     })
+}
+
+if (-not [string]::IsNullOrWhiteSpace($candAbs)) {
+    $byRole = @{}
+    foreach ($fr in $fileResults) {
+        $byRole[$fr.role] = $fr
+    }
+    foreach ($reqRole in @("candidate_zip", "standalone_dll", "extracted_dll")) {
+        if (-not $byRole.ContainsKey($reqRole) -or $byRole[$reqRole].status -ne "clean") {
+            $failures.Add("Candidate Defender scan did not confirm clean status for required target role '$reqRole'.")
+        }
+    }
+    if ($byRole.ContainsKey("standalone_dll") -and $byRole.ContainsKey("extracted_dll")) {
+        $sSha = "$($byRole['standalone_dll'].post_sha256)"
+        $eSha = "$($byRole['extracted_dll'].post_sha256)"
+        if ([string]::IsNullOrWhiteSpace($sSha) -or ($sSha -ne $eSha)) {
+            $failures.Add("Standalone version.dll and ZIP-extracted version.dll SHA-256 digests do not match ($sSha != $eSha).")
+        }
+    }
+    $candManifestPath = Join-Path $candAbs "CANDIDATE_MANIFEST.json"
+    if (Test-Path -LiteralPath $candManifestPath -PathType Leaf) {
+        try {
+            $candManifest = Get-Content -LiteralPath $candManifestPath -Raw | ConvertFrom-Json
+            $manZipSha = "$($candManifest.zip_sha256)".Trim().ToLowerInvariant()
+            $manDllSha = "$($candManifest.dll_sha256)".Trim().ToLowerInvariant()
+            if (-not [string]::IsNullOrWhiteSpace($manZipSha) -and $byRole.ContainsKey("candidate_zip")) {
+                if ("$($byRole['candidate_zip'].post_sha256)" -ne $manZipSha) {
+                    $failures.Add("Scanned candidate_zip SHA-256 does not match CANDIDATE_MANIFEST.json zip_sha256.")
+                }
+            }
+            if (-not [string]::IsNullOrWhiteSpace($manDllSha)) {
+                foreach ($dllRole in @("standalone_dll", "extracted_dll")) {
+                    if ($byRole.ContainsKey($dllRole) -and ("$($byRole[$dllRole].post_sha256)" -ne $manDllSha)) {
+                        $failures.Add("Scanned $dllRole SHA-256 does not match CANDIDATE_MANIFEST.json dll_sha256.")
+                    }
+                }
+            }
+        } catch {
+            $errMsg = Protect-SanitizedText "$_" $allKnownPaths
+            $failures.Add("Failed to validate CANDIDATE_MANIFEST.json against Defender scan digests: $errMsg")
+        }
+    }
 }
 
 $scanCompletedUtc = [DateTime]::UtcNow

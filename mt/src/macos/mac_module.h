@@ -2,6 +2,15 @@
 #include <cstddef>
 #include <cstdint>
 
+// Mach-O may register the entry point's destructor before the destructors of
+// other translation units. The entry point owns shutdown, so module state must
+// exist before its constructor and remain valid until explicit shutdown ends.
+#if defined(__APPLE__) && defined(__clang__)
+#define MTS_MAC_PROCESS_STATE [[clang::no_destroy]] constinit
+#else
+#define MTS_MAC_PROCESS_STATE
+#endif
+
 namespace mts::mac {
 
 inline constexpr uint8_t kStellarisV462Arm64Uuid[16] = {

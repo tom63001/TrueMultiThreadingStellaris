@@ -1341,6 +1341,222 @@ void test_exception_unwind_and_reentrancy() {
 // ============================================================================
 // Suite 4: Single-Evaluation VERIFY=1 Fault Injection, Repair & Circuit Breaker
 // ============================================================================
+// Independent byte fixtures follow the game's layout, not the SDK constants.
+// The hash deliberately collides. The key bytes and current probe order decide.
+static std::atomic<uint32_t> key_hash_calls{};
+static uint32_t __fastcall fixture_flag_hash(uint32_t, const char*, uint32_t) {
+    ++key_hash_calls;
+    return 3u;
+}
+void test_flag_lookup_current_table() {
+    using namespace mts::e11;
+    StatefulWorld world{};
+    world.init_registries(false);
+    g_world = &world;
+    world.eval_first = {true, 27u, false};
+    world.eval_second = {true, 999u, false};
+    MockInputScope scope{};
+    MockTargetExtractorV462 ext{};
+    ext.set_name("root");
+    OwnedPdxStringV462 prefix;
+    prefix.set("flag_");
+    alignas(8) uint8_t table[24]{}, entries[10][64]{}, moved[10][64]{};
+    auto put = [](void* dst, size_t off, auto v) {
+        std::memcpy(static_cast<uint8_t*>(dst) + off, &v, sizeof(v));
+    };
+    auto set_key = [&](uint8_t* bucket, uint8_t dist, const std::string& s, uint16_t value) {
+        std::memset(bucket, 0, 64);
+        bucket[4] = dist;
+        if (s.size() < 16u) std::memcpy(bucket + 24, s.data(), s.size());
+        else put(bucket, 24, s.c_str());
+        put(bucket, 40, uint64_t(s.size()));
+        put(bucket, 48, uint64_t(s.size() < 16u ? 15u : s.size()));
+        put(bucket, 56, value);
+    };
+    put(table, 0, &entries[0][0]);
+    put(table, 12, uint32_t(3));
+    table[16] = 5;
+    auto env = make_v462_env(true);
+    env.fn_hash = &fixture_flag_hash;
+    env.flag_table = table;
+    configure_e11_v462_test_env(&env);
+    reset_opt_e11_dynflag_shortstr_stats_for_test();
+    key_hash_calls.store(0);
+    auto run = [&](uint16_t want, bool direct) {
+        world.reset_invocation(false);
+        const auto before = get_opt_e11_dynflag_shortstr_stats().live_key_hits;
+        uint16_t result = 0;
+        auto* p = test_invoke_resolve_v462(&result, &scope, &ext, &prefix.raw, nullptr, 1u);
+        check(p == &result && result == want, "live flag value matches new or relocated table");
+        check(world.resolve_calls.load() == 1 && world.rng_draws.load() == 1, "exactly one evaluation");
+        check(get_opt_e11_dynflag_shortstr_stats().live_key_hits == before + unsigned(direct), "expected lookup route");
+    };
+    run(0xffff, false); // A miss cannot survive registration in the very next call.
+    set_key(entries[3], 1, "other27", 18);
+    set_key(entries[4], 2, "flag_27", 85);
+    world.flag_db["flag_27"] = 85;
+    run(85, true);
+    set_key(entries[4], 2, "flag_27", 110);
+    world.flag_db["flag_27"] = 110;
+    run(110, true); // Identical key and allocation, changed value.
+    put(table, 0, &moved[0][0]);
+    set_key(moved[3], 1, "flag_27", 19);
+    set_key(moved[4], 2, "flag_27", 999);
+    world.flag_db["flag_27"] = 19;
+    run(19, true); // First occurrence wins. Do not retain the old address.
+    moved[3][4] = 0;
+    world.flag_db.erase("flag_27");
+    run(0xffff, false);
+    check(key_hash_calls.load() == 1, "reused only the key and hash");
+    prefix.set("flagX");
+    set_key(moved[3], 1, "flagX27", 200);
+    world.flag_db["flagX27"] = 200;
+    run(200, true);
+    check(key_hash_calls.load() == 2, "changed prefix in the same storage invalidates the hash");
+    put(moved[3], 48, uint64_t(1));
+    run(200, false); // invalid bucket capacity
+    put(moved[3], 48, uint64_t(15));
+    moved[3][4] = 0xff;
+    run(200, false);
+    moved[3][4] = 1;
+    put(table, 12, uint32_t(5));
+    run(200, false);
+    put(table, 12, uint32_t(3));
+    table[16] = 0;
+    run(200, false);
+    table[16] = 5;
+    const std::string long_name(245, 'x');
+    const std::string max_key = long_name + "4294967295";
+    prefix.set(long_name);
+    set_key(moved[3], 1, max_key, 65534);
+    world.eval_first = {true, 0xffffffffu, false};
+    world.flag_db[max_key] = 65534;
+    run(65534, true);
+    const auto valid = get_opt_e11_dynflag_shortstr_stats();
+    check(valid.verify_checks == 11u && valid.verify_mismatches == 0u, "all live and fallback names checked");
+    // Disagree deliberately. Verification must return the reference and trip.
+    put(moved[3], 56, uint16_t(42));
+    run(65534, true);
+    check(get_opt_e11_dynflag_shortstr_stats().circuit_breaker_tripped, "stale live value repaired and tripped");
+    configure_e11_v462_test_env(nullptr);
+    reset_opt_e11_dynflag_shortstr_stats_for_test();
+    g_world = nullptr;
+}
+
+namespace saved_fixture {
+static const void* first;
+static const void* second;
+static uint32_t calls;
+static bool named;
+static const void* __fastcall primary(const void*, uint16_t) { return first; }
+static const void* __fastcall secondary(const void*, uint16_t) { return second; }
+static uint8_t __fastcall is_named(const void*) { return named ? 1 : 0; }
+static void* __fastcall resolve(const void*, void* out, const void*, uint8_t) {
+    ++calls;
+    const uint64_t kind = 0x800;
+    const uint32_t id = 1;
+    std::memcpy(static_cast<uint8_t*>(out)+8, &kind, sizeof(kind));
+    std::memcpy(static_cast<uint8_t*>(out)+16, &id, sizeof(id));
+    return out;
+}
+static uint8_t __fastcall valid(const void*) { return 1; }
+static void __fastcall destroy(void*) {}
+}
+
+void test_saved_species_guards() {
+    using namespace mts::e11;
+    namespace f = saved_fixture;
+    StatefulWorld world{};
+    world.init_registries(false);
+    world.flag_db["sp@1"] = 33;
+    world.flag_db["sp@16777217"] = 44;
+    g_world = &world;
+
+    uint8_t table[24]{}, selector[416]{}, none[46]{}, saved[46]{}, species[32]{};
+    uint8_t pool[48]{}, slots[32]{};
+    uint8_t profiler = 0;
+    uintptr_t absent_vt[8]{}, saved_vt[8]{}, species_vt[2]{};
+    absent_vt[7] = 29;
+    saved_vt[7] = reinterpret_cast<uintptr_t>(&f::is_named);
+    species_vt[1] = 31;
+    auto put = [](void* dst, size_t off, auto v) {
+        std::memcpy(static_cast<uint8_t*>(dst) + off, &v, sizeof(v));
+    };
+    put(selector, 104, uint32_t(12));
+    put(selector, 400, uint16_t(26));
+    selector[408] = 1;
+    put(none, 0, &absent_vt[0]);
+    put(saved, 0, &saved_vt[0]);
+    put(saved, 8, uint64_t(0x800));
+    put(saved, 16, uint32_t(1));
+    put(saved, 44, uint16_t(26));
+    put(species, 8, &species_vt[0]);
+    put(species, 16, uint32_t(1));
+    put(pool, 24, &slots[0]);
+    put(pool, 32, uint32_t(2));
+    put(slots, 24, &species[0]);
+    const void* null_target = none;
+    const void* null_species = nullptr;
+    const void* live_pool = pool;
+    f::first = none;
+    f::second = saved;
+    f::named = true;
+    auto env = make_v462_env(false);
+    env.fn_resolve_target = &f::resolve;
+    env.fn_scope_is_valid = &f::valid;
+    env.fn_scope_dtor = &f::destroy;
+    env.flag_table = table;
+    env.fn_hash = &fixture_flag_hash;
+    env.species = {&f::primary, &f::secondary, &f::is_named, &null_target, &live_pool, &null_species, &profiler,
+                   reinterpret_cast<uintptr_t>(absent_vt), reinterpret_cast<uintptr_t>(saved_vt),
+                   reinterpret_cast<uintptr_t>(species_vt), 29u, 31u};
+    MockInputScope scope{};
+    OwnedPdxStringV462 text;
+    text.set("sp@");
+    auto probe = [&](uint32_t count, uint16_t want = 33) {
+        f::calls = 0;
+        uint16_t got = 0xffff;
+        test_invoke_resolve_v462(&got, &scope, selector, &text.raw, nullptr, 1u);
+        check(f::calls == count && got == want, "typed species or single original resolution");
+    };
+    configure_e11_v462_test_env(&env);
+    reset_opt_e11_dynflag_shortstr_stats_for_test();
+    probe(0);
+    f::first = saved; probe(1); f::first = none;
+    f::second = nullptr; probe(1); f::second = saved;
+    f::named = false; probe(1); f::named = true;
+    profiler = 1; probe(1); profiler = 0;
+    selector[408] = 0; probe(1); selector[408] = 1;
+    selector[104] = 13; probe(1); selector[104] = 12;
+    selector[32] = 1; probe(1); selector[32] = 0;
+    selector[392] = 1; probe(1); selector[392] = 0;
+    selector[400] = 27; probe(1); selector[400] = 26;
+    saved[28] = 1; probe(1); saved[28] = 0;
+    saved[8] = 1; probe(1); saved[8] = 0;
+    absent_vt[7] = 0; probe(1); absent_vt[7] = 29;
+    auto named_impl = saved_vt[7];
+    saved_vt[7] = 0; probe(1); saved_vt[7] = named_impl;
+    species_vt[1] = 0; probe(1); species_vt[1] = 31;
+    null_species = species; probe(1); null_species = nullptr;
+    live_pool = nullptr; probe(1); live_pool = pool;
+    pool[32] = 1; probe(1); pool[32] = 2;
+    species[19] = 1; probe(1); // Same slot, different handle generation.
+    saved[19] = 1; probe(0, 44);
+    saved[19] = species[19] = 0; probe(0);
+    check(get_opt_e11_dynflag_shortstr_stats().saved_species_hits == 3, "only proven bindings bypassed original");
+    env.verify_mode = true;
+    configure_e11_v462_test_env(&env);
+    reset_opt_e11_dynflag_shortstr_stats_for_test();
+    probe(1);
+    check(get_opt_e11_dynflag_shortstr_stats().verify_mismatches == 0, "binding shadow agrees");
+    saved[19] = species[19] = 1;
+    probe(1, 33);
+    check(get_opt_e11_dynflag_shortstr_stats().circuit_breaker_tripped, "wrong binding repaired and tripped");
+    configure_e11_v462_test_env(nullptr);
+    reset_opt_e11_dynflag_shortstr_stats_for_test();
+    g_world = nullptr;
+}
+
 void test_verify_circuit_breaker_single_eval() {
     StatefulWorld world{};
     world.init_registries(false);
@@ -1807,6 +2023,8 @@ int main() {
     test_stateful_single_evaluation_parity();
     test_245_to_255_by_1_to_10_cartesian_boundaries();
     test_exception_unwind_and_reentrancy();
+    test_flag_lookup_current_table();
+    test_saved_species_guards();
     test_verify_circuit_breaker_single_eval();
     test_four_state_switches_and_synthetic_lifecycle();
     test_multithreaded_stress();

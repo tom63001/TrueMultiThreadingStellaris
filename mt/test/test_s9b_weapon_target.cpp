@@ -17,6 +17,7 @@
 #include <vector>
 #include <windows.h>
 
+#include "mts_sdk/combat_target_view.h"
 #include "mts_sdk/ship_view.h"
 #include "win64_v462_9281/layouts.g.h"
 
@@ -1057,8 +1058,11 @@ void test_l2_layout_and_pe_signatures() {
 // ============================================================================
 
 void configure_harness_from_env(uint64_t verify_lim = 0u,
-                                decltype(&mock_check_focus_range) check_range = &mock_check_focus_range) {
+                                decltype(&mock_check_focus_range) check_range = &mock_check_focus_range,
+                                bool reuse = false, bool check = false) {
     mts::s9::S9bTestHarnessConfig cfg{};
+    cfg.reuse_damage = reuse;
+    cfg.check_damage = check;
     cfg.game_state             = g_env->game_state;
     cfg.ship_pool              = reinterpret_cast<const uint8_t*>(&g_env->ship_pool);
     cfg.null_ship              = &g_env->null_ship;
@@ -1435,6 +1439,29 @@ void test_10k_battle_parity_and_serial_mutation() {
     const mts::s9::S9bWeaponTargetStatsSnapshot snap3 = mts::s9::get_s9b_weapon_target_stats();
     CHECK_TRUE(snap3.hot_slice_builds == main_builds_after_warm,
                "0 rebuilds on repeated same-subtick query (camera view change invariant)");
+
+    // Compare against the independent scalar reference for all eight
+    // weapon templates, mixed hardening, missing layers, oversized attributes,
+    // stale handles, partial absorption and targeting ties in this fixture.
+    configure_harness_from_env(0, &mock_check_focus_range, true, true);
+    run_attacker_range(0u, 16u);
+    const auto checked = mts::s9::get_s9b_weapon_target_stats();
+    CHECK_TRUE(checked.damage_rechecks > 0u, "Shared absorption paths were exercised");
+    CHECK_TRUE(checked.damage_mismatches == 0u, "Uncached scores equal all reused scores");
+    CHECK_TRUE(par_mismatches.load() == 0u, "Score-check run preserves every winning target");
+    // Revisit a populated hot list with multiplayer reported. A stale
+    // per-slice class must not enable sharing in a different game mode.
+    *reinterpret_cast<int32_t*>(env->game_state + 0x24) = 2;
+    run_attacker_range(0u, 16u);
+    CHECK_TRUE(mts::s9::get_s9b_weapon_target_stats().damage_rechecks == checked.damage_rechecks,
+               "No single-player damage reuse in multiplayer");
+    *reinterpret_cast<int32_t*>(env->game_state + 0x24) = 1;
+    configure_harness_from_env(0, &mock_check_focus_range, true, false);
+    run_attacker_range(0u, 16u);
+    CHECK_TRUE(par_mismatches.load() == 0u, "Non-verifying damage cache preserves winning targets");
+    *reinterpret_cast<int32_t*>(env->game_state + 0x24) = 0;
+    configure_harness_from_env();
+
 
     // Standalone S9B2 (`0x00bb95c0`) score check across 500 targets
     MockWeapon score_wpn{};
@@ -2145,6 +2172,48 @@ void test_phase3i2_focus_handle_after_range_check() {
     g_env = nullptr;
 }
 
+static void test_rc11g_combat_target_views() {
+    namespace v462 = ::mts::sdk::gen::win64_v462_9281;
+    using EntryV = ::mts::sdk::WeaponSizeWeightEntryConstView<v462::SWeaponSizeWeightEntryLayout>;
+    using AttrV  = ::mts::sdk::TargetAttrConstView<v462::STargetAttrLayout>;
+
+    static_assert(v462::SWeaponSizeWeightEntryLayout::kKnownExactSize == 0x40u);
+    static_assert(v462::SWeaponSizeWeightEntryLayout::kShipSizeOffset.bytes() == 0x30u);
+    static_assert(v462::SWeaponSizeWeightEntryLayout::kWeightBonusOffset.bytes() == 0x38u);
+    static_assert(v462::STargetAttrLayout::kSizeFactorOffset.bytes() == 0x10u);
+    static_assert(v462::STargetAttrLayout::kShieldHardeningOffset.bytes() == 0x18u);
+    static_assert(v462::STargetAttrLayout::kArmorHardeningOffset.bytes() == 0x20u);
+    static_assert(v462::STargetAttrLayout::kVsModIdOffset.bytes() == 0x38u);
+
+    alignas(8) std::uint8_t entry_buf[v462::SWeaponSizeWeightEntryLayout::kKnownExactSize]{};
+    const void* const fake_size_tag = reinterpret_cast<const void*>(static_cast<std::uintptr_t>(0x77889900ULL));
+    const std::int64_t neg_bonus = -50000LL;
+    std::memcpy(entry_buf + v462::SWeaponSizeWeightEntryLayout::kShipSizeOffset.bytes(), &fake_size_tag, sizeof(fake_size_tag));
+    std::memcpy(entry_buf + v462::SWeaponSizeWeightEntryLayout::kWeightBonusOffset.bytes(), &neg_bonus, sizeof(neg_bonus));
+
+    const auto ev = EntryV::from_raw(entry_buf);
+    CHECK_TRUE(ev.ship_size() == fake_size_tag && ev.weight_bonus() == -50000LL,
+               "RC11-G SDK: WeaponSizeWeightEntryConstView reads ship_size (+0x30) and signed int64 weight_bonus (+0x38)");
+
+    alignas(8) std::uint8_t attr_a[v462::STargetAttrLayout::kMinReadableSize]{};
+    alignas(8) std::uint8_t attr_b[v462::STargetAttrLayout::kMinReadableSize]{};
+    std::memset(attr_a, 0xAA, sizeof(attr_a));
+    std::memset(attr_b, 0x55, sizeof(attr_b));
+    const std::int64_t fp3[3] = {12000LL, -500LL, 34000LL};
+    const std::int32_t vs_mod = 42;
+    std::memcpy(attr_a + v462::STargetAttrLayout::kSizeFactorOffset.bytes(), fp3, sizeof(fp3));
+    std::memcpy(attr_b + v462::STargetAttrLayout::kSizeFactorOffset.bytes(), fp3, sizeof(fp3));
+    std::memcpy(attr_a + v462::STargetAttrLayout::kVsModIdOffset.bytes(), &vs_mod, sizeof(vs_mod));
+    std::memcpy(attr_b + v462::STargetAttrLayout::kVsModIdOffset.bytes(), &vs_mod, sizeof(vs_mod));
+
+    const auto av = AttrV::from_raw(attr_a);
+    CHECK_TRUE(av.same_damage_fields(attr_b),
+               "RC11-G SDK: TargetAttrConstView::same_damage_fields compares exact (+0x10,+0x18,+0x20,+0x38) fields ignoring padding");
+    attr_b[v462::STargetAttrLayout::kVsModIdOffset.bytes()] ^= 0x01u;
+    CHECK_TRUE(!av.same_damage_fields(attr_b),
+               "RC11-G SDK: TargetAttrConstView::same_damage_fields detects 1-bit difference in vs_mod_id (+0x38)");
+}
+
 } // namespace
 
 int main() {
@@ -2162,6 +2231,7 @@ int main() {
     test_phase3i_pool_resolution();
     test_phase3i2_point_defense_sources();
     test_phase3i2_focus_handle_after_range_check();
+    test_rc11g_combat_target_views();
     std::fflush(stdout);
 
     std::printf("=== Summary: %d passed, %d failed ===\n", g_tests_passed, g_tests_failed);

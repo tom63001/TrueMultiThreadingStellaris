@@ -183,7 +183,7 @@ public:
         for (pthread_t t : workers_) {
             pthread_join(t, nullptr);
         }
-        workers_.clear();
+        decltype(workers_){}.swap(workers_);
 #endif
         started_.store(false, std::memory_order_release);
         active_total_ = 1u;
@@ -424,7 +424,7 @@ struct alignas(kAppleCacheLine) MacRenderRuntime {
     uint32_t hooks_failed = 0;
 };
 
-MacRenderRuntime g_mr{};
+MTS_MAC_PROCESS_STATE MacRenderRuntime g_mr{};
 
 static inline bool mac_float_arr_changed(const float* a, const float* b, size_t n, float eps) noexcept {
     for (size_t i = 0; i < n; ++i) {
@@ -3383,6 +3383,8 @@ void shutdown_opt_mac_render() {
     mac_set_midtick_pregate(nullptr);
 #endif
     g_mr.pool.shutdown();
+    decltype(g_mr.gal_removed_scratch){}.swap(g_mr.gal_removed_scratch);
+    decltype(g_mr.gal_active_scratch){}.swap(g_mr.gal_active_scratch);
     if (g_mr.app_nap_token != nullptr) {
         mac_release_app_nap_token(g_mr.app_nap_token);
         g_mr.app_nap_token = nullptr;

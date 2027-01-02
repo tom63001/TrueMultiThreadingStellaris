@@ -2,6 +2,6 @@
 
 namespace mts {
 
-inline constexpr const char* kMtsPluginVersion = "v1.2.0";
+inline constexpr const char* kMtsPluginVersion = "v1.2.1";
 
 } // namespace mts

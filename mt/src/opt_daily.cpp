@@ -413,7 +413,9 @@ struct alignas(64) DailyThreadStats {
     uint64_t focus_parallel_fast      = 0;
     uint64_t focus_fallback_finished  = 0;
     uint64_t focus_cards_evaluated    = 0;
-    uint64_t _pad[3]                  = {}; // 24 * 8 = 192B (3 exact 64B cache lines)
+    uint64_t sector_native_calls      = 0;
+    uint64_t sector_native_alternates = 0;
+    uint64_t sector_fast_verified     = 0;
 };
 #pragma warning(pop)
 static_assert(sizeof(DailyThreadStats) == 192, "DailyThreadStats must span exact 64B cache lines");
@@ -618,21 +620,21 @@ uint16_t __fastcall detour_sector_hop(
 {
     DailyThreadStats* const ts = get_daily_thread_stats();
     ++ts->sector_calls;
+    const SectorHopFn orig = AllowUnassigned ? g_daily.orig_sector_allow : g_daily.orig_sector_strict;
+    const auto native = [&]() {
+        ++ts->sector_native_calls;
+        return orig(src, dst, out_err, p_country_id, pp_sector, p_max_jumps);
+    };
 
     const uint8_t* gal_pool = read_global_ptr(daily_rva::kGalObjPoolPtr);
     const void*    null_gal = read_global_voidp(daily_rva::kNullGalObjPtr);
-    if (!gal_pool || !src || !dst || !out_err || !p_country_id || !pp_sector || !p_max_jumps) {
-        SectorHopFn orig = AllowUnassigned ? g_daily.orig_sector_allow : g_daily.orig_sector_strict;
-        return orig(src, dst, out_err, p_country_id, pp_sector, p_max_jumps);
+    if (!gal_pool || !null_gal || !src || !dst || !out_err || !p_country_id || !pp_sector || !p_max_jumps) {
+        return native();
     }
 
+    // Check before adding one to the signed high-water mark in the BFS.
     const int32_t max_id = read_galobj_pool_max_id(gal_pool);
-    const int32_t num_sys = max_id + 1;
-    // Vanilla uses signed int16_t node IDs (0..32767); fall back if ever exceeded.
-    if (num_sys <= 0 || num_sys > 32767) {
-        SectorHopFn orig = AllowUnassigned ? g_daily.orig_sector_allow : g_daily.orig_sector_strict;
-        return orig(src, dst, out_err, p_country_id, pp_sector, p_max_jumps);
-    }
+    if (max_id < 0 || max_id >= 32767) return native();
 
     const void* sector_obj = *pp_sector;
     const uint32_t allowed_sector_id = sector_obj
@@ -660,9 +662,22 @@ uint16_t __fastcall detour_sector_hop(
     ts->sector_bfs_runs          += s_bfs;
     ts->sector_bfs_nodes_visited += s_nodes;
 
+    // BFS proves a direct edge or the absence of any legal bounded path.
+    // On a multi-hop path, the engine can close a node via a longer route
+    // first (the hop estimate follows a weighted route). Its result can
+    // exceed the minimum or be unreachable. Preserve the original call,
+    // including its output argument, regardless of verification mode.
+    // Do not use an invalid source or a matrix-only rejection as proof.
+    if (s_self == 0 && s_pred == 0 && s_bfs == 0) return native();
+    if (fast_res > 1u && fast_res != daily_rva::kUnreachableHops) {
+        const uint16_t result = native();
+        if (result != fast_res) ++ts->sector_native_alternates;
+        return result;
+    }
+
     if (g_daily.verify_enabled) {
+        ++ts->sector_fast_verified;
         uint16_t out_err_van = *out_err;
-        SectorHopFn orig = AllowUnassigned ? g_daily.orig_sector_allow : g_daily.orig_sector_strict;
         const uint16_t van_res = orig(src, dst, &out_err_van, p_country_id, pp_sector, p_max_jumps);
         g_daily.verify_checks.fetch_add(1u, std::memory_order_relaxed);
         if (fast_res != van_res || out_err_fast != out_err_van) {
@@ -1960,6 +1975,9 @@ DailyStatsSnapshot get_opt_daily_stats() {
         s.sector_hop_lb_rejects    += ts.sector_hop_lb_rejects;
         s.sector_bfs_runs          += ts.sector_bfs_runs;
         s.sector_bfs_nodes_visited += ts.sector_bfs_nodes_visited;
+        s.sector_native_calls      += ts.sector_native_calls;
+        s.sector_native_alternates += ts.sector_native_alternates;
+        s.sector_fast_verified     += ts.sector_fast_verified;
         s.ship_batches             += ts.ship_batches;
         s.ship_deferred            += ts.ship_deferred;
         s.ship_inline_repairing    += ts.ship_inline_repairing;
@@ -2175,6 +2193,9 @@ void append_opt_daily_json(char* buf, size_t buf_cap, size_t* pos) {
         "\"sector_hop_lb_rejects\": %llu, "
         "\"sector_bfs_runs\": %llu, "
         "\"sector_bfs_nodes_visited\": %llu, "
+        "\"sector_native_calls\": %llu, "
+        "\"sector_native_alternates\": %llu, "
+        "\"sector_fast_verified\": %llu, "
         "\"ship_batches\": %llu, "
         "\"ship_deferred\": %llu, "
         "\"ship_inline_repairing\": %llu, "
@@ -2205,6 +2226,9 @@ void append_opt_daily_json(char* buf, size_t buf_cap, size_t* pos) {
         static_cast<unsigned long long>(s.sector_hop_lb_rejects),
         static_cast<unsigned long long>(s.sector_bfs_runs),
         static_cast<unsigned long long>(s.sector_bfs_nodes_visited),
+        static_cast<unsigned long long>(s.sector_native_calls),
+        static_cast<unsigned long long>(s.sector_native_alternates),
+        static_cast<unsigned long long>(s.sector_fast_verified),
         static_cast<unsigned long long>(s.ship_batches),
         static_cast<unsigned long long>(s.ship_deferred),
         static_cast<unsigned long long>(s.ship_inline_repairing),
@@ -2336,6 +2360,9 @@ void configure_opt_daily_d1_for_test(
         g_daily_thread_stats[i].sector_hop_lb_rejects    = 0;
         g_daily_thread_stats[i].sector_bfs_runs          = 0;
         g_daily_thread_stats[i].sector_bfs_nodes_visited = 0;
+        g_daily_thread_stats[i].sector_native_calls      = 0;
+        g_daily_thread_stats[i].sector_native_alternates = 0;
+        g_daily_thread_stats[i].sector_fast_verified     = 0;
     }
 }
 

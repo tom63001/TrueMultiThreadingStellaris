@@ -12,7 +12,7 @@ Runs and reconciles:
 Invariants:
   - Fail-closed on missing/invalid `--compile-commands`, missing/broken `--clang-extractor`,
     TU parse errors / `RecoveryExpr`s, missing expected production TUs, empty mandatory site sets,
-    target site-count floor drops (`205` Win64 v4.6.2, `102` Win64 v3.14, `75` macOS arm64),
+    target site-count floor drops (shared Win64 floors and 75 sites on macOS arm64),
     any `failed` or `needs_review` hook/patch site or uncovered table row, any unregistered or
     mutated handwritten SDK typed offset, or any unresolved legacy-vs-Clang value conflict.
   - Read-only against `mt/abi/**` (NEVER auto-refreshes `census_baseline.json` or ABI manifests).
@@ -62,8 +62,8 @@ PLATFORM_TARGETS: Dict[str, Tuple[str, ...]] = {
 }
 
 DEFAULT_TARGET_FLOORS: Dict[str, int] = {
-    "win64_v462_9281": 205,
-    "win64_v314_b9c5": 102,
+    "win64_v462_9281": verify_all.EXPECTED_MIN_TOTAL_OPT_SITES["4.6.2"],
+    "win64_v314_b9c5": verify_all.EXPECTED_MIN_TOTAL_OPT_SITES["3.14"],
     "macos_arm64_v462_9281": 75,
 }
 
@@ -554,6 +554,8 @@ def discover_expected_production_tus(
         if "win64_v462_9281" in active_targets:
             for p in sorted(src_root.glob("*.cpp")):
                 expected.append(p.relative_to(repo_root).as_posix())
+            for p in sorted((src_root / "render_v2").rglob("*.cpp")):
+                expected.append(p.relative_to(repo_root).as_posix())
         if "win64_v314_b9c5" in active_targets:
             v314_dir = src_root / "v314"
             if v314_dir.is_dir():
@@ -588,13 +590,8 @@ def extract_legacy_win64_target(
     target_id: str,
     floor_override: Optional[int],
 ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
-    src_root = repo_root / "mt" / "src"
     short_target = TARGET_SHORT_NAME[target_id]
-    if target_id == "win64_v462_9281":
-        opt_files = sorted(src_root.glob("opt_*.cpp"))
-    else:
-        v314_dir = src_root / "v314"
-        opt_files = sorted(p for p in v314_dir.glob("*.cpp") if p.name != "v314_dispatch.cpp") if v314_dir.is_dir() else []
+    opt_files = [Path(s) for s in verify_all.win64_opt_files(short_target, str(repo_root / "mt"))]
 
     records: List[Dict[str, Any]] = []
     per_module_counts: Dict[str, int] = {}
@@ -1066,12 +1063,19 @@ _RECORD_META_CONSTS_LOWER: Set[str] = {
 }
 
 
-def _module_rel_cpp_for_target(target_id: str, mod_name: str) -> str:
+def _module_rel_cpp_for_target(target_id: str, mod_name: str, production_tus: Sequence[str]) -> str:
     if target_id == "macos_arm64_v462_9281":
         return f"mt/src/macos/{mod_name}.cpp"
     if target_id == "win64_v314_b9c5":
         return f"mt/src/v314/{mod_name}.cpp"
-    return f"mt/src/{mod_name}.cpp"
+    # Consumers are identified by stem. A nested TU must participate in the
+    # same field and function checks as a file directly under mt/src.
+    direct = f"mt/src/{mod_name}.cpp"
+    matches = [rel for rel in production_tus if rel == direct or
+               (rel.startswith("mt/src/render_v2/") and rel.endswith(f"/{mod_name}.cpp"))]
+    if len(matches) > 1:
+        raise ReconciliationFatalError(f"Ambiguous production consumer {mod_name!r}: {matches}")
+    return matches[0] if matches else direct
 
 
 def _extract_layout_base_cpp(item: Dict[str, Any]) -> Tuple[str, str]:
@@ -2255,10 +2259,10 @@ def execute_reconciliation(args: argparse.Namespace) -> int:
                     analyzed_consumers = [
                         c
                         for c in sorted(declared_consumers)
-                        if _module_rel_cpp_for_target(tid, c) in analyzed_tu_by_rel
+                        if _module_rel_cpp_for_target(tid, c, expected_tus) in analyzed_tu_by_rel
                     ]
                     for req_consumer in analyzed_consumers:
-                        mod_rel_cpp = _module_rel_cpp_for_target(tid, req_consumer)
+                        mod_rel_cpp = _module_rel_cpp_for_target(tid, req_consumer, expected_tus)
                         mod_loc = first_mod_usage_loc.get((tid, rec.cpp_name, req_consumer), f"{mod_rel_cpp}:1")
                         c_contract = contracts_by_consumer.get(req_consumer)
                         req_fields = (
@@ -2342,7 +2346,7 @@ def execute_reconciliation(args: argparse.Namespace) -> int:
                 # Candidate consumers (e.g. opt_s7m_colony) must NOT yet consume generated layout headers
                 for cand_mod in sorted(candidate_consumers):
                     if cand_mod in mod_fields_map:
-                        cand_rel_cpp = _module_rel_cpp_for_target(tid, cand_mod)
+                        cand_rel_cpp = _module_rel_cpp_for_target(tid, cand_mod, expected_tus)
                         cand_loc = first_mod_usage_loc.get((tid, rec.cpp_name, cand_mod), f"{cand_rel_cpp}:1")
                         abi_discrepancies.append(
                             {
@@ -2366,7 +2370,7 @@ def execute_reconciliation(args: argparse.Namespace) -> int:
                 # Reverse check: any module consuming generated layout must be in `consumers`
                 for actual_mod in sorted(mod_fields_map.keys()):
                     if actual_mod not in declared_consumers and actual_mod not in candidate_consumers:
-                        act_rel_cpp = _module_rel_cpp_for_target(tid, actual_mod)
+                        act_rel_cpp = _module_rel_cpp_for_target(tid, actual_mod, expected_tus)
                         act_loc = first_mod_usage_loc.get((tid, rec.cpp_name, actual_mod), f"{act_rel_cpp}:1")
                         abi_discrepancies.append(
                             {
@@ -2391,7 +2395,7 @@ def execute_reconciliation(args: argparse.Namespace) -> int:
         for (u_tid, u_base_cpp), mod_map in sorted(usages_by_layout_mod_fields.items()):
             if u_tid in active_targets and (u_tid, u_base_cpp) not in known_records_by_tid_cpp:
                 for u_mod in sorted(mod_map.keys()):
-                    u_rel_cpp = _module_rel_cpp_for_target(u_tid, u_mod)
+                    u_rel_cpp = _module_rel_cpp_for_target(u_tid, u_mod, expected_tus)
                     u_loc = first_mod_usage_loc.get((u_tid, u_base_cpp, u_mod), f"{u_rel_cpp}:1")
                     abi_discrepancies.append(
                         {
@@ -2863,6 +2867,17 @@ def run_selftest() -> int:
         assert cleaned["repo_file"] == "mt/src/opt_s6_render.cpp", f"Unexpected repo_file: {cleaned['repo_file']}"
         assert "Alice" not in json.dumps(cleaned) and "alice" not in json.dumps(cleaned)
         assert_zero_sensitive_leaks(json.dumps(cleaned), "selftest_json")
+
+        nested = "mt/src/render_v2/bridge/rv2_fx_bridge.cpp"
+        target = "win64_v462_9281"
+        assert _module_rel_cpp_for_target(target, "rv2_fx_bridge", [nested]) == nested
+        assert _module_rel_cpp_for_target("win64_v314_b9c5", "rv2_fx_bridge", [nested]) == "mt/src/v314/rv2_fx_bridge.cpp"
+        try:
+            _module_rel_cpp_for_target(target, "rv2_fx_bridge", [nested, "mt/src/rv2_fx_bridge.cpp"])
+        except ReconciliationFatalError:
+            pass
+        else:
+            raise AssertionError("Duplicate module stems must not bypass ABI consumer checks.")
 
         # Verify _extract_layout_field_tag canonicalizes known fields & preserves unknown fields verbatim
         live_db = validate_abi.load_and_validate_abi(DEFAULT_REPO_ROOT / "mt" / "abi", DEFAULT_REPO_ROOT / "mt" / "src")

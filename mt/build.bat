@@ -77,8 +77,9 @@ cl /nologo /c /O2 /Oi /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /D
     /DMTS_ENABLE_OPT_S5_DAILY /DMTS_ENABLE_OPT_S6_RENDER ^
     /DMTS_ENABLE_OPT_S7_MONTHLY /DMTS_ENABLE_OPT_S7_INTERIOR /DMTS_ENABLE_OPT_S7_POPMOD ^
     /DMTS_ENABLE_OPT_S8_DAILY /DMTS_ENABLE_OPT_S9_COMBAT ^
-    /DMTS_ENABLE_OPT_E11_DYNFLAG_SHORTSTR /DMTS_ENABLE_OPT_MESH_DYN_CB ^
-    /DMTS_ENABLE_V314_MODULES ^
+    /DMTS_ENABLE_OPT_E11_DYNFLAG_SHORTSTR /DMTS_ENABLE_OPT_MESH_DYN_CB /DMTS_ENABLE_OPT_MESH_PIPELINE /DMTS_ENABLE_OPT_MESH_INSTANCE /DMTS_ENABLE_OPT_J6_B38030_RO_MOD_LOOKUP /DMTS_ENABLE_OPT_TRAIL_VB ^
+    /DMTS_ENABLE_OPT_PARTICLE_VB_STREAM /DMTS_ENABLE_OPT_PARTICLE_UPDATE ^
+    /DMTS_ENABLE_RENDER_V2 /DMTS_ENABLE_V314_MODULES ^
     /I"%ROOT%src" !SDK_INC! !MIMALLOC_INC! /Fo"%OBJ%\\" ^
     "%ROOT%src\config.cpp" ^
     "%ROOT%src\hook.cpp" ^
@@ -116,6 +117,19 @@ cl /nologo /c /O2 /Oi /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /D
     "%ROOT%src\opt_s9_combat.cpp" ^
     "%ROOT%src\opt_e11_dynflag_shortstr.cpp" ^
     "%ROOT%src\opt_mesh_dyn_cb.cpp" ^
+    "%ROOT%src\opt_mesh_pipeline.cpp" ^
+    "%ROOT%src\opt_mesh_instance.cpp" ^
+    "%ROOT%src\opt_j6_b38030_ro_mod_lookup.cpp" ^
+    "%ROOT%src\opt_trail_vb.cpp" ^
+    "%ROOT%src\opt_particle_vb_stream.cpp" ^
+    "%ROOT%src\opt_particle_update.cpp" ^
+    "%ROOT%src\render_v2\gpu_scene\rv2_gpu_scene.cpp" ^
+    "%ROOT%src\render_v2\gpu_fx\rv2_gpu_fx.cpp" ^
+    "%ROOT%src\render_v2\pipeline\rv2_midtick_scheduler.cpp" ^
+    "%ROOT%src\render_v2\pipeline\rv2_pipeline_controller.cpp" ^
+    "%ROOT%src\render_v2\bridge\rv2_scene_bridge.cpp" ^
+    "%ROOT%src\render_v2\bridge\rv2_fx_bridge.cpp" ^
+    "%ROOT%src\render_v2\bridge\rv2_pipeline_bridge.cpp" ^
     "%ROOT%src\v314\v314_dispatch.cpp" ^
     "%ROOT%src\v314\opt_v314_allocator.cpp" ^
     "%ROOT%src\v314\opt_v314_fastmath.cpp" ^
@@ -172,6 +186,19 @@ link /nologo /DLL /OPT:REF /OPT:ICF /PDBALTPATH:%%_PDB%% ^
     "%OBJ%\opt_s9_combat.obj" ^
     "%OBJ%\opt_e11_dynflag_shortstr.obj" ^
     "%OBJ%\opt_mesh_dyn_cb.obj" ^
+    "%OBJ%\opt_mesh_pipeline.obj" ^
+    "%OBJ%\opt_mesh_instance.obj" ^
+    "%OBJ%\opt_j6_b38030_ro_mod_lookup.obj" ^
+    "%OBJ%\opt_trail_vb.obj" ^
+    "%OBJ%\opt_particle_vb_stream.obj" ^
+    "%OBJ%\opt_particle_update.obj" ^
+    "%OBJ%\rv2_gpu_scene.obj" ^
+    "%OBJ%\rv2_gpu_fx.obj" ^
+    "%OBJ%\rv2_midtick_scheduler.obj" ^
+    "%OBJ%\rv2_pipeline_controller.obj" ^
+    "%OBJ%\rv2_scene_bridge.obj" ^
+    "%OBJ%\rv2_fx_bridge.obj" ^
+    "%OBJ%\rv2_pipeline_bridge.obj" ^
     "%OBJ%\v314_dispatch.obj" ^
     "%OBJ%\opt_v314_allocator.obj" ^
     "%OBJ%\opt_v314_fastmath.obj" ^
@@ -192,7 +219,7 @@ if errorlevel 1 exit /b 1
 copy /Y "%BUILD%\stellaris_mt.dll" "%BUILD%\version.dll" >nul
 if exist "%BUILD%\stellaris_mt.ini" del /Q "%BUILD%\stellaris_mt.ini" >nul 2>&1
 
-echo [6/7] Building standalone self-test executables (37 suites)...
+echo [6/7] Building standalone self-test executables (44 suites)...
 cl /nologo /O2 /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
     /I"%ROOT%src" !SDK_INC! /Fo"%OBJ%\\" /Fe"%BUILD%\test_hook.exe" ^
     "%ROOT%test\test_hook.cpp" ^
@@ -549,6 +576,106 @@ if exist "%ROOT%test\test_mesh_dyn_cb.cpp" (
     if errorlevel 1 exit /b 1
 )
 
+if exist "%ROOT%test\test_mesh_pipeline.cpp" (
+    cl /nologo /O2 /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
+        /I"%ROOT%src" !SDK_INC! /Fo"%OBJ%\\" /Fe"%BUILD%\test_mesh_pipeline.exe" ^
+        "%ROOT%test\test_mesh_pipeline.cpp" ^
+        "%OBJ%\hook.obj" ^
+        "%OBJ%\opt_mesh_dyn_cb.obj" ^
+        "%OBJ%\opt_mesh_instance.obj" ^
+        "%OBJ%\opt_mesh_pipeline.obj" ^
+        /link kernel32.lib user32.lib
+    if errorlevel 1 exit /b 1
+)
+
+if exist "%ROOT%test\test_mesh_instance.cpp" (
+    cl /nologo /O2 /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
+        /I"%ROOT%src" !SDK_INC! /Fo"%OBJ%\\" /Fe"%BUILD%\test_mesh_instance.exe" ^
+        "%ROOT%test\test_mesh_instance.cpp" ^
+        "%OBJ%\hook.obj" ^
+        "%OBJ%\opt_mesh_dyn_cb.obj" ^
+        "%OBJ%\opt_mesh_instance.obj" ^
+        "%OBJ%\opt_mesh_pipeline.obj" ^
+        /link kernel32.lib user32.lib
+    if errorlevel 1 exit /b 1
+)
+
+if exist "%ROOT%test\test_opt_j6_b38030_ro_mod_lookup.cpp" (
+    cl /nologo /O2 /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
+        /I"%ROOT%src" !SDK_INC! /Fo"%OBJ%\\" /Fe"%BUILD%\test_opt_j6_b38030_ro_mod_lookup.exe" ^
+        "%ROOT%test\test_opt_j6_b38030_ro_mod_lookup.cpp" ^
+        "%OBJ%\hook.obj" ^
+        "%OBJ%\opt_j6_b38030_ro_mod_lookup.obj" ^
+        /link kernel32.lib user32.lib
+    if errorlevel 1 exit /b 1
+)
+
+if exist "%ROOT%test\test_trail_vb.cpp" (
+    cl /nologo /O2 /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
+        /I"%ROOT%src" !SDK_INC! /Fo"%OBJ%\\" /Fe"%BUILD%\test_trail_vb.exe" ^
+        "%ROOT%test\test_trail_vb.cpp" ^
+        "%OBJ%\hook.obj" ^
+        "%OBJ%\opt_trail_vb.obj" ^
+        /link kernel32.lib user32.lib
+    if errorlevel 1 exit /b 1
+)
+
+if exist "%ROOT%test\test_particle_vb_stream.cpp" (
+    cl /nologo /O2 /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
+        /I"%ROOT%src" !SDK_INC! /Fo"%OBJ%\\" /Fe"%BUILD%\test_particle_vb_stream.exe" ^
+        "%ROOT%test\test_particle_vb_stream.cpp" ^
+        "%OBJ%\hook.obj" ^
+        "%OBJ%\opt_particle_vb_stream.obj" ^
+        /link kernel32.lib user32.lib
+    if errorlevel 1 exit /b 1
+)
+
+if exist "%ROOT%test\test_particle_update.cpp" (
+    cl /nologo /O2 /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
+        /I"%ROOT%src" !SDK_INC! /Fo"%OBJ%\\" /Fe"%BUILD%\test_particle_update.exe" ^
+        "%ROOT%test\test_particle_update.cpp" ^
+        "%OBJ%\hook.obj" ^
+        "%OBJ%\opt_particle_update.obj" ^
+        /link kernel32.lib user32.lib
+    if errorlevel 1 exit /b 1
+)
+
+if exist "%ROOT%test\test_render_gpu.cpp" (
+    cl /nologo /O2 /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
+        /I"%ROOT%src" /Fo"%OBJ%\\" /Fe"%BUILD%\test_render_gpu.exe" ^
+        "%ROOT%test\test_render_gpu.cpp" ^
+        /link kernel32.lib d3d11.lib d3dcompiler.lib
+    if errorlevel 1 exit /b 1
+)
+
+if exist "%ROOT%test\test_rv2_gpu_scene.cpp" (
+    cl /nologo /O2 /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
+        /I"%ROOT%src" !SDK_INC! /Fo"%OBJ%\\" /Fe"%BUILD%\test_rv2_gpu_scene.exe" ^
+        "%ROOT%test\test_rv2_gpu_scene.cpp" ^
+        "%OBJ%\rv2_gpu_scene.obj" ^
+        /link kernel32.lib user32.lib
+    if errorlevel 1 exit /b 1
+)
+
+if exist "%ROOT%test\test_rv2_gpu_fx.cpp" (
+    cl /nologo /O2 /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
+        /I"%ROOT%src" !SDK_INC! /Fo"%OBJ%\\" /Fe"%BUILD%\test_rv2_gpu_fx.exe" ^
+        "%ROOT%test\test_rv2_gpu_fx.cpp" ^
+        "%OBJ%\rv2_gpu_fx.obj" ^
+        /link kernel32.lib user32.lib
+    if errorlevel 1 exit /b 1
+)
+
+if exist "%ROOT%test\test_rv2_pipeline.cpp" (
+    cl /nologo /O2 /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
+        /I"%ROOT%src" !SDK_INC! /Fo"%OBJ%\\" /Fe"%BUILD%\test_rv2_pipeline.exe" ^
+        "%ROOT%test\test_rv2_pipeline.cpp" ^
+        "%OBJ%\rv2_midtick_scheduler.obj" ^
+        "%OBJ%\rv2_pipeline_controller.obj" ^
+        /link kernel32.lib user32.lib
+    if errorlevel 1 exit /b 1
+)
+
 if exist "%ROOT%test\test_v314_alloc_math.cpp" (
     cl /nologo /O2 /EHsc /MT /W4 /std:c++20 /DNDEBUG /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
         /DMI_STATIC_LIB /DMI_BUILD_RELEASE /DMI_DEBUG=0 ^
@@ -628,6 +755,6 @@ echo.
 echo [OK] Universal (v4.6.2 + v3.14.1592653) Build Succeeded:
 echo   DLL  : %BUILD%\version.dll (and %BUILD%\stellaris_mt.dll)
 echo   TOOL : %BUILD%\rip_profiler.exe
-echo   TESTS: 37 suites (test_hook, test_mem_diag, test_target_detect, 28 v4.6.2/dual suites, 6 v3.14 suites)
+echo   TESTS: 44 suites (test_hook, test_mem_diag, test_target_detect, 35 v4.6.2/dual suites, 6 v3.14 suites)
 endlocal
 exit /b 0

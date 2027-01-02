@@ -185,15 +185,20 @@ ALLOWED_EMPTY_OPT_MODULES_V462: Set[str] = {
     "opt_s7_monthly.cpp",
     "opt_s8_daily.cpp",
     "opt_s9_combat.cpp",
+    "opt_mesh_pipeline.cpp",  # Delegates 0x01c45740 exclusively via opt_mesh_dyn_cb bridge (zero RVA overlap)
 }
 
 EXPECTED_MIN_MODULE_SITES_V462: Dict[str, int] = {
-    "opt_ai.cpp": 7,
+    "opt_ai.cpp": 21,  # 7 detours and 14 guarded 9281 code patches
     "opt_allocator.cpp": 7,
     "opt_daily.cpp": 10,
     "opt_distmatrix.cpp": 1,
     "opt_e11_dynflag_shortstr.cpp": 1,
+    "opt_j6_b38030_ro_mod_lookup.cpp": 1,
     "opt_mesh_dyn_cb.cpp": 4,
+    "opt_mesh_instance.cpp": 3,
+    "opt_particle_update.cpp": 4,
+    "opt_particle_vb_stream.cpp": 5,
     "opt_micro.cpp": 9,
     "opt_s4_ai.cpp": 14,
     "opt_s4_daily.cpp": 12,
@@ -215,6 +220,10 @@ EXPECTED_MIN_MODULE_SITES_V462: Dict[str, int] = {
     "opt_s9c_ship_dmgmath.cpp": 9,
     "opt_s9d_sys3d_render.cpp": 4,
     "opt_scheduler.cpp": 21,
+    "opt_trail_vb.cpp": 1,
+    "rv2_fx_bridge.cpp": 2,
+    "rv2_pipeline_bridge.cpp": 6,
+    "rv2_scene_bridge.cpp": 9,
 }
 
 EXPECTED_MIN_MODULE_SITES_V314: Dict[str, int] = {
@@ -231,7 +240,7 @@ EXPECTED_MIN_MODULE_SITES_V314: Dict[str, int] = {
 }
 
 EXPECTED_MIN_TOTAL_OPT_SITES: Dict[str, int] = {
-    "4.6.2": 210,
+    "4.6.2": 255,
     "3.14": 103,
 }
 
@@ -3148,21 +3157,11 @@ def verify_source_hook_contracts(quiet: bool = False) -> int:
       - Verifies 0 unresolved RVAs or signatures (`rva is not None`, `sig is not None`)
       - Verifies signature lengths (`>= 12B` for detours, `>= 4B` for patches)
       - Verifies cross-module RVA uniqueness per target
-      - Verifies per-module and per-target site-count baseline floors (`205` for 4.6.2, `102` for 3.14)
+      - Verifies module and target site counts against the configured floors
     """
     errors = 0
-    target_globs = [
-        ("4.6.2", sorted(glob.glob(os.path.join(ROOT, "src", "opt_*.cpp")))),
-        (
-            "3.14",
-            sorted(
-                p
-                for p in glob.glob(os.path.join(ROOT, "src", "v314", "*.cpp"))
-                if os.path.basename(p) != "v314_dispatch.cpp"
-            ),
-        ),
-    ]
-    for target, opt_files in target_globs:
+    for target in ("4.6.2", "3.14"):
+        opt_files = win64_opt_files(target)
         per_mod_counts: Dict[str, int] = {}
         rva_owners: Dict[int, Tuple[str, str]] = {}
         total_sites = 0
@@ -3283,14 +3282,20 @@ def _resolve_site_loc_file_and_line(site_loc: str, src_path: str, repo_root: str
     return normalize_repo_rel_path(src_path, repo_root=repo_root), 1
 
 
-def _get_win64_opt_files(target_cli: str, mt_root: str = ROOT) -> List[str]:
+def win64_opt_files(target_cli: str, mt_root: str = ROOT) -> List[str]:
+    """List modules for the source, PE and Clang reconciliation checks."""
     if target_cli == "3.14":
         return sorted(
             p
             for p in glob.glob(os.path.join(mt_root, "src", "v314", "*.cpp"))
             if os.path.basename(p) != "v314_dispatch.cpp"
         )
-    return sorted(glob.glob(os.path.join(mt_root, "src", "opt_*.cpp")))
+    # The RV2 bridges also install hooks. Include them in the same collision
+    # and signature audit as the top-level modules on the 9281 target.
+    return sorted(
+        glob.glob(os.path.join(mt_root, "src", "opt_*.cpp"))
+        + glob.glob(os.path.join(mt_root, "src", "render_v2", "bridge", "*.cpp"))
+    )
 
 
 def collect_win64_target_hook_records(
@@ -3305,7 +3310,7 @@ def collect_win64_target_hook_records(
     cli_target = resolve_cli_target_name(target_key)
     target_id = resolve_target_id(cli_target)
     repo_root = os.path.dirname(os.path.abspath(mt_root))
-    opt_files = _get_win64_opt_files(cli_target, mt_root=mt_root)
+    opt_files = win64_opt_files(cli_target, mt_root=mt_root)
 
     records: List[HookPatchSiteRecord] = []
     per_mod_counts: Dict[str, int] = {}
@@ -3898,7 +3903,16 @@ def run_hook_signature_negative_selftests(abi_dir: str = str(DEFAULT_ABI_DIR)) -
         print("  [FAIL] Negative self-test failed: site-count floor drop on 4.6.2 unexpectedly passed!")
         errors += 1
 
-    # 6b. Missing / corrupt `--abi-dir` fail-closed tests + `--export-records-json` round-trip (`205` & `102` sites)
+    # A missing RV2 site must also fail when the total is still high enough.
+    for mod in ("rv2_fx_bridge.cpp", "rv2_pipeline_bridge.cpp", "rv2_scene_bridge.cpp"):
+        sim_v462 = dict(EXPECTED_MIN_MODULE_SITES_V462)
+        sim_v462[mod] -= 1
+        sim_v462["opt_s6_render.cpp"] += 1
+        if not validate_target_site_count_floors("4.6.2", sim_v462, EXPECTED_MIN_TOTAL_OPT_SITES["4.6.2"], quiet=True):
+            print(f"  [FAIL] Negative self-test failed: missing site in {mod} unexpectedly passed!")
+            errors += 1
+
+    # 6b. Missing / corrupt `--abi-dir` fail-closed tests + `--export-records-json` round-trip
     with tempfile.TemporaryDirectory(prefix="mts_verify_abi_selftest_") as abi_tmp:
         troot = Path(abi_tmp)
         _, miss_err = verify_abi_target_identity("4.6.2", abi_dir=str(troot / "missing_abi"), quiet=True)
@@ -4002,7 +4016,8 @@ def run_hook_signature_negative_selftests(abi_dir: str = str(DEFAULT_ABI_DIR)) -
     if errors == 0:
         print(
             "  [PASS] Negative hook/sig & ABI manifest self-tests: sig=None, <12B detour, <5B patch, "
-            "unresolved RVA/sig, site-count drop, missing/corrupt --abi-dir & 205/102 JSON round-trip all verified"
+            "unresolved RVA/sig, site-count drop, missing/corrupt --abi-dir & "
+            f"{EXPECTED_MIN_TOTAL_OPT_SITES['4.6.2']}/{EXPECTED_MIN_TOTAL_OPT_SITES['3.14']} JSON round-trip all verified"
         )
 
     # 7. Also verify live repository source hook contracts (205 v4.6.2 + 102 v3.14 sites)
@@ -4107,11 +4122,6 @@ def verify_stellaris_target(
         hook_table_src = V314_DISPATCH_CPP
         submit_batch_rva = V314_SUBMIT_BATCH_RVA
         audited_non_pdata = AUDITED_NON_PDATA_DETOURS_V314
-        opt_files = sorted(
-            p
-            for p in glob.glob(os.path.join(ROOT, "src", "v314", "*.cpp"))
-            if os.path.basename(p) != "v314_dispatch.cpp"
-        )
     else:
         if tls_rva == V462_TLS_RVA:
             print(f"  [PASS] v4.6.2 PE TLS AddressOfIndex RVA == 0x{tls_rva:08x}")
@@ -4121,8 +4131,8 @@ def verify_stellaris_target(
         hook_table_src = DLLMAIN_CPP
         submit_batch_rva = V462_SUBMIT_BATCH_RVA
         audited_non_pdata = AUDITED_NON_PDATA_DETOURS_V462
-        opt_files = sorted(glob.glob(os.path.join(ROOT, "src", "opt_*.cpp")))
 
+    opt_files = win64_opt_files(target)
     md = Cs(CS_ARCH_X86, CS_MODE_64)
     md.detail = True
 

@@ -1561,7 +1561,7 @@ struct alignas(kAppleCacheLine) MacAiRuntimeState {
     BypassCanCountryUseFn orig_bypass_can_use = nullptr;
 };
 
-MacAiRuntimeState g_ai{};
+MTS_MAC_PROCESS_STATE MacAiRuntimeState g_ai{};
 
 MacAiThreadCache* get_or_alloc_ai_tls() noexcept {
 #if defined(__APPLE__)
@@ -2158,7 +2158,7 @@ const MacCountryBypassSnapshot* get_or_build_country_snapshot(
     return raw_chosen;
 }
 
-void gc_retired_snapshots_single_threaded() {
+void gc_retired_snapshots_single_threaded(bool release_storage = false) {
     std::lock_guard<std::mutex> rlk(g_ai.retire_mtx);
     const bool had_any = !g_ai.retired_graphs.empty() || !g_ai.retired_country_snaps.empty();
     if (had_any) {
@@ -2168,6 +2168,10 @@ void gc_retired_snapshots_single_threaded() {
         }
         g_ai.retired_graphs.clear();
         g_ai.retired_country_snaps.clear();
+    }
+    if (release_storage) {
+        decltype(g_ai.retired_graphs){}.swap(g_ai.retired_graphs);
+        decltype(g_ai.retired_country_snaps){}.swap(g_ai.retired_country_snaps);
     }
 }
 
@@ -2752,11 +2756,11 @@ void shutdown_opt_mac_ai() {
 
     {
         std::lock_guard<std::mutex> lk(g_ai.shared_snap_mtx);
-        g_ai.shared_snap_pool.clear();
+        decltype(g_ai.shared_snap_pool){}.swap(g_ai.shared_snap_pool);
         g_ai.shared_pool_epoch = 0u;
     }
 
-    gc_retired_snapshots_single_threaded();
+    gc_retired_snapshots_single_threaded(/*release_storage=*/true);
 
 #if defined(__APPLE__)
     if (g_ai.tls_key_ok) {

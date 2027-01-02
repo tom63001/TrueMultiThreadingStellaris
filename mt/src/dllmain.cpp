@@ -11,6 +11,17 @@
 #include "opt_s9_combat.h"
 #include "opt_e11_dynflag_shortstr.h"
 #include "opt_mesh_dyn_cb.h"
+#include "opt_mesh_pipeline.h"
+#include "opt_mesh_instance.h"
+#include "opt_j6_b38030_ro_mod_lookup.h"
+#include "opt_trail_vb.h"
+#include "opt_particle_vb_stream.h"
+#include "opt_particle_update.h"
+#ifdef MTS_ENABLE_RENDER_V2
+#include "render_v2/bridge/rv2_scene_bridge.h"
+#include "render_v2/bridge/rv2_fx_bridge.h"
+#include "render_v2/bridge/rv2_pipeline_bridge.h"
+#endif
 #include "probe.h"
 #include "target_detect.h"
 #include "v314/v314_dispatch.h"
@@ -86,6 +97,17 @@ static mts::OptModuleResult g_res_s8_daily{};
 static mts::OptModuleResult g_res_s9_combat{};
 static mts::OptModuleResult g_res_e11_dynflag_shortstr{};
 static mts::OptModuleResult g_res_mesh_dyn_cb{};
+static mts::OptModuleResult g_res_mesh_pipeline{};
+static mts::OptModuleResult g_res_mesh_instance{};
+static mts::OptModuleResult g_res_j6_b38030_ro_mod_lookup{};
+static mts::OptModuleResult g_res_trail_vb{};
+static mts::OptModuleResult g_res_particle_vb_stream{};
+static mts::OptModuleResult g_res_particle_update{};
+#ifdef MTS_ENABLE_RENDER_V2
+static mts::OptModuleResult g_res_rv2_scene{};
+static mts::OptModuleResult g_res_rv2_fx{};
+static mts::OptModuleResult g_res_rv2_pipeline{};
+#endif
 
 static void append_module_entry(
     char* buf, size_t buf_cap, size_t* pos,
@@ -182,9 +204,48 @@ static void emit_all_opt_modules_json(char* buf, size_t buf_cap, size_t* pos) {
     append_module_entry(buf, buf_cap, pos, "e11_dynflag_shortstr", nullptr,                 true);
 #endif
 #ifdef MTS_ENABLE_OPT_MESH_DYN_CB
-    append_module_entry(buf, buf_cap, pos, "mesh_dyn_cb", &mts::mesh_cb::append_opt_mesh_dyn_cb_json, false);
+    append_module_entry(buf, buf_cap, pos, "mesh_dyn_cb", &mts::mesh_cb::append_opt_mesh_dyn_cb_json, true);
 #else
-    append_module_entry(buf, buf_cap, pos, "mesh_dyn_cb", nullptr,                          false);
+    append_module_entry(buf, buf_cap, pos, "mesh_dyn_cb", nullptr,                          true);
+#endif
+#ifdef MTS_ENABLE_OPT_MESH_PIPELINE
+    append_module_entry(buf, buf_cap, pos, "mesh_pipeline", &mts::mesh_pipe::append_opt_mesh_pipeline_json, true);
+#else
+    append_module_entry(buf, buf_cap, pos, "mesh_pipeline", nullptr,                        true);
+#endif
+#ifdef MTS_ENABLE_OPT_MESH_INSTANCE
+    append_module_entry(buf, buf_cap, pos, "mesh_instance", &mts::mesh_inst::append_opt_mesh_instance_json, true);
+#else
+    append_module_entry(buf, buf_cap, pos, "mesh_instance", nullptr,                        true);
+#endif
+#ifdef MTS_ENABLE_OPT_J6_B38030_RO_MOD_LOOKUP
+    append_module_entry(buf, buf_cap, pos, "j6_b38030_ro_mod_lookup", &mts::j6::append_opt_j6_b38030_ro_mod_lookup_json, true);
+#else
+    append_module_entry(buf, buf_cap, pos, "j6_b38030_ro_mod_lookup", nullptr,              true);
+#endif
+#ifdef MTS_ENABLE_OPT_TRAIL_VB
+    append_module_entry(buf, buf_cap, pos, "trail_vb",    &mts::trail_vb::append_opt_trail_vb_json, true);
+#else
+    append_module_entry(buf, buf_cap, pos, "trail_vb",    nullptr,                          true);
+#endif
+#ifdef MTS_ENABLE_OPT_PARTICLE_VB_STREAM
+    append_module_entry(buf, buf_cap, pos, "particle_vb_stream", &mts::particle_vb::append_opt_particle_vb_stream_json, true);
+#else
+    append_module_entry(buf, buf_cap, pos, "particle_vb_stream", nullptr,                   true);
+#endif
+#ifdef MTS_ENABLE_OPT_PARTICLE_UPDATE
+    append_module_entry(buf, buf_cap, pos, "particle_update",    &mts::particle_update::append_opt_particle_update_json, true);
+#else
+    append_module_entry(buf, buf_cap, pos, "particle_update",    nullptr,                   true);
+#endif
+#ifdef MTS_ENABLE_RENDER_V2
+    append_module_entry(buf, buf_cap, pos, "rv2_scene",          &mts::rv2::bridge::append_rv2_scene_bridge_json,    true);
+    append_module_entry(buf, buf_cap, pos, "rv2_fx",             &mts::rv2::bridge::append_rv2_fx_bridge_json,       true);
+    append_module_entry(buf, buf_cap, pos, "rv2_pipeline",       &mts::rv2::bridge::append_rv2_pipeline_bridge_json, false);
+#else
+    append_module_entry(buf, buf_cap, pos, "rv2_scene",          nullptr,                   true);
+    append_module_entry(buf, buf_cap, pos, "rv2_fx",             nullptr,                   true);
+    append_module_entry(buf, buf_cap, pos, "rv2_pipeline",       nullptr,                   false);
 #endif
     mts::mts_json_appendf(buf, buf_cap, pos, "\n  }");
 }
@@ -198,6 +259,9 @@ static bool any_opt_feature_requested() {
            mts::mts_env_bool(L"MTS_OPT_ZEN_SPIN", false) ||
            mts::mts_env_bool(L"MTS_OPT_TTAS", false) ||
            mts::mts_env_bool(L"MTS_OPT_AI", false) ||
+           mts::mts_env_bool(L"MTS_AI_ORDERED_ECONOMY", false) ||
+           mts::mts_env_bool(L"MTS_AI_ORDERED_DISPATCH", false) ||
+           mts::mts_env_bool(L"MTS_AI_FLEET_CLOAK_CONTEXT", false) ||
            mts::mts_env_bool(L"MTS_OPT_DAILY", false) ||
            mts::mts_env_bool(L"MTS_OPT_MICRO", false) ||
            mts::mts_env_bool(L"MTS_OPT_S4_DAILY", false) ||
@@ -212,6 +276,14 @@ static bool any_opt_feature_requested() {
            mts::mts_env_bool(L"MTS_OPT_S9_COMBAT", false) ||
            mts::mts_env_bool(L"MTS_OPT_DYNFLAG_SHORTSTR", false) ||
            mts::mts_env_bool(L"MTS_OPT_MESH_DYN_CB", false) ||
+           mts::mts_env_bool(L"MTS_OPT_MESH_PIPELINE", false) ||
+           mts::mts_env_bool(L"MTS_OPT_MESH_INSTANCE", false) ||
+           mts::mts_env_bool(L"MTS_OPT_J6_B38030", false) ||
+           mts::mts_env_bool(L"MTS_OPT_TRAIL_VB", false) ||
+           mts::mts_env_bool(L"MTS_OPT_PARTICLE_VB_STREAM", false) ||
+           mts::mts_env_bool(L"MTS_OPT_PARTICLE_UPDATE", false) ||
+           mts::mts_env_bool(L"MTS_OPT_PARTICLE_UPDATE_V2", false) ||
+           mts::mts_env_bool(L"MTS_RV2_ENABLE", false) ||
            mts::mts_env_bool(L"MTS_OPT_V314_POPS", false) ||
            mts::mts_env_bool(L"MTS_OPT_V314_TRADE", false) ||
            mts::mts_env_bool(L"MTS_MEM_DIAG", false) ||
@@ -475,6 +547,44 @@ static void init_for_stellaris(HMODULE dll_mod) {
     log_opt_result(g_res_mesh_dyn_cb);
 #endif
 
+#ifdef MTS_ENABLE_OPT_MESH_INSTANCE
+    g_res_mesh_instance = mts::mesh_inst::init_opt_mesh_instance(ctx);
+    log_opt_result(g_res_mesh_instance);
+#endif
+
+#ifdef MTS_ENABLE_OPT_MESH_PIPELINE
+    g_res_mesh_pipeline = mts::mesh_pipe::init_opt_mesh_pipeline(ctx);
+    log_opt_result(g_res_mesh_pipeline);
+#endif
+
+#ifdef MTS_ENABLE_OPT_J6_B38030_RO_MOD_LOOKUP
+    g_res_j6_b38030_ro_mod_lookup = mts::j6::init_opt_j6_b38030_ro_mod_lookup(ctx);
+    log_opt_result(g_res_j6_b38030_ro_mod_lookup);
+#endif
+#ifdef MTS_ENABLE_OPT_TRAIL_VB
+    g_res_trail_vb = mts::trail_vb::init_opt_trail_vb(ctx);
+    log_opt_result(g_res_trail_vb);
+#endif
+
+#ifdef MTS_ENABLE_OPT_PARTICLE_VB_STREAM
+    g_res_particle_vb_stream = mts::particle_vb::init_opt_particle_vb_stream(ctx);
+    log_opt_result(g_res_particle_vb_stream);
+#endif
+
+#ifdef MTS_ENABLE_OPT_PARTICLE_UPDATE
+    g_res_particle_update = mts::particle_update::init_opt_particle_update(ctx);
+    log_opt_result(g_res_particle_update);
+#endif
+
+#ifdef MTS_ENABLE_RENDER_V2
+    g_res_rv2_scene = mts::rv2::bridge::init_rv2_scene_bridge(ctx);
+    log_opt_result(g_res_rv2_scene);
+    g_res_rv2_fx = mts::rv2::bridge::init_rv2_fx_bridge(ctx);
+    log_opt_result(g_res_rv2_fx);
+    g_res_rv2_pipeline = mts::rv2::bridge::init_rv2_pipeline_bridge(ctx);
+    log_opt_result(g_res_rv2_pipeline);
+#endif
+
     // 3. Install probe timing hooks (after opt modules so double-hook protection is automatic)
     mts::probe_set_opt_modules_json_cb(&emit_all_opt_modules_json);
     if (g_res_allocator.installed) {
@@ -508,6 +618,10 @@ static void init_for_stellaris(HMODULE dll_mod) {
             mts::probe_flush_json("init", true);
             mts::probe_start_flush_thread();
         }
+    } else if (g_res_j6_b38030_ro_mod_lookup.installed && mts::mts_env_bool(L"MTS_OPT_J6_B38030_VERIFY", false)) {
+        // Short-run diagnostic visibility even when profiling hooks are disabled.
+        mts::probe_flush_json("shadow_init", true);
+        mts::probe_start_flush_thread();
     }
 }
 
@@ -532,6 +646,47 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
                     mts::mem_diag_shutdown();
                     // Flush final probe JSON BEFORE tearing down opt modules so JSON captures final opt stats
                     mts::probe_core_shutdown(terminating);
+#ifdef MTS_ENABLE_RENDER_V2
+                    if (g_res_rv2_pipeline.enabled) {
+                        mts::rv2::bridge::shutdown_rv2_pipeline_bridge(terminating);
+                    }
+                    if (g_res_rv2_fx.enabled) {
+                        mts::rv2::bridge::shutdown_rv2_fx_bridge(terminating);
+                    }
+                    if (g_res_rv2_scene.enabled) {
+                        mts::rv2::bridge::shutdown_rv2_scene_bridge(terminating);
+                    }
+#endif
+#ifdef MTS_ENABLE_OPT_J6_B38030_RO_MOD_LOOKUP
+                    if (g_res_j6_b38030_ro_mod_lookup.enabled) {
+                        mts::j6::shutdown_opt_j6_b38030_ro_mod_lookup(terminating);
+                    }
+#endif
+#ifdef MTS_ENABLE_OPT_TRAIL_VB
+                    if (g_res_trail_vb.enabled) {
+                        mts::trail_vb::shutdown_opt_trail_vb(terminating);
+                    }
+#endif
+#ifdef MTS_ENABLE_OPT_PARTICLE_UPDATE
+                    if (g_res_particle_update.enabled) {
+                        mts::particle_update::shutdown_opt_particle_update(terminating);
+                    }
+#endif
+#ifdef MTS_ENABLE_OPT_PARTICLE_VB_STREAM
+                    if (g_res_particle_vb_stream.enabled) {
+                        mts::particle_vb::shutdown_opt_particle_vb_stream(terminating);
+                    }
+#endif
+#ifdef MTS_ENABLE_OPT_MESH_PIPELINE
+                    if (g_res_mesh_pipeline.enabled) {
+                        mts::mesh_pipe::shutdown_opt_mesh_pipeline(terminating);
+                    }
+#endif
+#ifdef MTS_ENABLE_OPT_MESH_INSTANCE
+                    if (g_res_mesh_instance.enabled) {
+                        mts::mesh_inst::shutdown_opt_mesh_instance(terminating);
+                    }
+#endif
 #ifdef MTS_ENABLE_OPT_MESH_DYN_CB
                     if (g_res_mesh_dyn_cb.enabled) {
                         mts::mesh_cb::shutdown_opt_mesh_dyn_cb(terminating);
