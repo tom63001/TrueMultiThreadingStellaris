@@ -30,7 +30,7 @@
 
 #include <windows.h>
 #include <d3d11.h>
-#include <dxgi.h>
+#include "rv2_test_adapter.h"
 
 #include <algorithm>
 #include <array>
@@ -3869,7 +3869,7 @@ void test_v22_battleship_16_emitters_stamping_and_1t_vs_16t_pixel_parity(
     std::printf("[PASS] Test 11 (V2.2): 64-battleship 6..16-emitter all-ship stamping + direct emitter enqueue parity + THREADS=1 vs 16 max_pixel_diff==0 (0 COM leaks)\n");
 }
 
-void run_all_tests_for_driver(
+bool run_all_tests_for_driver(
     PfnD3D11CreateDevice fn_create, D3D_DRIVER_TYPE driver_type, const char* label, BenchMetrics* out_bm)
 {
     D3D_FEATURE_LEVEL fl_req = D3D_FEATURE_LEVEL_11_0;
@@ -3881,21 +3881,18 @@ void run_all_tests_for_driver(
         nullptr, driver_type, nullptr, 0u, &fl_req, 1u, D3D11_SDK_VERSION,
         dev.put(), &fl_got, ctx.put());
     CHECK(SUCCEEDED(hr) && dev && ctx);
-    if (FAILED(hr) || !dev || !ctx) return;
+    if (FAILED(hr) || !dev || !ctx) return false;
 
-    // Query adapter description via DXGI COM interface for transparent hardware evidence
-    char adapter_utf8[256]{"<unknown>"};
-    {
-        TestCom<IDXGIDevice>  dxgi_dev{};
-        TestCom<IDXGIAdapter> adapter{};
-        if (SUCCEEDED(dev->QueryInterface(__uuidof(IDXGIDevice), reinterpret_cast<void**>(dxgi_dev.put()))) &&
-            SUCCEEDED(dxgi_dev->GetAdapter(adapter.put()))) {
-            DXGI_ADAPTER_DESC ad{};
-            if (SUCCEEDED(adapter->GetDesc(&ad))) {
-                ::WideCharToMultiByte(CP_UTF8, 0, ad.Description, -1, adapter_utf8, sizeof(adapter_utf8), nullptr, nullptr);
-            }
-        }
+    DXGI_ADAPTER_DESC1 desc{};
+    const bool identified = rv2_test::describe_adapter(dev.get(), desc);
+    CHECK(identified);
+    if (!identified) return false;
+    if (driver_type == D3D_DRIVER_TYPE_HARDWARE && rv2_test::is_software(desc)) {
+        std::puts("[DRIVER] Default adapter is software. Hardware timing requires a physical GPU.");
+        return false;
     }
+    char adapter_utf8[256]{"<unknown>"};
+    ::WideCharToMultiByte(CP_UTF8, 0, desc.Description, -1, adapter_utf8, sizeof(adapter_utf8), nullptr, nullptr);
     std::printf("\n====================================================================\n");
     std::printf("[DRIVER] %s — Adapter: %s (FL=0x%x)\n", label, adapter_utf8, static_cast<unsigned>(fl_got));
     std::printf("====================================================================\n");
@@ -3916,11 +3913,26 @@ void run_all_tests_for_driver(
     if (out_bm) *out_bm = bm;
 
     CHECK(dev->GetDeviceRemovedReason() == S_OK);
+    return true;
 }
 
 } // namespace
 
 int main(int argc, char** argv) {
+    // Cover both DXGI software reporting paths and an unflagged basic driver.
+    DXGI_ADAPTER_DESC1 sample{};
+    sample.VendorId = 0x10deu;
+    CHECK(!rv2_test::is_software(sample));
+    sample.Flags = DXGI_ADAPTER_FLAG_SOFTWARE;
+    CHECK(rv2_test::is_software(sample));
+    sample.Flags = 0;
+    sample.VendorId = 0x1414u;
+    sample.DeviceId = 0x008cu;
+    CHECK(rv2_test::is_software(sample));
+    sample = {};
+    ::wcscpy_s(sample.Description, L"Microsoft Basic Render Driver");
+    CHECK(rv2_test::is_software(sample));
+
     bool run_hw   = true;
     bool run_warp = true;
     for (int i = 1; i < argc; ++i) {
@@ -3944,10 +3956,11 @@ int main(int argc, char** argv) {
     BenchMetrics hw_bm{}, warp_bm{};
     if (fn_create) {
         if (run_hw) {
-            run_all_tests_for_driver(fn_create, D3D_DRIVER_TYPE_HARDWARE, "HARDWARE", &hw_bm);
+            run_hw = run_all_tests_for_driver(fn_create, D3D_DRIVER_TYPE_HARDWARE, "HARDWARE", &hw_bm);
+            CHECK(run_hw || run_warp); // --hw explicitly requires a physical GPU.
         }
         if (run_warp) {
-            run_all_tests_for_driver(fn_create, D3D_DRIVER_TYPE_WARP, "WARP", &warp_bm);
+            CHECK(run_all_tests_for_driver(fn_create, D3D_DRIVER_TYPE_WARP, "WARP", &warp_bm));
         }
     }
 

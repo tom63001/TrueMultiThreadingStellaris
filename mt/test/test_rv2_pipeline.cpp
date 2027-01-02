@@ -25,6 +25,7 @@
 #endif
 
 #include <windows.h>
+#include "rv2_test_adapter.h"
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -349,7 +350,11 @@ struct DynamicD3D11Loader {
         HRESULT hr = fn(
             nullptr, dt, nullptr, 0u, &fl, 1u, kD3d11SdkVersion, out_dev.put(), &out_fl, out_ctx.put());
         if (SUCCEEDED(hr)) {
-            if (out_is_warp) *out_is_warp = prefer_warp;
+            if (out_is_warp) {
+                DXGI_ADAPTER_DESC1 desc{};
+                if (!rv2_test::describe_adapter(out_dev.get(), desc)) return false;
+                *out_is_warp = prefer_warp || rv2_test::is_software(desc);
+            }
             return true;
         }
         if (!prefer_warp) {
@@ -1035,7 +1040,7 @@ void verify_gpu_pipeline_render_pass(
         RV2_CHECK(ctrl.threading_caps().DriverCommandLists == 1);
         RV2_CHECK(ctrl.stats().active_record_mode == Rv2RecordMode::DeferredCommandList);
     }
-    if (force_fallback_packets) {
+    if (force_fallback_packets || ctrl.threading_caps().DriverCommandLists == 0) {
         RV2_CHECK(ctrl.stats().active_record_mode == Rv2RecordMode::PrepackagedPacketStream);
         RV2_CHECK(ctrl.stats().deferred_ctx_degradations >= 1u);
     }

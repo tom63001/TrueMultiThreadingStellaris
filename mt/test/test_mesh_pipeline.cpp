@@ -1590,12 +1590,13 @@ void test_fix4_barrier_cb_refresh_wpo_and_diag_switches() {
         SyntheticFixture fx;
         ObjectArena arena;
         std::vector<uint8_t> queue_mixed, queue_rigid;
-        const int32_t vb0 = 0, e0 = 0, t_neg = -1;
-        add_mesh_item(fx, arena, queue_mixed, 1, 2, &vb0, &e0, &t_neg, 0, 0, false, false, nullptr, nullptr, 0, nullptr, 6, -1);
-        add_mesh_item(fx, arena, queue_mixed, 2, 1, &vb0, &e0, &t_neg, 0, 0, true,  false, nullptr, nullptr, 0, nullptr, 6, -1);
+        // add_mesh_item reads one entry per submesh, including the second rigid submesh.
+        const int32_t vbs[2] = {0, 0}, effects[2] = {0, 0}, textures[2] = {-1, -1};
+        add_mesh_item(fx, arena, queue_mixed, 1, 2, vbs, effects, textures, 0, 0, false, false, nullptr, nullptr, 0, nullptr, 6, -1);
+        add_mesh_item(fx, arena, queue_mixed, 2, 1, vbs, effects, textures, 0, 0, true,  false, nullptr, nullptr, 0, nullptr, 6, -1);
 
-        add_mesh_item(fx, arena, queue_rigid, 1, 2, &vb0, &e0, &t_neg, 0, 0, false, false, nullptr, nullptr, 0, nullptr, 6, -1);
-        add_mesh_item(fx, arena, queue_rigid, 2, 2, &vb0, &e0, &t_neg, 0, 0, false, false, nullptr, nullptr, 0, nullptr, 6, -1);
+        add_mesh_item(fx, arena, queue_rigid, 1, 2, vbs, effects, textures, 0, 0, false, false, nullptr, nullptr, 0, nullptr, 6, -1);
+        add_mesh_item(fx, arena, queue_rigid, 2, 2, vbs, effects, textures, 0, 0, false, false, nullptr, nullptr, 0, nullptr, 6, -1);
 
         // 4a. barrier_bypass_all rejects mixed batch with 0 draws, passes pure rigid batch
         {
@@ -1651,7 +1652,7 @@ void test_fix4_barrier_cb_refresh_wpo_and_diag_switches() {
             // has_std = 3, custom_srv_base_slot = 5 -> slot 5 >= 3!
             fx3.init_effect(14, fx3.prog_a, fx3.state_wrap_bs_opaque, fx3.state_wrap_ds_less, 3, 0);
             const int32_t e_small_std = 14;
-            add_mesh_item(fx3, arena3, q, 1, 1, &vb0, &e_small_std, &t_neg, 0, 0, false, false, nullptr, nullptr, 0, fx3.tex_objs[2], 5, -1);
+            add_mesh_item(fx3, arena3, q, 1, 1, vbs, &e_small_std, textures, 0, 0, false, false, nullptr, nullptr, 0, fx3.tex_objs[2], 5, -1);
             MeshPipelineConfig cfg{};
             cfg.enabled = true;
             cfg.min_batch_items = 1u;

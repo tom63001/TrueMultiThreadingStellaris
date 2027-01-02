@@ -29,6 +29,8 @@
 #include "mts_sdk/render_pacing_view.h"
 #include "win64_v462_9281/layouts.g.h"
 
+#include "rv2_test_adapter.h"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -694,10 +696,16 @@ void blend_cpu_reference(float dst[4], const Rv2Float4& src, uint32_t blend_mode
     }
 }
 
-void run_gpu_functional_suite(const D3d11Loader& loader, uint32_t driver_type, const char* tag) {
+bool run_gpu_functional_suite(const D3d11Loader& loader, uint32_t driver_type, const char* tag) {
     Rv2ComPtr<Rv2ID3D11Device>        dev;
     Rv2ComPtr<Rv2ID3D11DeviceContext> ctx;
     RV2_CHECK(loader.create_device(driver_type, dev, ctx));
+    DXGI_ADAPTER_DESC1 desc{};
+    RV2_CHECK(rv2_test::describe_adapter(dev.get(), desc));
+    if (driver_type == kDriverTypeHardware && rv2_test::is_software(desc)) {
+        std::puts("[DRIVER] Default adapter is software. Hardware timing requires a physical GPU.");
+        return false;
+    }
 
     Rv2Config cfg{};
     cfg.enable           = true;
@@ -1798,6 +1806,7 @@ void run_gpu_functional_suite(const D3d11Loader& loader, uint32_t driver_type, c
         std::printf("[PASS] [%s] V2.1 4x4 flipbook sub-UV + animated vColorBlend + ToLinear*0.8 parity & "
                     "0 unresolved white-ball leakage\n", tag);
     }
+    return true;
 }
 
 // ============================================================================
@@ -1817,6 +1826,8 @@ BenchMetrics run_hardware_microbenchmark_1250k(const D3d11Loader& loader) {
     Rv2ComPtr<Rv2ID3D11Device>        dev;
     Rv2ComPtr<Rv2ID3D11DeviceContext> ctx;
     RV2_CHECK(loader.create_device(kDriverTypeHardware, dev, ctx));
+    DXGI_ADAPTER_DESC1 desc{};
+    RV2_CHECK(rv2_test::describe_adapter(dev.get(), desc) && !rv2_test::is_software(desc));
 
     OffscreenTarget rt;
     rt.init(dev.get(), 1920u, 1080u);
@@ -2136,13 +2147,15 @@ int main(int argc, char** argv) {
         test_rc11g_particle_fx_sdk_views();
         test_cpu_emitter_drain_and_rng_zero_drift();
 
+        RV2_CHECK(!(warp_only && hw_only));
         D3d11Loader loader;
         if (!warp_only) {
-            run_gpu_functional_suite(loader, kDriverTypeHardware, "Hardware");
-            (void)run_hardware_microbenchmark_1250k(loader);
+            const bool physical = run_gpu_functional_suite(loader, kDriverTypeHardware, "Hardware");
+            RV2_CHECK(physical || !hw_only);
+            if (physical) (void)run_hardware_microbenchmark_1250k(loader);
         }
         if (!hw_only) {
-            run_gpu_functional_suite(loader, kDriverTypeWarp, "WARP");
+            RV2_CHECK(run_gpu_functional_suite(loader, kDriverTypeWarp, "WARP"));
         }
 
         std::puts("=== [ALL PASS] test_rv2_gpu_fx completed with 0 failures and 0 COM leaks ===");
