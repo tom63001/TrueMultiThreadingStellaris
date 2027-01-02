@@ -473,9 +473,14 @@ struct AiBypassQueryTestEnv {
     AiDistResult* (__fastcall* orig_dist_weighted)(void* country, AiDistResult* out, void* src, void* dst) = nullptr;
     uint64_t  verify_limit = 0;
     MtLogFn   log_fn       = nullptr;
+    void (__fastcall* orig_ai_tptn)(void** arr_ptr, int32_t begin, int32_t end, int32_t mode) = nullptr;
+    void (__fastcall* orig_ai_tpt1)(void* pfor_ctx, void** arr_ptr) = nullptr;
+    bool      ordered_dispatch = false;
 };
 void          ai_test_configure_bypass_query_env(const AiBypassQueryTestEnv* env);
 uint64_t      ai_test_compute_country_weight(uintptr_t exe_base, const void* ai_country) noexcept;
 AiDistResult* ai_test_invoke_bypass_dist_weighted(void* country, AiDistResult* out, void* src, void* dst);
+void          ai_test_invoke_parallel_tptn(void** arr_ptr, int32_t begin, int32_t end, int32_t mode);
+void          ai_test_invoke_parallel_tpt1(void* pfor_ctx, void** arr_ptr);
 
 } // namespace mts
