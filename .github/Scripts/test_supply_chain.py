@@ -1176,6 +1176,7 @@ def test_4_release_gate_provenance_and_tamper_rejection(tmp_root: str) -> None:
         zip_file: str = win_zip_p,
         rep_win_file: str = rep_w,
         rep_mac_file: str = rep_m,
+        evidence_file: str = ev_p,
     ) -> subprocess.CompletedProcess[str]:
         return _run_py_script(
             "verify_release_gate.py",
@@ -1197,7 +1198,7 @@ def test_4_release_gate_provenance_and_tamper_rejection(tmp_root: str) -> None:
                 "--security-report-win64", rep_win_file,
                 "--security-report-macos", rep_mac_file,
                 "--release-exists", "false",
-                "--evidence-file", ev_p,
+                "--evidence-file", evidence_file,
             ],
         )
 
@@ -1242,6 +1243,25 @@ def test_4_release_gate_provenance_and_tamper_rejection(tmp_root: str) -> None:
         f.write(raw_zip)
     _assert_rc(run_gate(zip_file=tampered_zip), False, "Candidate ZIP modified by 1 byte")
     print("  [PASS] 1-byte candidate ZIP modification cleanly rejected by release gate")
+
+    # 4f. Live evidence is written by hand, so ambiguous or non-finite values must not pass
+    evidence = open(ev_p, "r", encoding="utf-8").read()
+    bad_ev_p = os.path.join(rdir, "bad_evidence.json")
+    for old, new, reason in (
+        ('"shadow_verify_mismatches": 0', '"shadow_verify_mismatches": 7, "shadow_verify_mismatches": 0', "duplicate JSON key"),
+        ('"simulated_days": 30', '"simulated_days": NaN', "simulated_days"),
+        ('"simulated_days": 30', '"simulated_days": 1e999', "simulated_days"),
+        ('"require_v314_live": true', '"require_v314_live": null', "require_v314_live"),
+        ('"require_v314_live": true', '"require_v314_live": 0', "require_v314_live"),
+    ):
+        assert old in evidence
+        with open(bad_ev_p, "w", encoding="utf-8") as f:
+            f.write(evidence.replace(old, new, 1))
+        res = run_gate(evidence_file=bad_ev_p)
+        _assert_rc(res, False, f"Live evidence with {new}")
+        if "[RELEASE GATE BLOCKED]" not in res.stderr or reason not in res.stderr:
+            raise AcceptanceTestFailure(f"Live evidence with {new} rejected for the wrong reason: {res.stderr}")
+    print("  [PASS] Duplicate keys, non-finite simulated_days & non-boolean require_v314_live rejected")
 
 
 def _audit_yaml_structure_and_actions(yaml_path: str, is_workflow: bool = True) -> List[str]:
