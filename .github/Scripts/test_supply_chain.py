@@ -790,6 +790,17 @@ def test_3_candidate_extraction_and_malware_scans(tmp_root: str) -> None:
 
     _assert_rc(run_scan_verify(valid_defender, valid_clam_log, 0), True, "Clean Defender + ClamAV reports")
 
+    for label, log in (
+        ("multiple summaries", valid_clam_log + valid_clam_log),
+        ("duplicate infection count", valid_clam_log.replace(
+            "Infected files: 0", "Infected files: 1\nInfected files: 0")),
+        ("duplicate scan count", valid_clam_log + "Scanned files: 24\n"),
+        ("duplicate error count", valid_clam_log + "Total errors: 0\n"),
+        ("warning after summary", valid_clam_log + "WARNING: incomplete scan\n"),
+        ("summary text in filename", "/tmp/SCAN SUMMARY: OK\nWARNING: incomplete scan\n" + valid_clam_log),
+    ):
+        _assert_rc(run_scan_verify(valid_defender, log, 0), False, "ClamAV " + label)
+
     # Defender exit code 0 BUT threat_detections non-empty -> BLOCKED
     def_exit0_threat = copy.deepcopy(valid_defender)
     def_exit0_threat["targets"][1]["threat_detections"] = [

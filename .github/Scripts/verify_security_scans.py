@@ -320,19 +320,22 @@ def validate_clamav_report(
         line = raw_line.strip()
         if not line:
             continue
-        if "SCAN SUMMARY" in line:
+        if line == "SCAN SUMMARY" or re.fullmatch(r"-+\s+SCAN SUMMARY\s+-+", line):
+            if in_summary:
+                raise MalwareScanVerificationError("ClamAV log contains multiple SCAN SUMMARY sections.")
             in_summary = True
             continue
-        if not in_summary:
-            for pat in CLAMAV_FORBIDDEN_LINE_PATTERNS:
-                if pat.search(line):
-                    raise MalwareScanVerificationError(
-                        "ClamAV log contains infection, warning, error, or skipped/excluded file notice."
-                    )
-        else:
+        if any(pat.search(line) for pat in CLAMAV_FORBIDDEN_LINE_PATTERNS):
+            raise MalwareScanVerificationError(
+                "ClamAV log contains infection, warning, error, or skipped/excluded file notice."
+            )
+        if in_summary:
             m = CLAMAV_SUMMARY_KV_RE.match(line)
             if m:
-                summary_kv[m.group(1).strip()] = m.group(2).strip()
+                key = m.group(1).strip()
+                if key in summary_kv and key in ("Scanned files", "Infected files", "Total errors"):
+                    raise MalwareScanVerificationError(f"ClamAV SCAN SUMMARY repeats '{key}'.")
+                summary_kv[key] = m.group(2).strip()
 
     for req_key in ("Scanned files", "Infected files"):
         if req_key not in summary_kv:
