@@ -2540,8 +2540,19 @@ static bool is_interactive_midtick_main_thread(uintptr_t exe_base) noexcept {
     return *reinterpret_cast<const uint8_t*>(tls_block + mts::sdk::win64_v462_9281::ai::kTlsIsMainThreadByte.bytes()) != 0u;
 }
 
-static void __fastcall detour_ai_parallel_tptn(void** arr_ptr, int32_t begin, int32_t end, int32_t mode) {
+// Marks one AI update dispatch. The destructor also runs when a country update
+// throws. A depth left above zero would make every later tick look nested.
+struct AiUpdateDepthGuard {
     const uint32_t prev_depth = g_ai.in_update_ai.fetch_add(1u, std::memory_order_acq_rel);
+    AiUpdateDepthGuard() noexcept = default;
+    AiUpdateDepthGuard(const AiUpdateDepthGuard&) = delete;
+    AiUpdateDepthGuard& operator=(const AiUpdateDepthGuard&) = delete;
+    ~AiUpdateDepthGuard() noexcept { g_ai.in_update_ai.fetch_sub(1u, std::memory_order_acq_rel); }
+};
+
+static void __fastcall detour_ai_parallel_tptn(void** arr_ptr, int32_t begin, int32_t end, int32_t mode) {
+    const AiUpdateDepthGuard depth_guard;
+    const uint32_t prev_depth = depth_guard.prev_depth;
     if (prev_depth == 0u) {
         gc_retired_snapshots_single_threaded();
         g_ai.ai_tick_gen.fetch_add(1u, std::memory_order_acq_rel);
@@ -2569,8 +2580,6 @@ static void __fastcall detour_ai_parallel_tptn(void** arr_ptr, int32_t begin, in
     } else {
         g_ai.orig_ai_tptn(arr_ptr, begin, end, mode);
     }
-
-    g_ai.in_update_ai.fetch_sub(1u, std::memory_order_acq_rel);
 }
 
 // ============================================================================
@@ -2596,7 +2605,8 @@ static void __fastcall detour_ai_parallel_tptn(void** arr_ptr, int32_t begin, in
 //        while workers claim all `W` heavy war mega-empires!
 // ============================================================================
 static void __fastcall detour_ai_parallel_tpt1(void* pfor_ctx_v, void** arr_ptr) {
-    const uint32_t prev_depth = g_ai.in_update_ai.fetch_add(1u, std::memory_order_acq_rel);
+    const AiUpdateDepthGuard depth_guard;
+    const uint32_t prev_depth = depth_guard.prev_depth;
     if (prev_depth == 0u) {
         gc_retired_snapshots_single_threaded();
         g_ai.ai_tick_gen.fetch_add(1u, std::memory_order_acq_rel);
@@ -2604,7 +2614,6 @@ static void __fastcall detour_ai_parallel_tpt1(void* pfor_ctx_v, void** arr_ptr)
 
     if (!pfor_ctx_v || !arr_ptr || !*arr_ptr) {
         g_ai.orig_ai_tpt1(pfor_ctx_v, arr_ptr);
-        g_ai.in_update_ai.fetch_sub(1u, std::memory_order_acq_rel);
         return;
     }
 
@@ -2619,7 +2628,6 @@ static void __fastcall detour_ai_parallel_tpt1(void* pfor_ctx_v, void** arr_ptr)
         // Do not mutate the engine descriptor or feed it the LPT permutation.
         local_ctx.max_tasks = 1;
         g_ai.orig_ai_tpt1(&local_ctx, arr_ptr);
-        g_ai.in_update_ai.fetch_sub(1u, std::memory_order_acq_rel);
         return;
     }
 
@@ -2672,8 +2680,6 @@ static void __fastcall detour_ai_parallel_tpt1(void* pfor_ctx_v, void** arr_ptr)
     } else {
         g_ai.orig_ai_tpt1(ctx_to_pass, arr_ptr);
     }
-
-    g_ai.in_update_ai.fetch_sub(1u, std::memory_order_acq_rel);
 }
 
 static void __fastcall detour_diplo_parallel_chunk(void* ctx, void* range) {
@@ -3078,17 +3084,31 @@ void ai_test_configure_bypass_query_env(const AiBypassQueryTestEnv* env) {
         g_ai.orig_dist_weighted = env->orig_dist_weighted;
         g_ai.verify_limit       = env->verify_limit;
         g_ai.log_fn             = env->log_fn;
+        g_ai.orig_ai_tptn       = env->orig_ai_tptn;
+        g_ai.orig_ai_tpt1       = env->orig_ai_tpt1;
+        g_ai.ordered_dispatch   = env->ordered_dispatch;
         g_ai.topology_epoch.fetch_add(1u, std::memory_order_acq_rel);
     } else {
         g_ai.exe_base           = 0u;
         g_ai.orig_dist_weighted = nullptr;
         g_ai.verify_limit       = 0u;
         g_ai.log_fn             = nullptr;
+        g_ai.orig_ai_tptn       = nullptr;
+        g_ai.orig_ai_tpt1       = nullptr;
+        g_ai.ordered_dispatch   = false;
     }
 }
 
 uint64_t ai_test_compute_country_weight(uintptr_t exe_base, const void* ai_country) noexcept {
     return compute_ai_country_weight(exe_base, ai_country);
+}
+
+void ai_test_invoke_parallel_tptn(void** arr_ptr, int32_t begin, int32_t end, int32_t mode) {
+    detour_ai_parallel_tptn(arr_ptr, begin, end, mode);
+}
+
+void ai_test_invoke_parallel_tpt1(void* pfor_ctx, void** arr_ptr) {
+    detour_ai_parallel_tpt1(pfor_ctx, arr_ptr);
 }
 
 AiDistResult* ai_test_invoke_bypass_dist_weighted(void* country, AiDistResult* out, void* src, void* dst) {

@@ -11,9 +11,11 @@
 #include <cstdarg>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <memory>
 #include <queue>
 #include <random>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <tuple>
@@ -986,6 +988,30 @@ void mock_p3e_capture_log(const char* fmt, ...) {
     va_end(args);
 }
 
+// Stand-ins for the two original AI dispatchers. The body runs inside the
+// dispatch, as a country update does, and may throw.
+struct PforCtx32 {
+    void*   task_pool  = nullptr;
+    int32_t prio       = 0;
+    int32_t begin      = 0;
+    int32_t end        = 0;
+    int32_t max_tasks  = 0;
+    int32_t grain_size = 1;
+    int32_t mode       = 0;
+};
+static_assert(sizeof(PforCtx32) == 32 && offsetof(PforCtx32, max_tasks) == 0x14);
+std::function<void()> g_ai_dispatch_body;
+int32_t g_ai_dispatch_max_tasks = 0;
+
+void __fastcall mock_orig_ai_tpt1(void* ctx, void**) {
+    g_ai_dispatch_max_tasks = static_cast<const PforCtx32*>(ctx)->max_tasks;
+    g_ai_dispatch_body();
+}
+
+void __fastcall mock_orig_ai_tptn(void**, int32_t, int32_t, int32_t) {
+    g_ai_dispatch_body();
+}
+
 void test8_phase3e_galobj_and_country_const_view() {
     std::printf("[Test 8] Phase 3E GalacticObjectConstView & CountryConstView handle migration (3E-001..004)...\n");
 
@@ -1221,6 +1247,73 @@ void test8_phase3e_galobj_and_country_const_view() {
         check_cond(query() == 1200000LL, "3I.1 matching-handle bypass sentinel is rejected");
         *reinterpret_cast<const void**>(mock_pe + mts::ai_rva::kNullBypassPtr) = null_bp.data();
         check_cond(query() == 300000LL, "3I.1 restored bypass is usable again");
+
+        // An exception that leaves a country update must close the AI tick.
+        // Otherwise the next tick looks nested: it keeps the previous tick's
+        // bypass snapshots and the ordered dispatch is no longer selected.
+        env.orig_ai_tpt1 = &mock_orig_ai_tpt1;
+        env.orig_ai_tptn = &mock_orig_ai_tptn;
+        struct DispatchCase { const char* name; bool ordered; bool tpt1; };
+        for (const DispatchCase& dc : { DispatchCase{"ordered tpt1", true, true},
+                                        DispatchCase{"parallel tpt1", false, true},
+                                        DispatchCase{"tptn", false, false} }) {
+            env.ordered_dispatch = dc.ordered;
+            mts::ai_test_configure_bypass_query_env(&env);
+            void*  ais[3]{};
+            void*  arr = ais;
+            PforCtx32 pfor{};
+            pfor.begin     = 0;
+            pfor.end       = 3;
+            pfor.max_tasks = 16;
+            auto run_tick = [&]() {
+                if (dc.tpt1) mts::ai_test_invoke_parallel_tpt1(&pfor, &arr);
+                else         mts::ai_test_invoke_parallel_tptn(&arr, 0, 3, 0);
+            };
+            int64_t dist = 0;
+            auto ask = [&]() {
+                mts::AiDistResult r{};
+                mts::ai_test_invoke_bypass_dist_weighted(c_2047.data(), &r, sys_0.data(), sys_3.data());
+                dist = r.dist;
+            };
+            auto* const usable_cnt = reinterpret_cast<int32_t*>(c_2047.data() + mts::ai_rva::kCountryUsableBpCnt);
+
+            // Control: a tick that returns normally is followed by a fresh one.
+            g_ai_dispatch_body = ask;
+            run_tick();
+            const int64_t before_change = dist;
+            *usable_cnt = 1;
+            run_tick();
+            const int64_t after_change = dist;
+            *usable_cnt = 2;
+
+            bool caught = false;
+            g_ai_dispatch_body = [&]() { ask(); throw std::runtime_error("country update"); };
+            try { run_tick(); } catch (const std::runtime_error&) { caught = true; }
+            const int64_t in_throwing_tick = dist;
+            *usable_cnt = 1;
+            g_ai_dispatch_body = ask;
+            g_ai_dispatch_max_tasks = 0;
+            run_tick();
+            const int64_t after_throw = dist;
+            *usable_cnt = 2;
+
+            std::printf("  %s: normal %lld -> %lld, throw=%d %lld -> %lld, next max_tasks=%d\n", dc.name,
+                        static_cast<long long>(before_change), static_cast<long long>(after_change), caught ? 1 : 0,
+                        static_cast<long long>(in_throwing_tick), static_cast<long long>(after_throw),
+                        g_ai_dispatch_max_tasks);
+            check_cond(before_change == 300000LL && after_change == 1200000LL,
+                       "AI tick: a usable-bypass change is seen by the next tick");
+            check_cond(caught && in_throwing_tick == 300000LL && after_throw == 1200000LL,
+                       "AI tick: a usable-bypass change is seen by the tick after an unwound one");
+            if (dc.tpt1) {
+                check_cond(g_ai_dispatch_max_tasks == (dc.ordered ? 1 : 16),
+                           "AI tick: dispatch mode is unchanged after an unwound tick");
+            }
+        }
+        g_ai_dispatch_body   = nullptr;
+        env.orig_ai_tpt1     = nullptr;
+        env.orig_ai_tptn     = nullptr;
+        env.ordered_dispatch = false;
         gal_pool.put(3u, nullptr);
         check_cond(query() == 777000LL, "3I.1 empty galactic object slot invokes vanilla");
         gal_pool.put(3u, sys_3.data());
