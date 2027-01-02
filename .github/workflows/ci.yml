@@ -178,6 +178,7 @@ jobs:
             -TestWorkingDirRoot (Join-Path $cmakeDir "test_wd") `
             -VerifyStageOutput `
             -SummaryJsonPath $cmakeSummaryJson
+          if ($LASTEXITCODE -ne 0) { throw "run_windows_test_matrix.ps1 failed on CMake build" }
 
           # Verify PE64 headers, static .tls, import allowlist & 17/17 version.dll forwarders on CMake stage output
           python mt\verify_all.py --dll-only --dll (Join-Path $stageDir "version.dll") --selftest-negative
@@ -604,6 +605,7 @@ jobs:
             --candidate-dir $candDir `
             --extract-dir $extDir `
             --expected-commit-sha $env:GITHUB_SHA
+          if ($LASTEXITCODE -ne 0) { throw "Windows candidate safe extraction failed!" }
 
           & "$PWD\.github\Scripts\scan_defender.ps1" `
             -CandidateDir $candDir `
