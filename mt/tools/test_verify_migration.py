@@ -229,6 +229,28 @@ class MigrationTests(unittest.TestCase):
             return self.simulate(*args)
         self.assertEqual(self.check(run=modify)["failed_step"], "recheck")
 
+    def test_reconciliation_requires_unambiguous_reports(self):
+        path = self.top / "reconciliation_diff.json"
+        ast = path.with_name("clang_ast_report.json")
+        report = json.dumps(self.reconcile)
+        usage = json.dumps({"sdk_layout_usages": [self.usage]})
+        for key, value in (("blocking_issue_count", "false"), ("matched_count", "5.0"),
+                           ("floor", "true"), ("legacy_total", "5.0"), ("clang_total", "5.0")):
+            with self.subTest(key=key):
+                old = 0 if key == "blocking_issue_count" else 5
+                path.write_text(report.replace(f'"{key}": {old}', f'"{key}": {value}', 1))
+                ast.write_text(usage)
+                with self.assertRaises(ValueError):
+                    runner.reconciliation(path, self.batch)
+
+        for file, key in ((path, "blocking_issue_count"), (ast, "sdk_layout_usages")):
+            with self.subTest(file=file):
+                path.write_text(report)
+                ast.write_text(usage)
+                file.write_text('{"' + key + '": null, ' + file.read_text()[1:])
+                with self.assertRaisesRegex(ValueError, "duplicate JSON key"):
+                    runner.reconciliation(path, self.batch)
+
     def test_integration_rejects_wrong_site_despite_existing_consumer(self):
         flags = ["--compile-commands", str(self.path), "--clang-extractor", str(self.path)]
         correct = self.usage
