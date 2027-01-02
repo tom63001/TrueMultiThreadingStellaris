@@ -264,6 +264,7 @@ jobs:
 
           # 3. Strict PE64 export/ordinal/forwarder/import/TLS verification on exact candidate DLL
           python -m pip install --quiet --require-hashes --no-deps -r .github\requirements-ci.txt
+          if ($LASTEXITCODE -ne 0) { throw "Failed to install hash-locked CI Python dependencies!" }
           python mt\verify_all.py --dll-only --dll $dllPath --selftest-negative
           if ($LASTEXITCODE -ne 0) { throw "PE64 verification failed on candidate DLL!" }
 
