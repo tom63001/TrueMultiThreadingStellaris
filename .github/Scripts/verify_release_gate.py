@@ -43,6 +43,7 @@ import copy
 import datetime
 import hashlib
 import json
+import math
 import os
 import re
 import sys
@@ -90,6 +91,15 @@ REQUIRED_CI_SECURITY_JOB_NAMES = (
 
 class ReleaseGateError(Exception):
     pass
+
+
+def unique_keys(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
+    obj: Dict[str, Any] = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ReleaseGateError(f"Live evidence has duplicate JSON key {key!r}.")
+        obj[key] = value
+    return obj
 
 
 def parse_semver_tag(tag: str) -> Tuple[int, int, int, Optional[str]]:
@@ -313,9 +323,9 @@ def validate_release_gate(
             raise ReleaseGateError(f"live_runs[{idx}] ({tgt}): boot_and_load_ok must be true.")
 
         sim_days = run.get("simulated_days")
-        if type(sim_days) not in (int, float) or sim_days < 10:
+        if type(sim_days) not in (int, float) or not math.isfinite(sim_days) or sim_days < 10:
             raise ReleaseGateError(
-                f"live_runs[{idx}] ({tgt}): simulated_days must be >= 10, got {sim_days!r}."
+                f"live_runs[{idx}] ({tgt}): simulated_days must be a finite number >= 10, got {sim_days!r}."
             )
 
         mm = run.get("shadow_verify_mismatches")
@@ -329,7 +339,10 @@ def validate_release_gate(
 
     if "4.6.2" not in seen_targets:
         raise ReleaseGateError("Evidence 'live_runs' must include at least one verified '4.6.2' live run.")
-    if evidence.get("require_v314_live", True) and "3.14.1592653" not in seen_targets:
+    require_v314 = evidence.get("require_v314_live", True)
+    if type(require_v314) is not bool:
+        raise ReleaseGateError(f"Evidence require_v314_live must be true or false, got {require_v314!r}.")
+    if require_v314 and "3.14.1592653" not in seen_targets:
         raise ReleaseGateError(
             "Evidence 'live_runs' is missing '3.14.1592653' live run (require_v314_live=true)."
         )
@@ -1180,9 +1193,9 @@ def main(argv: Optional[List[str]] = None) -> int:
 
         if args.evidence_file:
             with open(args.evidence_file, "r", encoding="utf-8") as f:
-                evidence = json.load(f)
+                evidence = json.load(f, object_pairs_hook=unique_keys)
         elif args.evidence_json:
-            evidence = json.loads(args.evidence_json)
+            evidence = json.loads(args.evidence_json, object_pairs_hook=unique_keys)
         else:
             raise ReleaseGateError("Either --evidence-file or --evidence-json must be provided.")
 
